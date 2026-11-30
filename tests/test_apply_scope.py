@@ -24,7 +24,7 @@ class ApplyScope(unittest.TestCase):
         tags = set()
         for play in yaml.safe_load((ROOT / "ansible/site.yml").read_text()):
             tags |= {play["tags"]} if isinstance(play["tags"], str) else set(play["tags"])
-        self.assertEqual(applied | gate.LAPTOP_TAGS, tags - {"never"})
+        self.assertEqual(applied | gate.LAPTOP_TAGS, tags - {"never", "always"})  # special tags, not a scope
         self.assertEqual(applied & gate.LAPTOP_TAGS, set())
 
 
