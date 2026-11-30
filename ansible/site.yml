@@ -1,5 +1,29 @@
 # The only playbook; tags select one part of it. Roles for the containers (lxc, base,
 # samba, gitlab, jellyfin, nextcloud, proxy, tailscale, komodo) are added as they reach zero changes.
+# Without community.sops in ./collections (a fresh worktree, say) Ansible does not fail: secret
+# vars arrive as raw ENC[...] strings and get rendered into configs. Stop before any change.
+- name: Secrets decrypted
+  hosts: all
+  tags: always
+  gather_facts: false
+  tasks:
+    - name: No SOPS value is still encrypted
+      vars:
+        # Only the keys of this host's SOPS files: a full var dump would template lazy vars.
+        _sops_files: >-
+          {{ query('ansible.builtin.fileglob', inventory_dir ~ '/host_vars/' ~ inventory_hostname ~ '/*.sops.yml',
+                   *((['all'] + group_names) | map('regex_replace', '^', inventory_dir ~ '/group_vars/')
+                     | select('directory') | map('regex_replace', '$', '/*.sops.yml'))) }}
+        _sops_keys: >-
+          {{ (query('ansible.builtin.file', *_sops_files) | map('from_yaml') | map('dict2items') | flatten
+              | map(attribute='key') | reject('eq', 'sops') | unique) if _sops_files else [] }}
+      ansible.builtin.assert:
+        that: "'ENC[AES256_GCM' not in (lookup('ansible.builtin.vars', *_sops_keys, default='') | to_json)"
+        fail_msg: >-
+          SOPS values are not decrypted. Install the collections:
+          ansible-galaxy collection install -r requirements.yml -p collections
+        quiet: true
+
 - name: Proxmox host
   hosts: proxmox
   tags: host
