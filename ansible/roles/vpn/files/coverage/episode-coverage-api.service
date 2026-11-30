@@ -1,5 +1,5 @@
 [Unit]
-Description=Episode coverage HTTP API for Hermes (only the read-only proxy may call it)
+Description=Episode coverage HTTP API for Hermes (only the restricted proxy may call it)
 After=docker.service network-online.target
 
 [Service]

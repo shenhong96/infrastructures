@@ -60,7 +60,7 @@
   diff: false
 
 # Episode coverage: which indexer has which episodes of watched shows; Hermes reads it over
-# HTTP through the read-only proxy. Its data (coverage.db) stays on the machine. Default sites
+# HTTP through the restricted proxy. Its data (coverage.db) stays on the machine. Default sites
 # and the API's bind/port/allowed client are private: coverage_config in secrets.sops.yml.
 - name: Episode coverage folder
   ansible.builtin.file:
@@ -77,6 +77,17 @@
     owner: root
     group: root
     mode: "0755"
+  notify:
+    - Restart episode coverage API
+    - Restart episode coverage bot
+
+- name: Sonarr manual import helper
+  ansible.builtin.copy:
+    src: coverage/manual_import.py
+    dest: /root/coverage/manual_import.py
+    owner: root
+    group: root
+    mode: "0644"
   notify:
     - Restart episode coverage API
     - Restart episode coverage bot

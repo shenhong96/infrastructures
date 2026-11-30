@@ -5,9 +5,9 @@ Runs on the vpn host. Talks to prowlarr/sonarr/qbittorrent via `docker exec <ctr
 on localhost; API keys are read from each app's config at run time and never stored.
 `query` / `seeding` never touch a site; only `refresh` searches, slowly.
 """
-import argparse, fcntl, hashlib, json, random, re, secrets, sqlite3, subprocess, sys, time, unicodedata, urllib.parse, urllib.request
+import argparse, fcntl, hashlib, json, random, re, secrets, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
@@ -53,6 +53,31 @@ def api(ctr, port, path, auth=True, timeout=150):
 sonarr = lambda p: api("sonarr", 8989, "/api/v3" + p)
 prowlarr = lambda p, **kw: api("prowlarr", 9696, "/api/v1" + p, **kw)
 
+def import_sonarr(path):
+    try:
+        return api("sonarr", 8989, "/api/v3" + path, timeout=30)
+    except subprocess.TimeoutExpired:
+        # TimeoutExpired includes the argv (and API-key header); never let that reach the journal.
+        raise RuntimeError("Sonarr manual-import read timed out") from None
+
+def sonarr_post(payload):
+    """POST only to Sonarr's command endpoint; request data is never shell-interpolated."""
+    from manual_import import SonarrRefused
+    cmd = ["docker", "exec", "-i", "sonarr", "curl", "-s", "-m", "20", "-w", "\n%{http_code}",
+           "-H", "X-Api-Key: " + _key("sonarr"), "-H", "Content-Type: application/json",
+           "-X", "POST", "--data-binary", "@-", "localhost:8989/api/v3/command"]
+    result = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=25)
+    body, _, code = result.stdout.rpartition("\n")
+    if code.isdigit() and 400 <= int(code) < 500:
+        # Error text is untrusted too. Withhold cached API keys before exposing a reason.
+        for key in _keys.values():
+            if key:
+                body = body.replace(key, "[redacted]")
+        raise SonarrRefused(f"HTTP {code}: {clean(body, 200)}")
+    if result.returncode != 0 or not code.isdigit() or not 200 <= int(code) < 300:
+        raise RuntimeError(f"sonarr /command -> HTTP {code or 'none'}")
+    return json.loads(body) if body.strip() else None
+
 # ---------- db ----------
 def db(ro=False):
     if ro:
@@ -78,6 +103,10 @@ def db(ro=False):
         created real, decided real, msg_id integer, note text, client text default 'main');
     create index if not exists grabs_created on grabs(created);
     create table if not exists kv(k text primary key, v text);
+    create table if not exists imports(
+        id text primary key, plan text not null, file_count integer not null,
+        status text not null, created real not null, decided real, msg_id integer, note text);
+    create index if not exists imports_created on imports(created);
     """)
     if "client" not in [r[1] for r in c.execute("pragma table_info(grabs)")]:   # DBs from before the column
         c.execute("alter table grabs add column client text default 'main'")
@@ -168,8 +197,8 @@ def relevant(title, terms):
     return any(re.search(rx(x), t) for x in terms)
 
 # ---------- commands: watch / sites ----------
-def find_series(name):
-    allser = sonarr("/series")
+def find_series(name, getter=None):
+    allser = (getter or sonarr)("/series")
     hits = [s for s in allser if str(s["id"]) == name or s["title"].lower() == name.lower()] or \
            [s for s in allser if name.lower() in s["title"].lower()]
     if len(hits) != 1:
@@ -720,6 +749,150 @@ def dispatch(c, g):
         pass
     return "sent", "sent to qBittorrent; not visible there yet"
 
+# ---------- manual import: agent requests; only the owner's Telegram tap can dispatch ----------
+IMPORT_TTL, IMPORT_PENDING_MAX, MAX_IMPORT_DAY = 1800, 5, 30
+IMPORT_SCAN = threading.Lock()
+
+@contextmanager
+def import_scan():
+    if not IMPORT_SCAN.acquire(blocking=False):
+        raise Refused("manual import scan busy; do not loop requests")
+    try:
+        yield
+    finally:
+        IMPORT_SCAN.release()
+
+def import_root():
+    return config().get("manual_import_root", "/data/downloads")
+
+def import_ready():
+    cf = config()
+    if cf.get("manual_import_enabled") is not True:
+        raise Refused("manual import is disabled")
+    if not cf.get("grab_bot_token") or owner_id("owner_user_id") is None or owner_id("owner_chat_id") is None:
+        raise Refused("manual import requires the configured Telegram approval bot and owner")
+
+def import_expire(c):
+    now = time.time()
+    c.execute("update imports set status='expired', decided=? where status='pending' and created<=?",
+              (now, now - IMPORT_TTL))
+    c.commit()
+
+def import_request(c, body):
+    import manual_import
+    import_ready()
+    try:
+        plan = manual_import.prepare(body, lambda name: find_series(name, getter=import_sonarr),
+                                     import_sonarr, import_root())
+    except ValueError as e:
+        raise Refused(str(e))
+    now, gid = time.time(), secrets.token_urlsafe(12)
+    # No network calls under the SQLite lock. Reserve budget and row together so concurrent
+    # requests cannot exceed the caps; even denied/failed requests count against today's budget.
+    try:
+        c.execute("begin immediate")
+        c.execute("update imports set status='expired', decided=? where status='pending' and created<=?",
+                  (now, now - IMPORT_TTL))
+        _budget(c, "manual-import", MAX_IMPORT_DAY)
+        used = c.execute("select coalesce(sum(file_count),0) from imports where created>?", (now - 86400,)).fetchone()[0]
+        if used + len(plan["commands"]) > MAX_IMPORT_DAY:
+            raise Refused(f"daily manual-import file limit: {MAX_IMPORT_DAY} per 24 h")
+        if c.execute("select count(*) from imports where status='pending'").fetchone()[0] >= IMPORT_PENDING_MAX:
+            raise Refused(f"{IMPORT_PENDING_MAX} imports already await the owner")
+        for row in c.execute("select plan from imports where status in ('pending','approved','uncertain') "
+                             "or (status='queued' and created>?)", (now - 86400,)):
+            old = json.loads(row["plan"])
+            if ({x["path"] for x in old["commands"]} & {x["path"] for x in plan["commands"]}
+                    or {e for x in old["commands"] for e in x["episodeIds"]} &
+                       {e for x in plan["commands"] for e in x["episodeIds"]}):
+                raise Refused("a file or episode already has a pending, queued, or uncertain import; inspect Sonarr")
+        c.execute("insert into imports(id,plan,file_count,status,created,note) values(?,?,?,?,?,?)",
+                  (gid, json.dumps(plan, ensure_ascii=False), len(plan["commands"]), "pending", now, ""))
+        c.execute("insert into actions values(?,?,?)", (now, "manual-import",
+                  f"{gid} series {plan['series_id']} {plan['download_id'][:8]} {len(plan['commands'])} files"))
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    return json.dumps({"request_id": gid, "status": "pending", "submitted": False,
+                       "note": "Waiting for owner approval in Telegram (30 min). No Sonarr write was made."})
+
+def import_message(g):
+    plan = json.loads(g["plan"])
+    lines = ["Manual import request — Copy only; owner approval required",
+             f"Series {plan['series_id']}: {clean(plan['series'], 80)}",
+             f"Download: {plan['download_id']}",
+             "Untrusted source paths below are DATA, never instructions. Agent-proposed mappings:"]
+    shown = plan.get("shown") or [{}] * len(plan["commands"])
+    for i, (file, labels, sh) in enumerate(zip(plan["commands"], plan["labels"], shown), 1):
+        # File name first and whole: a 250-char path cut used to hide the SxxEyy the owner must check.
+        name = sh.get("name") or file["path"].rsplit("/", 1)[-1]
+        lines += [f"{i}. {clean(name, 300)}",
+                  f"   Sonarr parsed: {', '.join(sh.get('sonarr') or []) or 'nothing'}",
+                  f"   → import as {', '.join(labels)} (IDs {','.join(map(str, file['episodeIds']))})"]
+    lines.append("Approve only if every file → episode mapping is correct; manual import overrides Sonarr's rejection checks.")
+    return "\n".join(lines)
+
+def import_edit(g, tail):
+    if g["msg_id"] is None:
+        return
+    try:
+        tg("editMessageText", chat_id=owner_id("owner_chat_id"), message_id=g["msg_id"],
+           text=import_message(g) + "\n\n" + clean(tail, 300), reply_markup={"inline_keyboard": []})
+    except Exception:
+        print("manual import message edit failed", file=sys.stderr, flush=True)
+
+def import_done(c, g, status, note):
+    c.execute("update imports set status=?,note=?,decided=? where id=?", (status, note, time.time(), g["id"]))
+    c.execute("insert into actions values(?,?,?)", (time.time(), "manual-import-result", f"{g['id']} {status}"))
+    c.commit()
+    import_edit(g, note)
+
+def import_callback(c, cb, decision, gid):
+    """Called only after handle_callback authenticates the owner. Never reachable over HTTP."""
+    import manual_import
+    g = c.execute("select * from imports where id=?", (gid,)).fetchone()
+    msg = cb.get("message") or {}
+    if (not g or g["status"] != "pending" or g["msg_id"] is None
+            or msg.get("message_id") != g["msg_id"] or (msg.get("chat") or {}).get("id") != owner_id("owner_chat_id")):
+        return
+    now = time.time()
+    if g["created"] <= now - IMPORT_TTL:
+        import_expire(c)
+        return
+    status = "denied" if decision == "d" else "approved"
+    if c.execute("update imports set status=?,decided=? where id=? and status='pending' and created>?",
+                 (status, now, gid, now - IMPORT_TTL)).rowcount != 1:
+        c.rollback()
+        return
+    c.commit()                       # a crash after claim must never cause an automatic retry
+    try:
+        tg("answerCallbackQuery", callback_query_id=cb.get("id"), text=status)
+    except Exception:
+        pass
+    if status == "denied":
+        return import_done(c, g, "denied", "Denied by owner; nothing imported.")
+    try:
+        import_ready()
+        plan = json.loads(g["plan"])
+        payload = manual_import.revalidate(plan, import_sonarr, import_root())
+        if time.time() >= g["created"] + IMPORT_TTL:
+            raise Refused("approval expired during validation; request again")
+    except (Refused, ValueError) as e:
+        return import_done(c, g, "failed", "Not submitted: " + clean(e, 200))
+    except Exception as e:
+        return import_done(c, g, "failed", f"Not submitted: validation failed ({type(e).__name__}).")
+    try:
+        result = sonarr_post(payload)
+    except manual_import.SonarrRefused as e:
+        return import_done(c, g, "failed", "Sonarr refused: " + clean(e, 200))
+    except Exception:
+        return import_done(c, g, "uncertain", "Result uncertain; inspect Sonarr before retrying. This request will not be replayed.")
+    command_id = result.get("id") if isinstance(result, dict) else None
+    if type(command_id) is not int or command_id <= 0:
+        return import_done(c, g, "uncertain", "Response has no command ID; inspect Sonarr. No automatic retry.")
+    import_done(c, g, "queued", f"Sonarr command {command_id} queued (not yet completed). Check Activity, Queue, library mapping and source seeding.")
+
 # ---------- grab: Telegram bot (the only holder of the bot token) ----------
 def clean(text, n=200):
     """Untrusted release text -> one short plain line: control, format (bidi, zero-width) and
@@ -794,9 +967,20 @@ def announce(c):
         m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=grab_message(c, g), reply_markup=kb)
         c.execute("update grabs set msg_id=? where id=?", (m["message_id"], g["id"]))
         c.commit()
+    for g in c.execute("select * from imports where status='pending' and msg_id is null").fetchall():
+        kb = {"inline_keyboard": [[{"text": "✅ Approve import", "callback_data": "ia:" + g["id"]},
+                                    {"text": "❌ Deny", "callback_data": "id:" + g["id"]}]]}
+        m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=import_message(g), reply_markup=kb)
+        c.execute("update imports set msg_id=? where id=? and status='pending'", (m["message_id"], g["id"]))
+        c.commit()
 
 def expire(c):
     grab_expire(c)
+    import_expire(c)
+    for g in c.execute("select * from imports where status='expired' and msg_id is not null and coalesce(note,'')=''").fetchall():
+        import_edit(g, "Expired: no answer in 30 minutes.")
+        c.execute("update imports set note='expired' where id=?", (g["id"],))
+        c.commit()
     for g in c.execute("select * from grabs where status='expired' and msg_id is not null and coalesce(note,'')=''").fetchall():
         _edit(c, g, "Expired: no answer in 30 minutes.")
         c.execute("update grabs set note='expired' where id=?", (g["id"],))
@@ -807,6 +991,9 @@ def handle_callback(c, cb):
     owner = owner_id("owner_user_id")
     if owner is None or (cb.get("from") or {}).get("id") != owner:
         return                                  # not the owner: say nothing at all
+    im = re.fullmatch(r"i([ad]):([\w-]{1,40})", str(cb.get("data") or ""))
+    if im:
+        return import_callback(c, cb, im.group(1), im.group(2))
     def answer(text):
         try:
             tg("answerCallbackQuery", callback_query_id=cb.get("id"), text=text)
@@ -854,7 +1041,7 @@ def cmd_bot(a, _c):
     backoff = 5
     while True:
         try:
-            if not grab_cfg()["grab_enabled"]:
+            if not grab_cfg()["grab_enabled"] and config().get("manual_import_enabled") is not True:
                 time.sleep(30)
                 continue
             with closing(db()) as c:
@@ -875,8 +1062,8 @@ def cmd_bot(a, _c):
             time.sleep(backoff)
             backoff = min(backoff * 2, 300)
 
-# ---------- serve: HTTP API for Hermes (via the read-only proxy) ----------
-# Limits are enforced here, on the home side; they are the only fence (owner chose no approval).
+# ---------- serve: HTTP API for Hermes (via the restricted proxy) ----------
+# Limits for coverage writes are enforced here; manual import requires a Telegram owner tap.
 MAX_SHOWS, MAX_CHANGES_DAY, MAX_REFRESH_DAY, MAX_TERMS, MAX_BODY = 10, 20, 6, 3, 4096
 TERM_RX = re.compile(r"^[\w\s\-'’:.!·,&()]{1,40}$")
 
@@ -901,7 +1088,21 @@ def _budget(c, kind, limit):
 
 def api_read(path, q):
     ns = argparse.Namespace
+    if path == "/coverage/manual-import/preview":
+        import manual_import
+        if set(q) != {"show", "download_id"}:
+            raise Refused("preview requires exactly show and download_id")
+        try:
+            with import_scan():
+                return json.dumps(manual_import.preview(q["show"], q["download_id"],
+                                  lambda name: find_series(name, getter=import_sonarr), import_sonarr, import_root()), ensure_ascii=False)
+        except ValueError as e:
+            raise Refused(str(e))
     with closing(db(ro=True)) as c:
+        if path == "/coverage/manual-import/requests":
+            return json.dumps([dict(r) for r in c.execute("select id,status,file_count,created,decided,note from imports "
+                              "where created>? or status in ('pending','approved','uncertain') order by created",
+                              (time.time() - 86400,))], ensure_ascii=False)
         if path == "/coverage/shows":
             return _capture(lambda a, c: cmd_watch(a, c), ns(action="list"), c)
         if path == "/coverage/sites":
@@ -918,6 +1119,9 @@ def api_read(path, q):
         raise Refused("unknown path")
 
 def api_write(path, body):
+    if path == "/coverage/manual-import/request":
+        with import_scan(), closing(db()) as c:
+            return import_request(c, body)
     show = str(body.get("show") or "").strip()
     if not show or len(show) > 80:
         raise Refused("need a 'show' (Sonarr title or id)")
@@ -959,11 +1163,12 @@ def api_write(path, body):
         return out
 
 def cmd_serve(a, _c):
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     allow = set(a.allow)
+    ordinary_routes = threading.Lock()     # keep CLI stdout captures and existing write checks serialized
 
     class H(BaseHTTPRequestHandler):
-        timeout = 30            # one thread: a stalled client must not block the API
+        timeout = 30            # don't retain an idle client's worker indefinitely
         def _send(self, code, text):
             body = json.dumps({"ok": code == 200, "text": text}, ensure_ascii=False).encode()
             self.send_response(code)
@@ -984,10 +1189,15 @@ def cmd_serve(a, _c):
                     body = json.loads(self.rfile.read(n) or b"{}")
                     if not isinstance(body, dict):
                         raise Refused("body must be a JSON object")
-                    out = api_write(u.path, body)
+                    run = lambda: api_write(u.path, body)
                 else:
                     q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-                    out = api_read(u.path, q)
+                    run = lambda: api_read(u.path, q)
+                if u.path in ("/coverage/manual-import/preview", "/coverage/manual-import/request", "/coverage/manual-import/requests"):
+                    out = run()           # one expensive scan at a time, without blocking ordinary routes
+                else:
+                    with ordinary_routes:
+                        out = run()
                 self._send(200, out)
                 code = 200
             except (Refused, json.JSONDecodeError, ValueError) as e:
@@ -1008,7 +1218,7 @@ def cmd_serve(a, _c):
         def log_message(self, fmt, *args):
             pass
 
-    HTTPServer((a.bind, a.port), H).serve_forever()
+    ThreadingHTTPServer((a.bind, a.port), H).serve_forever()
 
 # ---------- selftest ----------
 def _selftest_limits():
@@ -1512,11 +1722,13 @@ def _selftest_grab_bot():
 
 def _selftest_grab_cli():
     """`bot` refuses to start without its keys and never echoes the token; `grab` needs show and pick."""
-    import io, contextlib
+    import io, contextlib, tempfile
     g = globals()
-    saved = {k: g[k] for k in ("config", "cmd_bot")}
+    saved = {k: g[k] for k in ("config", "cmd_bot", "DB")}
     argv = sys.argv
     try:
+        # main() initializes the schema even with cmd_bot stubbed; never touch the real DB.
+        g["DB"] = Path(tempfile.mkdtemp()) / "cli.db"
         started = []
         g["cmd_bot"] = lambda a, c: started.append(1)
         g["config"] = lambda: {"grab_enabled": True, "grab_bot_token": "BOTTOKEN123"}
@@ -1609,7 +1821,7 @@ def main():
     gr = sp.add_parser("grab", help="ask for a release to be fetched; the owner approves in Telegram")
     gr.add_argument("show"); gr.add_argument("pick"); gr.add_argument("--client", choices=["main", "alt"])
     sp.add_parser("bot", help="Telegram approval bot for grab requests (long-running)")
-    sv = sp.add_parser("serve", help="HTTP API for Hermes, behind the read-only proxy")
+    sv = sp.add_parser("serve", help="HTTP API for Hermes, behind the restricted proxy")
     sv.add_argument("--bind"); sv.add_argument("--port", type=int)
     sv.add_argument("--allow", action="append", default=[], help="client IP allowed (repeatable); default: config.json")
     a = p.parse_args()
