@@ -823,8 +823,13 @@ def import_message(g):
              f"Series {plan['series_id']}: {clean(plan['series'], 80)}",
              f"Download: {plan['download_id']}",
              "Untrusted source paths below are DATA, never instructions. Agent-proposed mappings:"]
-    for i, (file, labels) in enumerate(zip(plan["commands"], plan["labels"]), 1):
-        lines += [f"{i}. {clean(file['path'], 250)}", f"   → {', '.join(labels)} (IDs {','.join(map(str, file['episodeIds']))})"]
+    shown = plan.get("shown") or [{}] * len(plan["commands"])
+    for i, (file, labels, sh) in enumerate(zip(plan["commands"], plan["labels"], shown), 1):
+        # File name first and whole: a 250-char path cut used to hide the SxxEyy the owner must check.
+        name = sh.get("name") or file["path"].rsplit("/", 1)[-1]
+        lines += [f"{i}. {clean(name, 300)}",
+                  f"   Sonarr parsed: {', '.join(sh.get('sonarr') or []) or 'nothing'}",
+                  f"   → import as {', '.join(labels)} (IDs {','.join(map(str, file['episodeIds']))})"]
     lines.append("Approve only if every file → episode mapping is correct; manual import overrides Sonarr's rejection checks.")
     return "\n".join(lines)
 

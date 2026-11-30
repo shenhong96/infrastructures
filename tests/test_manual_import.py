@@ -40,6 +40,7 @@ class ManualImportWorkflow(unittest.TestCase):
                        "languages": [{"id": 1, "name": "English"}], "releaseType": "singleEpisode",
                        "releaseGroup": "$(untrusted)", "indexerFlags": 0}]
         self.episodes = [{"id": 901, "seriesId": 124, "seasonNumber": 3, "episodeNumber": 6, "hasFile": False}]
+        self.clients = [{"enable": True, "removeCompletedDownloads": False}]
         self.cfg = {"manual_import_enabled": True, "manual_import_root": "/data/downloads",
                     "grab_enabled": False, "grab_bot_token": "test-bot", "owner_user_id": 111, "owner_chat_id": 111}
         self.get_calls, self.post_calls, self.messages = [], [], []
@@ -57,6 +58,8 @@ class ManualImportWorkflow(unittest.TestCase):
             return copy.deepcopy(self.series)
         if path == "/episode?seriesId=124":
             return copy.deepcopy(self.episodes)
+        if path == "/downloadclient":
+            return copy.deepcopy(self.clients)
         if path.startswith("/manualimport?"):
             # Real Sonarr's tracked-download lookup is case-sensitive. Lowercase must NOT match.
             if "downloadId=" + self.hash.upper() + "&" not in path:
@@ -98,6 +101,35 @@ class ManualImportWorkflow(unittest.TestCase):
               "message": {"message_id": message_id, "chat": {"id": chat}}}
         with closing(coverage.db()) as c:
             coverage.handle_callback(c, cb)
+
+    def test_remove_completed_refuses_partial_download_but_allows_all_files(self):
+        self.clients = [{"enable": True, "removeCompletedDownloads": True}]
+        two = dict(self.items[0], path="/data/downloads/complete/Show.S01E76.mkv")
+        self.items.append(two)
+        self.episodes.append({"id": 902, "seriesId": 124, "seasonNumber": 3, "episodeNumber": 7, "hasFile": False})
+        with self.assertRaisesRegex(coverage.Refused, "Remove Completed is on: select all 2 files"):
+            coverage.api_write("/coverage/manual-import/request", self.body())
+        body = self.body()
+        body["files"].append({"index": 1, "episode_ids": [902]})
+        self.request(body)
+        self.clients = [{"enable": False, "removeCompletedDownloads": True}]   # disabled client: no risk
+        self.items.pop()
+        self.episodes = [{"id": 903, "seriesId": 124, "seasonNumber": 3, "episodeNumber": 8, "hasFile": False}]
+        b = self.body(); b["files"] = [{"index": 0, "episode_ids": [903]}]
+        with self.assertRaisesRegex(coverage.Refused, "already has a pending"):   # same path still pending
+            coverage.api_write("/coverage/manual-import/request", b)
+
+    def test_owner_message_shows_whole_file_name_and_sonarr_parse(self):
+        long_dir = "/data/downloads/complete/" + "X" * 300
+        self.items[0]["path"] = long_dir + "/Show.S01E75.mkv"
+        self.items[0]["episodes"] = [{"id": 5, "seasonNumber": 1, "episodeNumber": 75}]
+        self.request()
+        self.announce()
+        text = self.messages[0][1]["text"]
+        self.assertIn("Show.S01E75.mkv", text)
+        self.assertIn("Sonarr parsed: S01E75", text)
+        self.assertIn("import as S03E06", text)
+        self.assertNotIn("X" * 50, text)
 
     def test_lowercase_hash_is_uppercased_and_preview_writes_nothing(self):
         p = self.preview()

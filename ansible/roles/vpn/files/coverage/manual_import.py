@@ -81,6 +81,15 @@ def _snapshot(series, download_id, items, download_root):
                                      posixpath.normpath(download_root), used])).hexdigest()
 
 
+def _labels(eps):
+    """Sonarr's own SxxEyy parse, shown to the owner next to the agent's mapping."""
+    out = []
+    for e in eps if isinstance(eps, list) else []:
+        if isinstance(e, dict) and all(type(e.get(k)) is int and e[k] >= 0 for k in ("seasonNumber", "episodeNumber")):
+            out.append(f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}")
+    return out
+
+
 def preview(show, download_id, find_series, sonarr_get, download_root):
     if not isinstance(show, str) or not show.strip() or len(show) > 80:
         raise ValueError("show must identify one existing Sonarr series")
@@ -109,6 +118,7 @@ def preview(show, download_id, find_series, sonarr_get, download_root):
                       "name": item.get("name"), "suggested_series": suggested.get("title"),
                       "suggested_series_id": suggested.get("id"),
                       "suggested_episode_ids": [e.get("id") for e in eps if isinstance(e, dict)],
+                      "suggested_labels": _labels(eps),
                       "size": item.get("size"), "rejections": item.get("rejections"),
                       "quality": item.get("quality"), "languages": item.get("languages"), "series": suggested,
                       "releaseGroup": item.get("releaseGroup"), "indexerFlags": item.get("indexerFlags", 0),
@@ -145,6 +155,15 @@ def _commands(series_id, current, selections, sonarr_get):
                  and not isinstance(e.get("id"), bool) and e.get("seriesId") == series_id and e.get("hasFile") is False} if isinstance(valid, list) else set()
 
     episodes = {e["id"]: e for e in valid if isinstance(e, dict) and e.get("id") in valid_ids} if isinstance(valid, list) else {}
+    clients = sonarr_get("/downloadclient")
+    if not isinstance(clients, list):
+        raise ValueError("Sonarr returned an invalid download client list")
+    # With downloadId set, one imported file can mark the whole torrent Imported; Remove Completed
+    # then deletes it with its data, unimported files included. Only allow imports that take every file.
+    if any(isinstance(x, dict) and x.get("enable") and x.get("removeCompletedDownloads") for x in clients) \
+            and len(selections) < len(current):
+        raise ValueError(f"Sonarr's Remove Completed is on: select all {len(current)} files of this download "
+                         "(or turn it off), otherwise unimported files could be deleted with the torrent")
     commands, labels = [], []
     for sel in selections:
         if sel["index"] >= len(current):
@@ -193,7 +212,9 @@ def prepare(body, find_series, sonarr_get, download_root):
     commands, labels = _commands(p["series_id"], items, body["files"], sonarr_get)
     return {"series_id": p["series_id"], "series": p["series"], "series_root": p["series_root"],
             "download_id": p["download_id"], "download_root": posixpath.normpath(download_root),
-            "preview_id": p["preview_id"], "selections": body["files"], "commands": commands, "labels": labels}
+            "preview_id": p["preview_id"], "selections": body["files"], "commands": commands, "labels": labels,
+            "shown": [{"name": posixpath.basename(items[s["index"]]["path"]),
+                       "sonarr": items[s["index"]].get("suggested_labels") or []} for s in body["files"]]}
 
 
 def revalidate(plan, sonarr_get, download_root):
