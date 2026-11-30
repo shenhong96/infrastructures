@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
+import manual_import
 
 DB = Path(__file__).with_name("coverage.db")
 MIN_AGE = 12 * 3600          # a (show, site) pair is searched at most every 12 h
@@ -52,6 +53,17 @@ def api(ctr, port, path, auth=True, timeout=150):
 
 sonarr = lambda p: api("sonarr", 8989, "/api/v3" + p)
 prowlarr = lambda p, **kw: api("prowlarr", 9696, "/api/v1" + p, **kw)
+
+def sonarr_post(payload):
+    """POST only to Sonarr's command endpoint; request data is never shell-interpolated."""
+    cmd = ["docker", "exec", "-i", "sonarr", "curl", "-s", "-m", "30", "-w", "\n%{http_code}",
+           "-H", "X-Api-Key: " + _key("sonarr"), "-H", "Content-Type: application/json",
+           "-X", "POST", "--data-binary", "@-", "localhost:8989/api/v3/command"]
+    result = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=60)
+    body, _, code = result.stdout.rpartition("\n")
+    if result.returncode != 0 or not code.isdigit() or not 200 <= int(code) < 300:
+        raise RuntimeError(f"sonarr /command -> HTTP {code or 'none'}")
+    return json.loads(body) if body.strip() else None
 
 # ---------- db ----------
 def db(ro=False):
@@ -875,8 +887,8 @@ def cmd_bot(a, _c):
             time.sleep(backoff)
             backoff = min(backoff * 2, 300)
 
-# ---------- serve: HTTP API for Hermes (via the read-only proxy) ----------
-# Limits are enforced here, on the home side; they are the only fence (owner chose no approval).
+# ---------- serve: HTTP API for Hermes (via the restricted proxy) ----------
+# Limits for coverage writes are enforced here, on the home side; manual import has a separate preview/confirm gate.
 MAX_SHOWS, MAX_CHANGES_DAY, MAX_REFRESH_DAY, MAX_TERMS, MAX_BODY = 10, 20, 6, 3, 4096
 TERM_RX = re.compile(r"^[\w\s\-'’:.!·,&()]{1,40}$")
 
@@ -901,6 +913,13 @@ def _budget(c, kind, limit):
 
 def api_read(path, q):
     ns = argparse.Namespace
+    if path == "/coverage/manual-import/preview":
+        if set(q) != {"show", "download_id"}:
+            raise Refused("preview requires exactly show and download_id")
+        try:
+            return manual_import.preview(DB, q["show"], q["download_id"], find_series, sonarr, _key("sonarr"))
+        except ValueError as e:
+            raise Refused(str(e))
     with closing(db(ro=True)) as c:
         if path == "/coverage/shows":
             return _capture(lambda a, c: cmd_watch(a, c), ns(action="list"), c)
@@ -918,6 +937,11 @@ def api_read(path, q):
         raise Refused("unknown path")
 
 def api_write(path, body):
+    if path == "/coverage/manual-import/confirm":
+        try:
+            return manual_import.confirm(DB, body, sonarr, sonarr_post, _key("sonarr"))
+        except ValueError as e:
+            raise Refused(str(e))
     show = str(body.get("show") or "").strip()
     if not show or len(show) > 80:
         raise Refused("need a 'show' (Sonarr title or id)")
@@ -1609,7 +1633,7 @@ def main():
     gr = sp.add_parser("grab", help="ask for a release to be fetched; the owner approves in Telegram")
     gr.add_argument("show"); gr.add_argument("pick"); gr.add_argument("--client", choices=["main", "alt"])
     sp.add_parser("bot", help="Telegram approval bot for grab requests (long-running)")
-    sv = sp.add_parser("serve", help="HTTP API for Hermes, behind the read-only proxy")
+    sv = sp.add_parser("serve", help="HTTP API for Hermes, behind the restricted proxy")
     sv.add_argument("--bind"); sv.add_argument("--port", type=int)
     sv.add_argument("--allow", action="append", default=[], help="client IP allowed (repeatable); default: config.json")
     a = p.parse_args()

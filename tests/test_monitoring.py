@@ -140,7 +140,7 @@ class ReadOnlyProxy(unittest.TestCase):
         allowed = re.findall(r'^\s*"([^"]+)"\s+1;', block, re.M)
         self.assertEqual(sorted(allowed), sorted(["~^GET:", "POST:/coverage/watch",
                                                   "POST:/coverage/unwatch", "POST:/coverage/refresh",
-                                                  "POST:/coverage/grab"]))
+                                                  "POST:/coverage/grab", "POST:/coverage/manual-import/confirm"]))
         paths = re.findall(r"^\s*location\s+(?:[=~]\s+)?(\S+)", conf, re.M)
         self.assertEqual(sorted(paths), sorted(["/", "/api/v1/query", "/api/v1/query_range", "/api/v1/series",
                                                 "/api/v1/labels", "/api/v1/metadata",
