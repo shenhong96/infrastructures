@@ -25,7 +25,7 @@ map "${HOMEPAGE_ROUTE}" $homepage_open {
     "on"    1;
 }
 
-# GET anywhere a location allows it; POST only on these four paths.
+# GET anywhere a location allows it; POST only on these five exact paths.
 map "$request_method:$uri" $method_ok {
     default                   0;
     "~^GET:"                  1;
@@ -33,7 +33,7 @@ map "$request_method:$uri" $method_ok {
     "POST:/coverage/unwatch"  1;
     "POST:/coverage/refresh"  1;
     "POST:/coverage/grab"     1;
-    "POST:/coverage/manual-import/confirm" 1;
+    "POST:/coverage/manual-import/request" 1;
 }
 
 server {
