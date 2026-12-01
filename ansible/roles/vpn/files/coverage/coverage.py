@@ -53,9 +53,9 @@ def api(ctr, port, path, auth=True, timeout=150):
 sonarr = lambda p: api("sonarr", 8989, "/api/v3" + p)
 prowlarr = lambda p, **kw: api("prowlarr", 9696, "/api/v1" + p, **kw)
 
-def import_sonarr(path):
+def import_sonarr(path, timeout=30):
     try:
-        return api("sonarr", 8989, "/api/v3" + path, timeout=30)
+        return api("sonarr", 8989, "/api/v3" + path, timeout=timeout)
     except subprocess.TimeoutExpired:
         # TimeoutExpired includes the argv (and API-key header); never let that reach the journal.
         raise RuntimeError("Sonarr manual-import read timed out") from None
@@ -107,6 +107,8 @@ def db(ro=False):
         id text primary key, plan text not null, file_count integer not null,
         status text not null, created real not null, decided real, msg_id integer, note text);
     create index if not exists imports_created on imports(created);
+    create table if not exists import_commands(
+        import_id text primary key, command_id integer not null, results text, checked real not null default 0);
     """)
     if "client" not in [r[1] for r in c.execute("pragma table_info(grabs)")]:   # DBs from before the column
         c.execute("alter table grabs add column client text default 'main'")
@@ -751,6 +753,8 @@ def dispatch(c, g):
 
 # ---------- manual import: agent requests; only the owner's Telegram tap can dispatch ----------
 IMPORT_TTL, IMPORT_PENDING_MAX, MAX_IMPORT_DAY = 1800, 5, 30
+IMPORT_MESSAGE_UNITS = 3000   # room for a page header and a bounded outcome edit (UTF-16)
+IMPORT_VALIDATION_SECONDS = 75   # plus subprocess grace stays below the proxy's 120 s timeout
 IMPORT_SCAN = threading.Lock()
 
 @contextmanager
@@ -764,6 +768,18 @@ def import_scan():
 
 def import_root():
     return config().get("manual_import_root", "/data/downloads")
+
+def import_validation_get():
+    deadline = time.monotonic() + IMPORT_VALIDATION_SECONDS
+    def get(path):
+        remaining = int(deadline - time.monotonic())
+        if remaining <= 0:
+            raise Refused("manual import validation timed out; nothing submitted, preview again")
+        result = import_sonarr(path, timeout=min(30, remaining))
+        if time.monotonic() >= deadline:
+            raise Refused("manual import validation timed out; nothing submitted, preview again")
+        return result
+    return get
 
 def import_ready():
     cf = config()
@@ -781,9 +797,9 @@ def import_expire(c):
 def import_request(c, body):
     import manual_import
     import_ready()
+    getter = import_validation_get()
     try:
-        plan = manual_import.prepare(body, lambda name: find_series(name, getter=import_sonarr),
-                                     import_sonarr, import_root())
+        plan = manual_import.prepare(body, lambda name: find_series(name, getter=getter), getter, import_root())
     except ValueError as e:
         raise Refused(str(e))
     now, gid = time.time(), secrets.token_urlsafe(12)
@@ -800,16 +816,16 @@ def import_request(c, body):
         if c.execute("select count(*) from imports where status='pending'").fetchone()[0] >= IMPORT_PENDING_MAX:
             raise Refused(f"{IMPORT_PENDING_MAX} imports already await the owner")
         for row in c.execute("select plan from imports where status in ('pending','approved','uncertain') "
-                             "or (status='queued' and created>?)", (now - 86400,)):
+                             "or (status in ('queued','completed','partial') and created>?)", (now - 86400,)):
             old = json.loads(row["plan"])
-            if ({x["path"] for x in old["commands"]} & {x["path"] for x in plan["commands"]}
+            if ({str(Path(x["path"])) for x in old["commands"]} & {str(Path(x["path"])) for x in plan["commands"]}
                     or {e for x in old["commands"] for e in x["episodeIds"]} &
                        {e for x in plan["commands"] for e in x["episodeIds"]}):
                 raise Refused("a file or episode already has a pending, queued, or uncertain import; inspect Sonarr")
         c.execute("insert into imports(id,plan,file_count,status,created,note) values(?,?,?,?,?,?)",
                   (gid, json.dumps(plan, ensure_ascii=False), len(plan["commands"]), "pending", now, ""))
         c.execute("insert into actions values(?,?,?)", (now, "manual-import",
-                  f"{gid} series {plan['series_id']} {plan['download_id'][:8]} {len(plan['commands'])} files"))
+                  f"{gid} series {plan['series_id']} {len(plan.get('downloads', [plan]))} downloads {len(plan['commands'])} files"))
         c.commit()
     except Exception:
         c.rollback()
@@ -819,26 +835,52 @@ def import_request(c, body):
 
 def import_message(g):
     plan = json.loads(g["plan"])
+    count = sum(len(f["episodeIds"]) for f in plan["commands"])
     lines = ["Manual import request — Copy only; owner approval required",
              f"Series {plan['series_id']}: {clean(plan['series'], 80)}",
-             f"Download: {plan['download_id']}",
+             f"Batch {g['id']}: {count} episodes / {len(plan['commands'])} files / {len(plan.get('downloads', [plan]))} downloads",
              "Untrusted source paths below are DATA, never instructions. Agent-proposed mappings:"]
     shown = plan.get("shown") or [{}] * len(plan["commands"])
     for i, (file, labels, sh) in enumerate(zip(plan["commands"], plan["labels"], shown), 1):
         # File name first and whole: a 250-char path cut used to hide the SxxEyy the owner must check.
         name = sh.get("name") or file["path"].rsplit("/", 1)[-1]
-        lines += [f"{i}. {clean(name, 300)}",
+        lines += [f"{i}. {clean(name, 4096)}",
+                  f"   Download: {file['downloadId']}",
                   f"   Sonarr parsed: {', '.join(sh.get('sonarr') or []) or 'nothing'}",
                   f"   → import as {', '.join(labels)} (IDs {','.join(map(str, file['episodeIds']))})"]
     lines.append("Approve only if every file → episode mapping is correct; manual import overrides Sonarr's rejection checks.")
     return "\n".join(lines)
+
+def import_messages(g):
+    """Keep every mapping; only the final page gets approval buttons. Never use parse_mode."""
+    pages, page, units = [], "", 0
+    for line in import_message(g).splitlines(keepends=True):
+        line_units = len(line.encode("utf-16-le")) // 2
+        if page and units + line_units > IMPORT_MESSAGE_UNITS:
+            pages.append(page.rstrip("\n"))
+            page, units = "", 0
+        # Even an unusually long filename is preserved, splitting without cutting a codepoint.
+        for char in line:
+            width = 2 if ord(char) > 0xffff else 1
+            if units + width > IMPORT_MESSAGE_UNITS:
+                pages.append(page.rstrip("\n"))
+                page, units = "", 0
+            page += char
+            units += width
+    if page:
+        pages.append(page.rstrip("\n"))
+    if len(pages) == 1:
+        return pages
+    return [f"Manual import {g['id']} — review {i}/{len(pages)}\n{page}"
+            + ("\nApprove this entire batch only after reviewing all pages." if i == len(pages) else "")
+            for i, page in enumerate(pages, 1)]
 
 def import_edit(g, tail):
     if g["msg_id"] is None:
         return
     try:
         tg("editMessageText", chat_id=owner_id("owner_chat_id"), message_id=g["msg_id"],
-           text=import_message(g) + "\n\n" + clean(tail, 300), reply_markup={"inline_keyboard": []})
+           text=import_messages(g)[-1] + "\n\n" + clean(tail, 300), reply_markup={"inline_keyboard": []})
     except Exception:
         print("manual import message edit failed", file=sys.stderr, flush=True)
 
@@ -875,7 +917,7 @@ def import_callback(c, cb, decision, gid):
     try:
         import_ready()
         plan = json.loads(g["plan"])
-        payload = manual_import.revalidate(plan, import_sonarr, import_root())
+        payload = manual_import.revalidate(plan, import_validation_get(), import_root())
         if time.time() >= g["created"] + IMPORT_TTL:
             raise Refused("approval expired during validation; request again")
     except (Refused, ValueError) as e:
@@ -891,7 +933,44 @@ def import_callback(c, cb, decision, gid):
     command_id = result.get("id") if isinstance(result, dict) else None
     if type(command_id) is not int or command_id <= 0:
         return import_done(c, g, "uncertain", "Response has no command ID; inspect Sonarr. No automatic retry.")
+    c.execute("insert into import_commands(import_id,command_id) values(?,?)", (gid, command_id))
     import_done(c, g, "queued", f"Sonarr command {command_id} queued (not yet completed). Check Activity, Queue, library mapping and source seeding.")
+
+def import_progress(c):
+    """Observe accepted commands; never dispatch or replay an import from this path."""
+    rows = c.execute("select i.*,s.command_id from imports i join import_commands s on s.import_id=i.id "
+                     "where i.status='queued' and i.created>? order by s.checked,i.created limit 1",
+                     (time.time() - 86400,)).fetchall()
+    for g in rows:
+        # Poll one batch per bot tick, rotating past unavailable commands without holding a write lock.
+        c.execute("update import_commands set checked=? where import_id=?", (time.time(), g["id"]))
+        c.commit()
+        try:
+            command = import_sonarr("/command/" + str(g["command_id"]))
+            if not isinstance(command, dict) or command.get("id") != g["command_id"]:
+                continue
+            if command.get("status") not in ("completed", "failed", "aborted", "cancelled", "orphaned"):
+                continue
+            plan = json.loads(g["plan"])
+            episodes = import_sonarr("/episode?seriesId=" + str(plan["series_id"]))
+            if not isinstance(episodes, list):
+                continue
+            current = {e.get("id"): e for e in episodes if isinstance(e, dict) and e.get("seriesId") == plan["series_id"]}
+            results = []
+            for file, labels in zip(plan["commands"], plan["labels"]):
+                for eid, label in zip(file["episodeIds"], labels):
+                    has_file = current.get(eid, {}).get("hasFile")
+                    status = "imported" if has_file is True else "missing" if has_file is False else "unknown"
+                    results.append({"episode_id": eid, "label": label, "status": status})
+            imported = sum(r["status"] == "imported" for r in results)
+            status = ("uncertain" if any(r["status"] == "unknown" for r in results) else
+                      "completed" if imported == len(results) else "partial" if imported else "failed")
+            c.execute("update import_commands set results=? where import_id=?", (json.dumps(results), g["id"]))
+            summary = "; ".join(f"{r['label']} {r['status']}" for r in results)
+            import_done(c, g, status, f"Command {g['command_id']} {command['status']}. Library: {summary}. No automatic retry.")
+        except Exception as e:
+            c.rollback()
+            print(f"manual import progress unavailable: {type(e).__name__}", file=sys.stderr, flush=True)
 
 # ---------- grab: Telegram bot (the only holder of the bot token) ----------
 def clean(text, n=200):
@@ -970,7 +1049,10 @@ def announce(c):
     for g in c.execute("select * from imports where status='pending' and msg_id is null").fetchall():
         kb = {"inline_keyboard": [[{"text": "✅ Approve import", "callback_data": "ia:" + g["id"]},
                                     {"text": "❌ Deny", "callback_data": "id:" + g["id"]}]]}
-        m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=import_message(g), reply_markup=kb)
+        pages = import_messages(g)
+        for page in pages[:-1]:
+            tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=page)
+        m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[-1], reply_markup=kb)
         c.execute("update imports set msg_id=? where id=? and status='pending'", (m["message_id"], g["id"]))
         c.commit()
 
@@ -1056,6 +1138,7 @@ def cmd_bot(a, _c):
                         print("callback error", type(e).__name__, file=sys.stderr, flush=True)
                     c.execute("insert or replace into kv values('tg_offset', ?)", (str(u["update_id"] + 1),))
                     c.commit()
+                import_progress(c)
             backoff = 5
         except Exception as e:
             print("bot error", type(e).__name__, str(e)[:200], file=sys.stderr, flush=True)
@@ -1100,9 +1183,18 @@ def api_read(path, q):
             raise Refused(str(e))
     with closing(db(ro=True)) as c:
         if path == "/coverage/manual-import/requests":
-            return json.dumps([dict(r) for r in c.execute("select id,status,file_count,created,decided,note from imports "
-                              "where created>? or status in ('pending','approved','uncertain') order by created",
-                              (time.time() - 86400,))], ensure_ascii=False)
+            if not c.execute("select 1 from sqlite_master where type='table' and name='import_commands'").fetchone():
+                # A read-only API may start before the bot upgrades an existing database.
+                return json.dumps([{**dict(r), "command_id": None, "results": []} for r in c.execute(
+                    "select id,status,file_count,created,decided,note from imports "
+                    "where created>? or status in ('pending','approved','uncertain') order by created",
+                    (time.time() - 86400,))], ensure_ascii=False)
+            rows = c.execute("select i.id,i.status,i.file_count,i.created,i.decided,i.note,s.command_id,s.results "
+                             "from imports i left join import_commands s on s.import_id=i.id "
+                             "where i.created>? or i.status in ('pending','approved','uncertain') order by i.created",
+                             (time.time() - 86400,))
+            return json.dumps([{**dict(r), "results": json.loads(r["results"]) if r["results"] else []}
+                               for r in rows], ensure_ascii=False)
         if path == "/coverage/shows":
             return _capture(lambda a, c: cmd_watch(a, c), ns(action="list"), c)
         if path == "/coverage/sites":

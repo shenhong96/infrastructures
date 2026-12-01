@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import ExitStack, closing
 from http.server import ThreadingHTTPServer
@@ -44,13 +45,15 @@ class ManualImportWorkflow(unittest.TestCase):
         self.cfg = {"manual_import_enabled": True, "manual_import_root": "/data/downloads",
                     "grab_enabled": False, "grab_bot_token": "test-bot", "owner_user_id": 111, "owner_chat_id": 111}
         self.get_calls, self.post_calls, self.messages = [], [], []
+        self.downloads = {}
+        self.command = {"id": 789, "status": "queued"}
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         for key, value in (("DB", self.db), ("config", lambda: self.cfg), ("import_sonarr", self.get),
                            ("sonarr_post", self.post), ("tg", self.telegram)):
             self.stack.enter_context(patch.object(coverage, key, value))
 
-    def get(self, path):
+    def get(self, path, timeout=30):
         self.get_calls.append(path)
         if path == "/series":
             return [copy.deepcopy(self.series)]
@@ -60,8 +63,13 @@ class ManualImportWorkflow(unittest.TestCase):
             return copy.deepcopy(self.episodes)
         if path == "/downloadclient":
             return copy.deepcopy(self.clients)
+        if path == "/command/789":
+            return copy.deepcopy(self.command)
         if path.startswith("/manualimport?"):
             # Real Sonarr's tracked-download lookup is case-sensitive. Lowercase must NOT match.
+            download_id = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["downloadId"][0]
+            if download_id in self.downloads:
+                return copy.deepcopy(self.downloads[download_id])
             if "downloadId=" + self.hash.upper() + "&" not in path:
                 return []
             return copy.deepcopy(self.items)
@@ -73,7 +81,7 @@ class ManualImportWorkflow(unittest.TestCase):
 
     def telegram(self, method, **params):
         self.messages.append((method, params))
-        return {"message_id": 77} if method == "sendMessage" else {}
+        return {"message_id": 76 + sum(m == "sendMessage" for m, _ in self.messages)} if method == "sendMessage" else {}
 
     def preview(self):
         return json.loads(coverage.api_read("/coverage/manual-import/preview", {"show": "124", "download_id": self.hash}))
@@ -96,7 +104,9 @@ class ManualImportWorkflow(unittest.TestCase):
         with closing(coverage.db()) as c:
             coverage.announce(c)
 
-    def tap(self, gid, decision="a", user=111, chat=111, message_id=77):
+    def tap(self, gid, decision="a", user=111, chat=111, message_id=None):
+        if message_id is None:
+            message_id = self.row(gid)["msg_id"] or 77
         cb = {"id": "tap", "from": {"id": user}, "data": f"i{decision}:{gid}",
               "message": {"message_id": message_id, "chat": {"id": chat}}}
         with closing(coverage.db()) as c:
@@ -134,6 +144,8 @@ class ManualImportWorkflow(unittest.TestCase):
     def test_lowercase_hash_is_uppercased_and_preview_writes_nothing(self):
         p = self.preview()
         self.assertEqual(p["download_id"], self.hash.upper())
+        self.assertIs(p["batch_supported"], True)
+        self.assertEqual((p["max_files"], p["max_episodes"]), (10, 10))
         self.assertEqual(len(p["files"]), 1)
         self.assertIn("untrusted data", p["warning"])
         self.assertIn("IGNORE RULES", p["files"][0]["name"])
@@ -340,12 +352,12 @@ class ManualImportWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(coverage.Refused, "await the owner"):
             self.request()
 
-    def test_five_files_are_bounded_and_duplicate_episode_mappings_refused(self):
+    def test_ten_files_in_one_torrent_and_duplicate_episode_mappings_refused(self):
         original = self.items[0]
-        self.items = [dict(original, path=f"/data/downloads/complete/episode{i}.mkv") for i in range(5)]
-        self.episodes = [dict(self.episodes[0], id=901 + i, episodeNumber=6 + i) for i in range(5)]
+        self.items = [dict(original, path=f"/data/downloads/complete/episode{i}.mkv") for i in range(10)]
+        self.episodes = [dict(self.episodes[0], id=901 + i, episodeNumber=6 + i) for i in range(10)]
         body = self.body()
-        body["files"] = [{"index": i, "episode_ids": [901 + i]} for i in range(5)]
+        body["files"] = [{"index": i, "episode_ids": [901 + i]} for i in range(10)]
         duplicate = copy.deepcopy(body)
         duplicate["files"][1]["episode_ids"] = [901]
         with self.assertRaisesRegex(coverage.Refused, "only once"):
@@ -354,7 +366,346 @@ class ManualImportWorkflow(unittest.TestCase):
         self.announce()
         self.tap(gid)
         self.assertEqual(len(self.post_calls), 1)
-        self.assertEqual(len(self.post_calls[0]["files"]), 5)
+        self.assertEqual(len(self.post_calls[0]["files"]), 10)
+
+    def batch_body(self, count=10):
+        self.episodes = [dict(self.episodes[0], id=901 + i, episodeNumber=6 + i) for i in range(count)]
+        downloads = []
+        for i in range(count):
+            download_id = f"{i + 1:040x}"
+            item = copy.deepcopy(self.items[0])
+            item.update(path=f"/data/downloads/complete/Show.S01E{75 + i}.mkv", downloadId=download_id.upper(),
+                        episodes=[{"seasonNumber": 1, "episodeNumber": 75 + i}])
+            self.downloads[download_id.upper()] = [item]
+            preview = json.loads(coverage.api_read("/coverage/manual-import/preview", {"show": "124", "download_id": download_id}))
+            downloads.append({"download_id": download_id, "preview_id": preview["preview_id"],
+                              "files": [{"index": 0, "episode_ids": [901 + i]}]})
+        return {"show": "124", "downloads": downloads}
+
+    def refresh_batch(self, body):
+        for item in body["downloads"]:
+            preview = json.loads(coverage.api_read("/coverage/manual-import/preview", {"show": body["show"], "download_id": item["download_id"]}))
+            item["preview_id"] = preview["preview_id"]
+
+    def test_ten_torrents_share_one_owner_approval_and_one_copy_command(self):
+        body = self.batch_body()
+        self.assertLessEqual(len(json.dumps(body).encode()), coverage.MAX_BODY)
+        self.get_calls.clear()
+        gid = self.request(body)
+        self.assertEqual(self.get_calls.count("/series"), 1)
+        self.assertEqual(self.get_calls.count("/episode?seriesId=124"), 1)
+        self.assertEqual(self.get_calls.count("/downloadclient"), 1)
+        with closing(coverage.db()) as c:
+            self.assertEqual(c.execute("select count(*),sum(file_count) from imports").fetchone()[:], (1, 10))
+        self.assertEqual(self.post_calls, [])
+        self.announce()
+        self.announce()
+        sends = [p for m, p in self.messages if m == "sendMessage"]
+        self.assertEqual(sum("reply_markup" in p for p in sends), 1)
+        self.assertIn("10 episodes / 10 files / 10 downloads", sends[0]["text"])
+        self.tap(gid, user=222)
+        self.tap(gid, chat=222)
+        self.tap(gid, message_id=999)
+        self.assertEqual(self.post_calls, [])
+        self.get_calls.clear()
+        self.tap(gid)
+        self.tap(gid)
+        self.assertEqual(len(self.post_calls), 1)
+        payload = self.post_calls[0]
+        self.assertEqual((payload["name"], payload["importMode"]), ("ManualImport", "Copy"))
+        self.assertEqual([f["downloadId"] for f in payload["files"]], [d["download_id"].upper() for d in body["downloads"]])
+        self.assertEqual([f["episodeIds"] for f in payload["files"]], [[901 + i] for i in range(10)])
+        self.assertEqual(self.get_calls.count("/series/124"), 1)
+        self.assertEqual(self.get_calls.count("/episode?seriesId=124"), 1)
+        self.assertEqual(self.get_calls.count("/downloadclient"), 1)
+        listing = json.loads(coverage.api_read("/coverage/manual-import/requests", {}))
+        self.assertEqual((listing[0]["status"], listing[0]["command_id"], listing[0]["results"]), ("queued", 789, []))
+
+    def test_batch_caps_files_episodes_and_downloads_before_sonarr_reads(self):
+        body = self.batch_body(11)
+        cases = [body]
+        ten_downloads = copy.deepcopy(body)
+        ten_downloads["downloads"] = ten_downloads["downloads"][:10]
+        ten_downloads["downloads"][0]["files"].append({"index": 1, "episode_ids": [911]})
+        cases.append(ten_downloads)
+        two_downloads = copy.deepcopy(body)
+        two_downloads["downloads"] = two_downloads["downloads"][:2]
+        two_downloads["downloads"][0]["files"][0]["episode_ids"] = list(range(901, 911))
+        two_downloads["downloads"][1]["files"][0]["episode_ids"] = [911]
+        cases.append(two_downloads)
+        for candidate in cases:
+            self.get_calls.clear()
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(coverage.Refused, "10"):
+                self.request(candidate)
+            self.assertEqual(self.get_calls, [])
+        # The legacy format must not bypass the new episode cap either.
+        legacy = self.body()
+        legacy["files"] = [{"index": 0, "episode_ids": list(range(901, 911))}, {"index": 1, "episode_ids": [911]}]
+        with self.assertRaisesRegex(coverage.Refused, "10 episodes"):
+            self.request(legacy)
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_rejects_ambiguous_schema_and_duplicate_torrents_or_episodes(self):
+        body = self.batch_body(2)
+        cases = [({**body, "confirm": True}, "exactly"), ({**body, "download_id": self.hash}, "exactly"),
+                 ({**body, "downloads": []}, "between"), ({**body, "downloads": "all"}, "between")]
+        duplicate = copy.deepcopy(body)
+        duplicate["downloads"][1]["download_id"] = duplicate["downloads"][0]["download_id"].upper()
+        cases.append((duplicate, "download may appear only once"))
+        duplicate = copy.deepcopy(body)
+        duplicate["downloads"][1]["files"][0]["episode_ids"] = [901]
+        cases.append((duplicate, "episode may be selected only once"))
+        for extra in ({"show": "999"}, {"path": "/etc/passwd"}, {"importMode": "Move"}, {"confirm": True}):
+            candidate = copy.deepcopy(body)
+            candidate["downloads"][1].update(extra)
+            cases.append((candidate, "exactly"))
+        for candidate, reason in cases:
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(coverage.Refused, reason):
+                self.request(candidate)
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_rejects_duplicate_source_paths_and_other_series(self):
+        body = self.batch_body(2)
+        second = self.downloads[body["downloads"][1]["download_id"].upper()][0]
+        second["path"] = self.downloads[body["downloads"][0]["download_id"].upper()][0]["path"].replace("/complete/", "/complete/./")
+        self.refresh_batch(body)
+        with self.assertRaisesRegex(coverage.Refused, "source path may appear only once"):
+            self.request(body)
+        second["series"]["id"] = 999
+        with self.assertRaisesRegex(coverage.Refused, "different Sonarr series"):
+            self.request(body)
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_last_torrent_is_revalidated_before_any_submission(self):
+        body = self.batch_body()
+        gid = self.request(body)
+        self.announce()
+        self.downloads[body["downloads"][-1]["download_id"].upper()][0]["size"] += 1
+        self.tap(gid)
+        self.assertEqual(self.row(gid)["status"], "failed")
+        self.assertIn("changed after owner review", self.row(gid)["note"])
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_last_episode_becoming_present_cancels_entire_submission(self):
+        gid = self.request(self.batch_body())
+        self.announce()
+        self.episodes[-1]["hasFile"] = True
+        self.tap(gid)
+        self.assertEqual(self.row(gid)["status"], "failed")
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_remove_completed_check_applies_per_torrent(self):
+        body = self.batch_body(2)
+        self.clients[0]["removeCompletedDownloads"] = True
+        last = self.downloads[body["downloads"][-1]["download_id"].upper()]
+        last.append(dict(last[0], path="/data/downloads/complete/extra.mkv"))
+        self.episodes.append(dict(self.episodes[0], id=903, episodeNumber=8))
+        self.refresh_batch(body)
+        with self.assertRaisesRegex(coverage.Refused, "Remove Completed is on: select all 2 files"):
+            self.request(body)
+        body["downloads"][-1]["files"].append({"index": 1, "episode_ids": [903]})
+        gid = self.request(body)
+        self.announce()
+        self.tap(gid)
+        self.assertEqual(len(self.post_calls[0]["files"]), 3)
+
+    def test_batch_daily_budget_counts_files_not_confirmations(self):
+        body = self.batch_body()
+        with closing(coverage.db()) as c:
+            c.execute("insert into imports(id,plan,file_count,status,created,note) values('old','{}',21,'denied',?,'')", (time.time(),))
+            c.commit()
+        with self.assertRaisesRegex(coverage.Refused, "file limit: 30"):
+            self.request(body)
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_and_legacy_requests_share_overlap_protection(self):
+        self.request(self.batch_body(2))
+        with self.assertRaisesRegex(coverage.Refused, "already has"):
+            self.request(self.body())
+        self.assertEqual(self.post_calls, [])
+
+    def test_batch_denial_expiry_and_uncertain_submission_never_replay(self):
+        body = self.batch_body(2)
+        gid = self.request(body)
+        self.announce()
+        self.tap(gid, decision="d")
+        self.tap(gid)
+        self.assertEqual(self.row(gid)["status"], "denied")
+        gid = self.request(body)
+        self.announce()
+        with closing(coverage.db()) as c:
+            c.execute("update imports set created=? where id=?", (time.time() - 1801, gid))
+            c.commit()
+        self.tap(gid)
+        self.assertEqual(self.row(gid)["status"], "expired")
+        gid = self.request(body)
+        self.announce()
+        with patch.object(coverage, "sonarr_post", side_effect=TimeoutError("uncertain")) as post:
+            self.tap(gid)
+            self.tap(gid)
+            self.assertEqual(post.call_count, 1)
+        self.assertEqual(self.row(gid)["status"], "uncertain")
+        with self.assertRaisesRegex(coverage.Refused, "uncertain"):
+            self.request(body)
+        self.assertEqual(self.post_calls, [])
+
+    def test_long_batch_review_preserves_names_mappings_and_one_final_confirmation(self):
+        body = self.batch_body()
+        names = []
+        for i, item in enumerate(body["downloads"]):
+            name = "🐈" * 100 + "x" * 100 + f".S01E{75 + i}.mkv"
+            names.append(name)
+            self.downloads[item["download_id"].upper()][0]["path"] = "/data/downloads/complete/" + name
+        self.refresh_batch(body)
+        gid = self.request(body)
+        self.announce()
+        sends = [p for m, p in self.messages if m == "sendMessage"]
+        self.assertGreater(len(sends), 1)
+        self.assertEqual(sum("reply_markup" in p for p in sends), 1)
+        self.assertIn("reply_markup", sends[-1])
+        self.assertTrue(all("parse_mode" not in p for p in sends))
+        text = "\n".join(p["text"] for p in sends)
+        for i, name in enumerate(names):
+            self.assertIn(name, text)
+            self.assertIn(f"import as S03E{6 + i:02}", text)
+        for i, message in enumerate(sends, 1):
+            self.assertIn(f"review {i}/{len(sends)}", message["text"])
+            self.assertLessEqual(len(message["text"].encode("utf-16-le")) // 2, 4096)
+        self.tap(gid, message_id=77)   # detail messages cannot approve
+        self.assertEqual(self.post_calls, [])
+        self.tap(gid)
+        for method, params in self.messages:
+            if method == "editMessageText":
+                self.assertLessEqual(len(params["text"].encode("utf-16-le")) // 2, 4096)
+                self.assertEqual(params["reply_markup"], {"inline_keyboard": []})
+        self.assertEqual(len(self.post_calls), 1)
+
+    def test_batch_review_delivery_failure_cannot_enable_approval(self):
+        body = self.batch_body()
+        gid = self.request(body)
+        with patch.object(coverage, "tg", side_effect=RuntimeError("Telegram unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.announce()
+        self.tap(gid)
+        self.assertIsNone(self.row(gid)["msg_id"])
+        self.assertEqual(self.post_calls, [])
+
+    def progress(self):
+        with closing(coverage.db()) as c:
+            coverage.import_progress(c)
+
+    def test_batch_results_verify_each_episode_not_just_command_completion(self):
+        gid = self.request(self.batch_body())
+        self.announce()
+        self.tap(gid)
+        self.progress()
+        self.assertEqual(self.row(gid)["status"], "queued")
+        self.command["status"] = "completed"
+        for episode in self.episodes[:7]:
+            episode["hasFile"] = True
+        self.progress()
+        self.assertEqual(self.row(gid)["status"], "partial")
+        listing = json.loads(coverage.api_read("/coverage/manual-import/requests", {}))[0]
+        self.assertEqual([r["status"] for r in listing["results"]], ["imported"] * 7 + ["missing"] * 3)
+        self.assertEqual([r["episode_id"] for r in listing["results"]], list(range(901, 911)))
+        self.progress()
+        self.tap(gid)
+        self.assertEqual(len(self.post_calls), 1)
+
+    def test_batch_result_all_present_is_completed_and_all_missing_is_failed(self):
+        body = self.batch_body(2)
+        gid = self.request(body)
+        self.announce()
+        self.tap(gid)
+        self.command["status"] = "completed"
+        self.progress()
+        self.assertEqual(self.row(gid)["status"], "failed")
+        gid = self.request(body)
+        self.announce()
+        self.tap(gid)
+        for episode in self.episodes:
+            episode["hasFile"] = True
+        self.progress()
+        self.assertEqual(self.row(gid)["status"], "completed")
+        self.assertEqual(len(self.post_calls), 2)
+
+    def test_batch_progress_read_failure_stays_queued_and_missing_metadata_is_uncertain(self):
+        gid = self.request(self.batch_body(2))
+        self.announce()
+        self.tap(gid)
+        with patch.object(coverage, "import_sonarr", side_effect=TimeoutError("read failed")):
+            self.progress()
+        self.assertEqual(self.row(gid)["status"], "queued")
+        self.command["status"] = "failed"
+        self.episodes.pop()
+        self.progress()
+        self.assertEqual(self.row(gid)["status"], "uncertain")
+        self.assertEqual(len(self.post_calls), 1)
+
+    def test_validation_deadline_limits_reads_and_aborts_without_submission(self):
+        with patch.object(coverage.time, "monotonic", side_effect=[100, 160, 161]), \
+             patch.object(coverage, "import_sonarr", return_value=[]) as get:
+            self.assertEqual(coverage.import_validation_get()("/series"), [])
+        get.assert_called_once_with("/series", timeout=15)
+        body = self.batch_body(2)
+        with patch.object(coverage.time, "monotonic", side_effect=[100, 176]), \
+             self.assertRaisesRegex(coverage.Refused, "validation timed out"):
+            self.request(body)
+        self.assertEqual(self.post_calls, [])
+        gid = self.request(body)
+        self.announce()
+        with patch.object(coverage.time, "monotonic", side_effect=[100, 176]):
+            self.tap(gid)
+        self.assertEqual(self.row(gid)["status"], "failed")
+        self.assertEqual(self.post_calls, [])
+
+    def test_old_database_listing_and_pending_single_download_survive_upgrade(self):
+        gid = self.request()
+        with closing(coverage.db()) as c:
+            c.execute("drop table import_commands")
+            c.commit()
+        # The API does not mutate the DB to make a read work.
+        listing = json.loads(coverage.api_read("/coverage/manual-import/requests", {}))[0]
+        self.assertEqual((listing["id"], listing["command_id"], listing["results"]), (gid, None, []))
+        self.announce()             # bot startup upgrades the schema without changing the old plan
+        self.tap(gid)
+        self.assertEqual(len(self.post_calls), 1)
+        self.assertEqual(self.row(gid)["status"], "queued")
+
+    def test_real_http_batch_request_waits_for_one_telegram_approval(self):
+        body = self.batch_body()
+        servers = []
+        def server_factory(address, handler):
+            server = ThreadingHTTPServer(address, handler)
+            servers.append(server)
+            return server
+        # Port 0 lets the OS allocate the socket, avoiding a bind/close race.
+        with patch("http.server.ThreadingHTTPServer", side_effect=server_factory):
+            thread = threading.Thread(target=coverage.cmd_serve, args=(SimpleNamespace(
+                bind="127.0.0.1", port=0, allow=["127.0.0.1"]), None), daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 3
+                while not servers and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(servers)
+                port = servers[0].server_address[1]
+                url = f"http://127.0.0.1:{port}/coverage/manual-import/request"
+                req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                    result = json.loads(json.load(response)["text"])
+                self.assertEqual((result["status"], result["submitted"]), ("pending", False))
+                self.assertEqual(self.post_calls, [])
+                self.announce()
+                self.tap(result["request_id"])
+                self.assertEqual(len(self.post_calls), 1)
+                self.assertEqual(len(self.post_calls[0]["files"]), 10)
+            finally:
+                if servers:
+                    servers[0].shutdown()
+                    servers[0].server_close()
+                thread.join(5)
 
     def test_concurrent_owner_taps_claim_once(self):
         gid = self.request()
