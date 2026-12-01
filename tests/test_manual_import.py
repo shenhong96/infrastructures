@@ -590,6 +590,26 @@ class ManualImportWorkflow(unittest.TestCase):
         self.assertIsNone(self.row(gid)["msg_id"])
         self.assertEqual(self.post_calls, [])
 
+    def test_batch_review_retry_does_not_resend_detail_pages(self):
+        body = self.batch_body()
+        for i, item in enumerate(body["downloads"]):
+            self.downloads[item["download_id"].upper()][0]["path"] = f"/data/downloads/complete/{'x' * 600}.S01E{75 + i}.mkv"
+        self.refresh_batch(body)
+        gid = self.request(body)
+        real, calls = self.telegram, []
+        def flaky(method, **params):
+            calls.append(method)
+            if len(calls) == 2:   # fail on the second detail page
+                raise RuntimeError("Telegram unavailable")
+            return real(method, **params)
+        with patch.object(coverage, "tg", flaky):
+            with self.assertRaises(RuntimeError):
+                self.announce()
+        self.announce()
+        texts = [p["text"] for m, p in self.messages if m == "sendMessage"]
+        self.assertEqual(len(texts), len(set(texts)))
+        self.assertIsNotNone(self.row(gid)["msg_id"])
+
     def progress(self):
         with closing(coverage.db()) as c:
             coverage.import_progress(c)

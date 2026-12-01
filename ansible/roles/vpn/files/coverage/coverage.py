@@ -5,7 +5,7 @@ Runs on the vpn host. Talks to prowlarr/sonarr/qbittorrent via `docker exec <ctr
 on localhost; API keys are read from each app's config at run time and never stored.
 `query` / `seeding` never touch a site; only `refresh` searches, slowly.
 """
-import argparse, fcntl, hashlib, json, random, re, secrets, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
+import argparse, fcntl, posixpath, hashlib, json, random, re, secrets, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -754,6 +754,7 @@ def dispatch(c, g):
 # ---------- manual import: agent requests; only the owner's Telegram tap can dispatch ----------
 IMPORT_TTL, IMPORT_PENDING_MAX, MAX_IMPORT_DAY = 1800, 5, 30
 IMPORT_MESSAGE_UNITS = 3000   # room for a page header and a bounded outcome edit (UTF-16)
+IMPORT_POLL_TIMEOUT = 5   # result polling shares the bot loop; never stall owner taps on a slow Sonarr
 IMPORT_VALIDATION_SECONDS = 75   # plus subprocess grace stays below the proxy's 120 s timeout
 IMPORT_SCAN = threading.Lock()
 
@@ -818,7 +819,7 @@ def import_request(c, body):
         for row in c.execute("select plan from imports where status in ('pending','approved','uncertain') "
                              "or (status in ('queued','completed','partial') and created>?)", (now - 86400,)):
             old = json.loads(row["plan"])
-            if ({str(Path(x["path"])) for x in old["commands"]} & {str(Path(x["path"])) for x in plan["commands"]}
+            if ({posixpath.normpath(x["path"]) for x in old["commands"]} & {posixpath.normpath(x["path"]) for x in plan["commands"]}
                     or {e for x in old["commands"] for e in x["episodeIds"]} &
                        {e for x in plan["commands"] for e in x["episodeIds"]}):
                 raise Refused("a file or episode already has a pending, queued, or uncertain import; inspect Sonarr")
@@ -946,13 +947,13 @@ def import_progress(c):
         c.execute("update import_commands set checked=? where import_id=?", (time.time(), g["id"]))
         c.commit()
         try:
-            command = import_sonarr("/command/" + str(g["command_id"]))
+            command = import_sonarr("/command/" + str(g["command_id"]), timeout=IMPORT_POLL_TIMEOUT)
             if not isinstance(command, dict) or command.get("id") != g["command_id"]:
                 continue
             if command.get("status") not in ("completed", "failed", "aborted", "cancelled", "orphaned"):
                 continue
             plan = json.loads(g["plan"])
-            episodes = import_sonarr("/episode?seriesId=" + str(plan["series_id"]))
+            episodes = import_sonarr("/episode?seriesId=" + str(plan["series_id"]), timeout=IMPORT_POLL_TIMEOUT)
             if not isinstance(episodes, list):
                 continue
             current = {e.get("id"): e for e in episodes if isinstance(e, dict) and e.get("seriesId") == plan["series_id"]}
@@ -1050,10 +1051,16 @@ def announce(c):
         kb = {"inline_keyboard": [[{"text": "✅ Approve import", "callback_data": "ia:" + g["id"]},
                                     {"text": "❌ Deny", "callback_data": "id:" + g["id"]}]]}
         pages = import_messages(g)
-        for page in pages[:-1]:
-            tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=page)
+        # Remember detail pages already sent so a failed send doesn't repeat them next tick.
+        key = "import_pages:" + g["id"]
+        row = c.execute("select v from kv where k=?", (key,)).fetchone()
+        for i in range(int(row[0]) if row else 0, len(pages) - 1):
+            tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[i])
+            c.execute("insert or replace into kv values(?,?)", (key, str(i + 1)))
+            c.commit()
         m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[-1], reply_markup=kb)
         c.execute("update imports set msg_id=? where id=? and status='pending'", (m["message_id"], g["id"]))
+        c.execute("delete from kv where k=?", (key,))
         c.commit()
 
 def expire(c):
