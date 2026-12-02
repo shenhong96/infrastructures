@@ -74,4 +74,8 @@ variable "scrape_machine_allowed_ips" {
   description = "Sources allowed to reach scrape /mcp, /token, /register. Anthropic outbound ranges (platform.claude.com/docs/en/api/ip-addresses, checked 2026-12-02); add any other external MCP client. Backend bearer auth stays required."
   type        = list(string)
   default     = ["160.79.104.0/21", "153.61.208.0/20"]
+  validation {
+    condition     = length(var.scrape_machine_allowed_ips) > 0
+    error_message = "scrape_machine_allowed_ips needs at least one IP or CIDR (an empty set is an invalid expression)."
+  }
 }

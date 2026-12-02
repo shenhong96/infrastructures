@@ -25,7 +25,7 @@ resource "cloudflare_ruleset" "geoblock" {
     action      = "block"
     description = "scrape: machine endpoints only from allowlisted sources (Anthropic outbound)"
     enabled     = true
-    expression  = "(http.host eq \"scrape.${var.zone}\" and http.request.uri.path in {\"/mcp\" \"/mcp/\" \"/token\" \"/register\"} and not ip.src in {${join(" ", var.scrape_machine_allowed_ips)}})"
+    expression  = "(http.host eq \"scrape.${var.zone}\" and (http.request.uri.path in {\"/mcp\" \"/token\" \"/token/\" \"/register\" \"/register/\"} or starts_with(http.request.uri.path, \"/mcp/\")) and not (ip.src in {${join(" ", var.scrape_machine_allowed_ips)}}))"
   }
   rules {
     action      = "skip"
