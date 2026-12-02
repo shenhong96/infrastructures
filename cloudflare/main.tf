@@ -13,6 +13,20 @@ resource "cloudflare_ruleset" "geoblock" {
   name    = "default"
   phase   = "http_request_firewall_custom"
   zone_id = var.zone_id
+  # scrape MCP rules must precede the skip below: a matching skip ends
+  # evaluation of this ruleset, so later rules would never see scrape traffic.
+  rules {
+    action      = "block"
+    description = "scrape: block public admin (use 127.0.0.1:8765 on the host)"
+    enabled     = true
+    expression  = "(http.host eq \"scrape.${var.zone}\" and (http.request.uri.path eq \"/admin\" or starts_with(http.request.uri.path, \"/admin/\")))"
+  }
+  rules {
+    action      = "block"
+    description = "scrape: machine endpoints only from allowlisted sources (Anthropic outbound)"
+    enabled     = true
+    expression  = "(http.host eq \"scrape.${var.zone}\" and http.request.uri.path in {\"/mcp\" \"/mcp/\" \"/token\" \"/register\"} and not ip.src in {${join(" ", var.scrape_machine_allowed_ips)}})"
+  }
   rules {
     action      = "skip"
     description = "Skip geoblock for tunnel hostname"
