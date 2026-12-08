@@ -2,8 +2,8 @@
 local.file_match "proxy" {
 	path_targets = [{
 		"__path__"     = "/var/log/proxy/access.json",
-		"job"          = "prom-readonly-proxy",
-		"service_name" = "prom-readonly-proxy",
+		"job"          = "hermes-homelab-gateway",
+		"service_name" = "hermes-homelab-gateway",
 	}]
 }
 

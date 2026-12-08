@@ -83,9 +83,9 @@ services:
       - monitoring
 
   # Read-only door to Prometheus for Hermes: GET, six query paths, optional /homepage/*. Nothing else.
-  prom-readonly-proxy:
+  hermes-homelab-gateway:
     image: nginx:1.27.5-alpine
-    container_name: prom-readonly-proxy
+    container_name: hermes-homelab-gateway
     # docker-default AppArmor 4 on this host blocks nginx's worker socketpair (EACCES).
     security_opt:
       - apparmor=unconfined
