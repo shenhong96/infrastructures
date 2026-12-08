@@ -1232,9 +1232,13 @@ def api_read(path, q):
             return json.dumps([{**dict(r), "results": json.loads(r["results"]) if r["results"] else []}
                                for r in rows], ensure_ascii=False)
         if path == "/coverage/shows":
-            return _capture(lambda a, c: cmd_watch(a, c), ns(action="list"), c)
+            return "\n".join(f"{r['id']} {r['title']} {json.loads(r['terms'])}" for r in c.execute("select * from shows order by title"))
         if path == "/coverage/sites":
-            return _capture(cmd_sites, ns(action="list", names=[]), c)
+            now = time.time()
+            def site_text(r):
+                bo = f" backoff until {datetime.fromtimestamp(r['backoff_until']):%m-%d %H:%M}" if r["backoff_until"] > now else ""
+                return f"{r['id']} {r['name']}{bo}"
+            return "\n".join(site_text(r) for r in c.execute("select * from sites order by name"))
         if path == "/coverage/seeding":
             return _capture(cmd_seeding, ns(), c)
         if path == "/coverage/grabs":
@@ -1359,7 +1363,7 @@ def cmd_serve(a, _c):
                 else:
                     q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
                     run = lambda: api_read(u.path, q)
-                if u.path in ("/coverage/manual-import/preview", "/coverage/manual-import/request", "/coverage/manual-import/requests"):
+                if u.path in ("/coverage/manual-import/preview", "/coverage/manual-import/request", "/coverage/manual-import/requests") or (not write and u.path in ("/coverage/shows", "/coverage/sites", "/coverage/grabs")):
                     out = run()           # one expensive scan at a time, without blocking ordinary routes
                 else:
                     if not ordinary_routes.acquire(blocking=False):

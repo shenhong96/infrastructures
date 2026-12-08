@@ -71,7 +71,7 @@ class CoverageSelftest(unittest.TestCase):
                 deadline = time.monotonic() + 3
                 while not servers and time.monotonic() < deadline:
                     time.sleep(.01)
-                url = f"http://127.0.0.1:{servers[0].server_address[1]}/coverage/shows"
+                url = f"http://127.0.0.1:{servers[0].server_address[1]}/coverage/seeding"
                 first = threading.Thread(target=lambda: urllib.request.urlopen(url, timeout=5).close(), daemon=True)
                 first.start()
                 self.assertTrue(entered.wait(2))
@@ -170,6 +170,41 @@ class CoverageSelftest(unittest.TestCase):
             self.assertLessEqual(run.call_args.kwargs["timeout"], 1)
         finally:
             del coverage_app.REQUEST_CONTEXT.deadline
+
+    def test_fast_read_stays_available_while_other_route_is_busy(self):
+        servers, entered, release = [], threading.Event(), threading.Event()
+        def factory(address, handler):
+            server = ThreadingHTTPServer(address, handler)
+            servers.append(server)
+            return server
+        def read(path, query):
+            if path == "/coverage/seeding":
+                entered.set()
+                release.wait(3)
+            return "ok"
+        with patch("http.server.ThreadingHTTPServer", side_effect=factory), \
+             patch.object(coverage_app, "api_read", side_effect=read):
+            thread = threading.Thread(target=coverage_app.cmd_serve, args=(SimpleNamespace(
+                bind="127.0.0.1", port=0, allow=["127.0.0.1"]), None), daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 3
+                while not servers and time.monotonic() < deadline:
+                    time.sleep(.01)
+                url = f"http://127.0.0.1:{servers[0].server_address[1]}"
+                first = threading.Thread(target=lambda: urllib.request.urlopen(url + '/coverage/seeding', timeout=5).close(), daemon=True)
+                first.start()
+                self.assertTrue(entered.wait(2))
+                with urllib.request.urlopen(url + '/coverage/shows', timeout=1) as response:
+                    self.assertEqual(response.status, 200)
+            finally:
+                release.set()
+                if servers:
+                    servers[0].shutdown()
+                    servers[0].server_close()
+                thread.join(5)
+                if 'first' in locals():
+                    first.join(5)
 
     def test_selftest(self):
         r = subprocess.run([sys.executable, str(SCRIPT), "selftest"], capture_output=True, text=True)
