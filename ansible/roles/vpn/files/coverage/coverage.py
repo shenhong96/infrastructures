@@ -40,10 +40,11 @@ def _key(ctr):
 
 def api(ctr, port, path, auth=True, timeout=150):
     """GET localhost:<port><path> inside <ctr>. Returns parsed JSON; raises on HTTP >= 400."""
-    cmd = ["docker", "exec", ctr, "curl", "-s", "-m", str(timeout), "-w", "\n%{http_code}"]
+    cmd = ["docker", "exec", "-i", ctr, "curl", "-s", "-m", str(timeout), "-w", "\n%{http_code}", "--config", "-"]
+    curl_config = ""
     if auth:
-        cmd += ["-H", "X-Api-Key: " + _key(ctr)]
-    out = subprocess.run(cmd + [f"localhost:{port}{path}"], capture_output=True, text=True,
+        curl_config = "header = " + json.dumps("X-Api-Key: " + _key(ctr)) + "\n"
+    out = subprocess.run(cmd + [f"localhost:{port}{path}"], input=curl_config, capture_output=True, text=True,
                          timeout=timeout + 30).stdout
     body, _, code = out.rpartition("\n")
     if not code.isdigit() or int(code) >= 400:
@@ -64,9 +65,11 @@ def sonarr_post(payload):
     """POST only to Sonarr's command endpoint; request data is never shell-interpolated."""
     from manual_import import SonarrRefused
     cmd = ["docker", "exec", "-i", "sonarr", "curl", "-s", "-m", "20", "-w", "\n%{http_code}",
-           "-H", "X-Api-Key: " + _key("sonarr"), "-H", "Content-Type: application/json",
-           "-X", "POST", "--data-binary", "@-", "localhost:8989/api/v3/command"]
-    result = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=25)
+           "--config", "-", "-H", "Content-Type: application/json",
+           "-X", "POST", "localhost:8989/api/v3/command"]
+    curl_config = ("header = " + json.dumps("X-Api-Key: " + _key("sonarr")) + "\n" +
+                   "data-binary = " + json.dumps(json.dumps(payload)) + "\n")
+    result = subprocess.run(cmd, input=curl_config, capture_output=True, text=True, timeout=25)
     body, _, code = result.stdout.rpartition("\n")
     if code.isdigit() and 400 <= int(code) < 500:
         # Error text is untrusted too. Withhold cached API keys before exposing a reason.
