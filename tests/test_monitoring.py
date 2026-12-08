@@ -160,6 +160,34 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertRegex(conf, r"(?m)^\s*error_log /dev/null;")
         self.assertNotRegex(conf, r"access_log\s+\S+\s+(?!json;)\w+;")
 
+    def test_no_raw_requests_are_logged(self):
+        conf = (GRAFANA / "readonly-proxy/default.conf.template").read_text()
+        block = re.search(r"map \$uri \$log_uri \{(.*?)\}", conf, re.S).group(1)
+        self.assertNotRegex(block, r"\$(?:request_uri|args|query_string|request)\b")
+
+    def test_loki_and_proxy_alloy_share_network(self):
+        compose = (GRAFANA / "compose.yaml").read_text()
+        def networks(service):
+            block = re.search(rf"(?ms)^  {service}:\n(.*?)(?=^  [\w-]+:|^volumes:)", compose).group(1)
+            match = re.search(r"(?ms)^    networks:\n((?:      - [^\n]+\n)+)", block)
+            return set(re.findall(r"^      - (\S+)", match.group(1), re.M)) if match else {"default"}
+        self.assertTrue(networks("loki") & networks("proxy-alloy"))
+
+    def test_diag_rejects_unknown_app_before_wake_and_is_rate_limited(self):
+        conf = (GRAFANA / "readonly-proxy/default.conf.template").read_text()
+        self.assertIn('limit_req_zone $binary_remote_addr zone=diagwake:10m rate=6r/m;', conf)
+        block = conf.split('location /diag/ {', 1)[1]
+        self.assertIn('if ($diag_app = "-") { return 403; }', block)
+        self.assertIn('limit_req zone=diagwake burst=2 nodelay;', block)
+
+    def test_grafana_uses_private_service_names(self):
+        data = (GRAFANA / "grafana-datasources/datasources.yaml").read_text()
+        self.assertIn('url: http://prometheus:9090', data)
+        self.assertIn('url: http://loki:3100', data)
+        compose = (GRAFANA / "compose.yaml").read_text()
+        grafana = re.search(r'(?ms)^  grafana:\n(.*?)(?=^  [\w-]+:|^volumes:)', compose).group(1)
+        self.assertRegex(grafana, r'(?m)^      - monitoring$')
+
     def test_diag_socket_mounted_read_only(self):
         compose = (GRAFANA / "compose.yaml").read_text()
         mounts = re.findall(r"^\s*-\s*(/run/diag-wake\S*)", compose, re.M)

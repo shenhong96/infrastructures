@@ -5,7 +5,7 @@ Runs on the vpn host. Talks to prowlarr/sonarr/qbittorrent via `docker exec <ctr
 on localhost; API keys are read from each app's config at run time and never stored.
 `query` / `seeding` never touch a site; only `refresh` searches, slowly.
 """
-import argparse, fcntl, posixpath, hashlib, json, random, re, secrets, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
+import argparse, fcntl, posixpath, hashlib, json, random, re, secrets, socket, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -21,6 +21,16 @@ BACKFILL_PAGES = 5           # per (show, site, term) per run
 RUN_CAP = 60                 # total search requests per run
 BACKOFF0, BACKOFF_MAX = 86400, 7 * 86400
 CONFIG = "/root/coverage/config.json"   # private: default sites, API bind/port/allow (Ansible writes it)
+REQUEST_CONTEXT = threading.local()
+
+def request_budget(limit):
+    deadline = getattr(REQUEST_CONTEXT, "deadline", None)
+    if deadline is None:
+        return limit
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("request deadline exceeded")
+    return min(limit, remaining)
 
 def config():
     try:
@@ -35,20 +45,24 @@ def _key(ctr):
     if ctr not in _keys:
         _keys[ctr] = subprocess.check_output(
             ["docker", "exec", ctr, "sh", "-c",
-             "grep -o '<ApiKey>[^<]*' /config/config.xml | cut -d'>' -f2"], text=True).strip()
+             "grep -o '<ApiKey>[^<]*' /config/config.xml | cut -d'>' -f2"], text=True, timeout=request_budget(30)).strip()
     return _keys[ctr]
 
 def api(ctr, port, path, auth=True, timeout=150):
     """GET localhost:<port><path> inside <ctr>. Returns parsed JSON; raises on HTTP >= 400."""
-    cmd = ["docker", "exec", "-i", ctr, "curl", "-s", "-m", str(timeout), "-w", "\n%{http_code}", "--config", "-"]
     curl_config = ""
     if auth:
         curl_config = "header = " + json.dumps("X-Api-Key: " + _key(ctr)) + "\n"
-    out = subprocess.run(cmd + [f"localhost:{port}{path}"], input=curl_config, capture_output=True, text=True,
-                         timeout=timeout + 30).stdout
+    cmd = ["docker", "exec", "-i", ctr, "curl", "-s", "-m", str(request_budget(timeout)), "-w", "\n%{http_code}", "--config", "-"]
+    try:
+        out = subprocess.run(cmd + [f"localhost:{port}{path}"], input=curl_config, capture_output=True, text=True,
+                             timeout=request_budget(timeout + 30)).stdout
+    except subprocess.SubprocessError as e:
+        raise RuntimeError(f"upstream request failed ({type(e).__name__})") from None
     body, _, code = out.rpartition("\n")
-    if not code.isdigit() or int(code) >= 400:
-        raise RuntimeError(f"{ctr} {path.split('?')[0]} -> HTTP {code or 'none'}")
+    if not re.fullmatch(r"[0-9]{3}", code) or int(code) >= 400:
+        status = code if re.fullmatch(r"[0-9]{3}", code) else "none"
+        raise RuntimeError(f"upstream returned HTTP {status}")
     return json.loads(body) if body.strip() else None
 
 sonarr = lambda p: api("sonarr", 8989, "/api/v3" + p)
@@ -69,7 +83,10 @@ def sonarr_post(payload):
            "-X", "POST", "localhost:8989/api/v3/command"]
     curl_config = ("header = " + json.dumps("X-Api-Key: " + _key("sonarr")) + "\n" +
                    "data-binary = " + json.dumps(json.dumps(payload)) + "\n")
-    result = subprocess.run(cmd, input=curl_config, capture_output=True, text=True, timeout=25)
+    try:
+        result = subprocess.run(cmd, input=curl_config, capture_output=True, text=True, timeout=25)
+    except subprocess.SubprocessError as e:
+        raise RuntimeError(f"Sonarr command failed ({type(e).__name__})") from None
     body, _, code = result.stdout.rpartition("\n")
     if code.isdigit() and 400 <= int(code) < 500:
         # Error text is untrusted too. Withhold cached API keys before exposing a reason.
@@ -77,17 +94,18 @@ def sonarr_post(payload):
             if key:
                 body = body.replace(key, "[redacted]")
         raise SonarrRefused(f"HTTP {code}: {clean(body, 200)}")
-    if result.returncode != 0 or not code.isdigit() or not 200 <= int(code) < 300:
-        raise RuntimeError(f"sonarr /command -> HTTP {code or 'none'}")
+    if result.returncode != 0 or not re.fullmatch(r"[0-9]{3}", code) or not 200 <= int(code) < 300:
+        status = code if re.fullmatch(r"[0-9]{3}", code) else "none"
+        raise RuntimeError(f"sonarr /command -> HTTP {status}")
     return json.loads(body) if body.strip() else None
 
 # ---------- db ----------
 def db(ro=False):
     if ro:
-        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=request_budget(30))
         c.row_factory = sqlite3.Row
         return c
-    c = sqlite3.connect(DB, timeout=30)
+    c = sqlite3.connect(DB, timeout=request_budget(30))
     c.row_factory = sqlite3.Row
     c.executescript("""
     create table if not exists shows(id integer primary key, title text, terms text, added real);
@@ -350,8 +368,8 @@ def cmd_refresh(a, c):
                         c.execute("update sites set fails=fails+1, backoff_until=? where id=?", (now + bo, st["id"]))
                         c.commit()
                         dead.add(st["id"])
-                        print(f"  {st['name']}: {e}; backing off {bo // 3600} h")
-                        result = f"error: {e}"
+                        print(f"  indexer request failed ({type(e).__name__}); backing off {bo // 3600} h")
+                        result = f"error: {type(e).__name__}"
                         break
                     c.execute("update sites set fails=0 where id=?", (st["id"],))
                     new = 0
@@ -532,7 +550,7 @@ def cmd_query(a, c):
 
 # ---------- seeding ----------
 def cmd_seeding(a, c):
-    port = subprocess.check_output(["docker", "exec", "qbittorrent", "sh", "-c", "echo ${WEBUI_PORT:-8080}"], text=True).strip()
+    port = subprocess.check_output(["docker", "exec", "qbittorrent", "sh", "-c", "echo ${WEBUI_PORT:-8080}"], text=True, timeout=request_budget(30)).strip()
     ts = api("qbittorrent", port, "/api/v2/torrents/info", auth=False)
     by = defaultdict(lambda: [0, 0])
     for t in ts:
@@ -718,9 +736,11 @@ def dispatch(c, g):
     except Refused as e:
         return "failed", str(e)
     key = _key("prowlarr")
+    download_url = url + ("&" if "?" in url else "?") + "apikey=" + key
+    curl_config = ("url = " + json.dumps(download_url) + "\n").encode()
     rc, out = docker_curl("prowlarr", ["-s", "-m", "60", "--max-redirs", "0", "--max-filesize", "5M", "-o", "-",
-                                       "-w", "\n%{http_code} %{redirect_url}",
-                                       url + ("&" if "?" in url else "?") + "apikey=" + key], timeout=90)
+                                       "-w", "\n%{http_code} %{redirect_url}", "--config", "-"],
+                          stdin=curl_config, timeout=90)
     body, _, tail = out.rpartition(b"\n")
     code, _, loc = tail.decode(errors="replace").partition(" ")
     if rc != 0:
@@ -1041,7 +1061,7 @@ def _edit(c, g, tail):
         tg("editMessageText", chat_id=owner_id("owner_chat_id"), message_id=g["msg_id"],
            text=grab_message(c, g) + "\n\n" + tail, reply_markup={"inline_keyboard": []})
     except Exception as e:
-        print("grab edit failed:", e, file=sys.stderr, flush=True)
+        print("grab edit failed:", type(e).__name__, file=sys.stderr, flush=True)
 
 def announce(c):
     for g in c.execute("select * from grabs where status='pending' and msg_id is null").fetchall():
@@ -1151,14 +1171,18 @@ def cmd_bot(a, _c):
                 import_progress(c)
             backoff = 5
         except Exception as e:
-            print("bot error", type(e).__name__, str(e)[:200], file=sys.stderr, flush=True)
+            print("bot error", type(e).__name__, file=sys.stderr, flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, 300)
 
 # ---------- serve: HTTP API for Hermes (via the restricted proxy) ----------
 # Limits for coverage writes are enforced here; manual import requires a Telegram owner tap.
 MAX_SHOWS, MAX_CHANGES_DAY, MAX_REFRESH_DAY, MAX_TERMS, MAX_BODY = 10, 20, 6, 3, 4096
+HTTP_CONNECTION_DEADLINE = 120
 TERM_RX = re.compile(r"^[\w\s\-'’:.!·,&()]{1,40}$")
+READ_PATHS = {"/coverage/" + p for p in ("shows", "sites", "seeding", "grabs", "missing", "site", "gaps", "unclear",
+                                               "manual-import/preview", "manual-import/requests")}
+WRITE_PATHS = {"/coverage/" + p for p in ("watch", "unwatch", "refresh", "grab", "manual-import/request")}
 
 class Refused(Exception):
     pass
@@ -1180,6 +1204,8 @@ def _budget(c, kind, limit):
         raise Refused(f"daily limit reached: {limit} {kind} per 24 h")
 
 def api_read(path, q):
+    if path not in READ_PATHS:
+        raise Refused("unknown path")
     ns = argparse.Namespace
     if path == "/coverage/manual-import/preview":
         import manual_import
@@ -1248,7 +1274,7 @@ def api_write(path, body):
         elif path == "/coverage/refresh":
             _budget(c, "refresh", MAX_REFRESH_DAY)
             show_row(c, show, exact=True)       # must be watched
-            r = subprocess.run(["systemctl", "start", "--no-block", "episode-coverage.service"], capture_output=True, text=True)
+            r = subprocess.run(["systemctl", "start", "--no-block", "episode-coverage.service"], capture_output=True, text=True, timeout=request_budget(30))
             if r.returncode:
                 raise Refused("could not start refresh")
             out = ("refresh started for all watched shows; it keeps the usual pacing (12 h per show and site, "
@@ -1264,6 +1290,17 @@ def api_write(path, body):
         c.commit()
         return out
 
+def writer_authorized(header):
+    # Provision independently of the sandbox aliases in the existing private configuration.
+    # Never enable writes until every transport hop is authenticated and encrypted.
+    cfg = config()
+    if cfg.get("writer_transport_verified") is not True:
+        return False
+    token = cfg.get("writer_token")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
+        return False
+    return secrets.compare_digest(header.encode("utf-8"), ("Bearer " + token).encode("ascii"))
+
 def cmd_serve(a, _c):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     allow = set(a.allow)
@@ -1271,6 +1308,24 @@ def cmd_serve(a, _c):
 
     class H(BaseHTTPRequestHandler):
         timeout = 30            # don't retain an idle client's worker indefinitely
+        def setup(self):
+            super().setup()
+            self.deadline = time.monotonic() + HTTP_CONNECTION_DEADLINE
+            def close_expired():
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            self.deadline_timer = threading.Timer(HTTP_CONNECTION_DEADLINE, close_expired)
+            self.deadline_timer.daemon = True
+            self.deadline_timer.start()
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                self.deadline_timer.cancel()
+
         def _send(self, code, text):
             body = json.dumps({"ok": code == 200, "text": text}, ensure_ascii=False).encode()
             self.send_response(code)
@@ -1280,15 +1335,24 @@ def cmd_serve(a, _c):
             self.wfile.write(body)
 
         def _handle(self, write):
+            if time.monotonic() >= self.deadline:
+                return
+            REQUEST_CONTEXT.deadline = self.deadline
             if self.client_address[0] not in allow:
                 return self._send(403, "forbidden")
             u = urllib.parse.urlsplit(self.path)
+            if u.path not in (WRITE_PATHS if write else READ_PATHS):
+                return self._send(403, "forbidden")
+            if write and not writer_authorized(self.headers.get("Authorization", "")):
+                return self._send(403, "forbidden")
             try:
                 if write:
                     n = int(self.headers.get("Content-Length") or 0)
                     if not 0 <= n <= MAX_BODY:
                         raise Refused("body too large")
                     body = json.loads(self.rfile.read(n) or b"{}")
+                    if time.monotonic() >= self.deadline:
+                        return
                     if not isinstance(body, dict):
                         raise Refused("body must be a JSON object")
                     run = lambda: api_write(u.path, body)
@@ -1298,18 +1362,22 @@ def cmd_serve(a, _c):
                 if u.path in ("/coverage/manual-import/preview", "/coverage/manual-import/request", "/coverage/manual-import/requests"):
                     out = run()           # one expensive scan at a time, without blocking ordinary routes
                 else:
-                    with ordinary_routes:
+                    if not ordinary_routes.acquire(blocking=False):
+                        return self._send(503, "busy")
+                    try:
                         out = run()
+                    finally:
+                        ordinary_routes.release()
                 self._send(200, out)
                 code = 200
             except (Refused, json.JSONDecodeError, ValueError) as e:
                 self._send(400, str(e)); code = 400
             except SystemExit as e:  # find_series/show_row refuse with sys.exit(msg)
                 self._send(400, str(e.code)); code = 400
-            except Exception as e:  # don't leak internals; details go to the journal
-                print("error", u.path, repr(e), file=sys.stderr); self._send(500, "internal error"); code = 500
+            except Exception as e:
+                print("request error", type(e).__name__, file=sys.stderr); self._send(500, "internal error"); code = 500
             if write:
-                print(f"write {u.path} -> {code}", file=sys.stderr, flush=True)
+                print(f"write -> {code}", file=sys.stderr, flush=True)
 
         def do_GET(self):
             self._handle(False)
@@ -1320,7 +1388,32 @@ def cmd_serve(a, _c):
         def log_message(self, fmt, *args):
             pass
 
-    ThreadingHTTPServer((a.bind, a.port), H).serve_forever()
+    server = ThreadingHTTPServer((a.bind, a.port), H)
+    slots = threading.BoundedSemaphore(16)
+    start_request = server.process_request
+    run_request = server.process_request_thread
+
+    def admitted(request, client):
+        if not slots.acquire(blocking=False):
+            server.shutdown_request(request)
+            return
+        try:
+            start_request(request, client)
+        except BaseException:
+            slots.release()
+            raise
+
+    def bounded_thread(request, client):
+        try:
+            run_request(request, client)
+        finally:
+            slots.release()
+
+    server.process_request = admitted
+    server.process_request_thread = bounded_thread
+    # socketserver's default traceback may include sensitive exception text.
+    server.handle_error = lambda request, client: print("connection error", file=sys.stderr)
+    server.serve_forever()
 
 # ---------- selftest ----------
 def _selftest_limits():
@@ -1596,7 +1689,8 @@ def _selftest_grab_dispatch():
             st, note = run("T1", (0, torrent + b"\n200 "), (0, b"Ok.\n200"))
             assert st == "queued" and "Example.S01E05" in note, (st, note)
             assert len(calls) == 2 and calls[0][0] == "prowlarr" and calls[1][0] == "qbittorrent"
-            assert "PROWLARRKEY" in " ".join(calls[0][1]) and "--max-redirs" in calls[0][1] and "--max-filesize" in calls[0][1]
+            assert "PROWLARRKEY" not in " ".join(calls[0][1]) and b"PROWLARRKEY" in calls[0][2]
+            assert "--max-redirs" in calls[0][1] and "--max-filesize" in calls[0][1]
             q = calls[1][1]
             assert calls[1][2] == torrent and "torrents=@-;filename=x.torrent" in q and "category=tv-sonarr" in q
             # client "alt" goes to the configured second container; unset alt fails before Prowlarr

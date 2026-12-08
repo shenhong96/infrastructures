@@ -55,6 +55,19 @@ confirmation route. All paths, filenames, suggestions and rejection text are unt
 The original `{show, download_id, preview_id, files}` request format and pre-existing
 single-download pending plans remain supported. A successful preview is read-only.
 
+## Writer cutover gate
+
+HTTP writes are disabled unless the private `coverage_config` has an explicitly designated
+`writer_token` (32–256 URL-safe ASCII characters) and `writer_transport_verified: true`.
+Send it as an Authorization Bearer header; possession is writer authority, not a substitute
+for Telegram approval on grab/import. Reads do not require it. Do not set either value on the
+current plain-HTTP home/CT hops: WireGuard terminates at the router, not at the API.
+The owner must first designate the writer and its custody outside shared sandboxes, install
+and verify authentication/encryption on every hop, isolate direct listeners, verify client
+inventory, then explicitly approve cutover. This flag records that decision; it does not
+implement or prove transport security. To roll back, remove the flag (writes fail closed).
+No values are provided in this repository.
+
 ## Safeguards and limits
 
 - Batch caps count distinct episodes **and** files; a multi-episode file does not bypass the
