@@ -84,6 +84,10 @@ The media stack on `vpn` (CT 118: the `vpn` WireGuard container, qBittorrent and
 - **Changing them:** edit the file in git, then `ansible-playbook site.yml --tags vpn` from the laptop (a merge doesn't apply it). Then redeploy `vpn` in Komodo for a compose change, or restart the `vpn` container for a tunnel change (that restarts everything in its network too). An edit made on the machine is overwritten by the next `--tags vpn` run.
 - **Not in git:** `/root/.env` (flaresolverr's log settings, read by Compose), the apps' own config under `/root/<app>`, and the rest of `/root/wireguard/config` (`myannonymous.sh` is one of `base`'s secret files).
 
+## Private CA
+
+CT 122 (`pki`) runs step-ca as the online intermediate CA; the root CA key is on a YubiKey plugged into the Proxmox host. cert-manager gets service certificates from it over ACME. Setup, the by-hand root ceremony, renewal and rollback are in [docs/pki.md](docs/pki.md). Laptop only: `ansible-playbook site.yml --tags host,lxc,pki`.
+
 ## Monitoring: the telemetry agent
 
 Every machine runs the same Grafana Alloy agent from `stacks/monitoring/`; it sends to Prometheus and Loki on the monitoring container (`stacks/monitoring-server/`), and the Grafana there shows the **Homelab · Machines & containers** dashboard. So far on `vpn`, `apps`, `gitlab`, `nextcloud` and `proxy`.

@@ -1,0 +1,7 @@
+# Only once the ceremony has put the CA's files in place; before that the unit is skipped anyway.
+- name: Restart step-ca
+  ansible.builtin.systemd_service:
+    name: step-ca.service
+    state: restarted
+    daemon_reload: true
+  when: pki_ceremony_done | default(false) | bool

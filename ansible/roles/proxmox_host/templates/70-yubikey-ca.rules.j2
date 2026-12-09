@@ -1,0 +1,5 @@
+# Managed by Ansible (proxmox_host, yubikey.yml). The YubiKey that holds the root CA key (USB
+# serial {{ proxmox_host_ca_yubikey_serial }}) is owned by the pki container's root: in an
+# unprivileged container that is uid/gid {{ proxmox_host_ca_yubikey_container_root }} on the host. Only this key: a
+# YubiKey with another serial keeps root ownership and stays unreadable inside the container.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1050", ATTR{serial}=="{{ proxmox_host_ca_yubikey_serial }}", OWNER="{{ proxmox_host_ca_yubikey_container_root }}", GROUP="{{ proxmox_host_ca_yubikey_container_root }}", MODE="0660", SYMLINK+="yubikey-ca"

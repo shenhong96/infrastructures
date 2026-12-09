@@ -19,3 +19,6 @@
 - name: Diag wake socket
   ansible.builtin.import_tasks: diag_wake.yml
   when: proxmox_host_diag_security_activation_ack | bool
+
+- name: Optional YubiKey handed to the pki container
+  ansible.builtin.import_tasks: yubikey.yml

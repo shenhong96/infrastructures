@@ -1,0 +1,57 @@
+- name: Download and unpack folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/var/cache/pki, /opt/smallstep]
+
+- name: Release tarballs (sha256 pinned)
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: /var/cache/pki/{{ item.name }}-{{ item.version }}.tar.gz
+    checksum: sha256:{{ item.sha256 }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ pki_tools }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+
+- name: Version folders
+  ansible.builtin.file:
+    path: /opt/smallstep/{{ item.name }}-{{ item.version }}
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ pki_tools }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+
+# ponytail: runs once per version (creates:); check mode has no tarball to unpack.
+- name: Unpack
+  ansible.builtin.unarchive:
+    src: /var/cache/pki/{{ item.name }}-{{ item.version }}.tar.gz
+    dest: /opt/smallstep/{{ item.name }}-{{ item.version }}
+    remote_src: true
+    extra_opts: ["--strip-components={{ item.strip }}"]
+    owner: root
+    group: root
+    creates: /opt/smallstep/{{ item.name }}-{{ item.version }}/{{ item.binary }}
+  loop: "{{ pki_tools }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+  when: not ansible_check_mode
+
+# `step` finds step-kms-plugin on its PATH, which is how `step kms ...` works.
+- name: On the PATH
+  ansible.builtin.file:
+    src: /opt/smallstep/{{ item.name }}-{{ item.version }}/{{ item.binary }}
+    dest: /usr/local/bin/{{ item.name }}
+    state: link
+  loop: "{{ pki_tools }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+  when: not ansible_check_mode

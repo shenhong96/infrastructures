@@ -2,3 +2,9 @@
 proxmox_host_lan_guard_mode: "off" # off | inspect | check | apply | enable
 proxmox_host_lan_guard_manifest: {} # entire reviewed JSON object produced by inspect
 proxmox_host_diag_security_activation_ack: false
+
+# The YubiKey that holds the root CA key (docs/pki.md). Opt-in: empty hands nothing to CT 122.
+# The USB serial exactly as `udevadm info -a -n /dev/bus/usb/<bus>/<dev> | grep serial` prints it.
+proxmox_host_ca_yubikey_serial: ""
+# Container root on the host: an unprivileged container maps its uid 0 to 100000 by default.
+proxmox_host_ca_yubikey_container_root: 100000

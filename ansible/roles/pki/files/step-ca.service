@@ -1,0 +1,45 @@
+# step-ca as the online intermediate CA (CT 122). Starts only when the ceremony (docs/pki.md) has
+# put the CA's four files in place: until then systemd skips the unit instead of failing it.
+[Unit]
+Description=step-ca online intermediate CA
+Documentation=https://smallstep.com/docs/step-ca
+After=network-online.target
+Wants=network-online.target
+ConditionFileNotEmpty=/etc/step-ca/certs/root_ca.crt
+ConditionFileNotEmpty=/etc/step-ca/certs/intermediate_ca.crt
+ConditionFileNotEmpty=/etc/step-ca/secrets/intermediate_ca_key
+ConditionFileNotEmpty=/etc/step-ca/secrets/intermediate_password
+
+[Service]
+User=step
+Group=step
+Environment=STEPPATH=/etc/step-ca
+ExecStart=/usr/local/bin/step-ca /etc/step-ca/config/ca.json --password-file /etc/step-ca/secrets/intermediate_password
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=256M
+# Hardening: it needs the LAN socket, its config and secrets (read), and its database (write).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/step-ca/db
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
