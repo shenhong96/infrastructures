@@ -154,6 +154,23 @@ resource "cloudflare_access_policy" "g_service_auth" {
   }
 }
 
+# Interactive login for people (`cloudflared access ssh --hostname g.<zone>`
+# opens a browser). Sits after the service-token policy, so automation that
+# presents the token is unaffected. Login methods are not pinned on this app,
+# so any identity provider enabled in the dashboard (email OTP, passkeys)
+# works here.
+resource "cloudflare_access_policy" "g_email_auth" {
+  application_id = cloudflare_access_application.g.id
+  zone_id        = var.zone_id
+  name           = "Email auth (interactive)"
+  precedence     = 2
+  decision       = "allow"
+
+  include {
+    email = var.cf_access_allowed_emails
+  }
+}
+
 output "access_client_id" {
   description = "CF-Access-Client-Id for SSH tunnel"
   value       = cloudflare_access_service_token.tunnel_ssh.client_id
