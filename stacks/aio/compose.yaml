@@ -227,26 +227,6 @@ services:
       gethomepage.widget.url: "http://gotify:80"
       gethomepage.widget.key: "${GOTIFY_HOMEPAGE_KEY}"
 
-  olivetin:
-    image: jamesread/olivetin:2022-04-07
-    container_name: olivetin
-    volumes:
-      - ./olivetin/config.yaml:/config/config.yaml:ro
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /opt/aio/homepage/images:/app/public/images
-      - /mnt/appdata:/mnt/appdata:ro
-      - /mnt/ssd:/mnt/ssd:ro
-    ports:
-      - "1337:1337"
-    restart: always
-    labels:
-      gethomepage.enable: "true"
-      gethomepage.name: "OliveTin"
-      gethomepage.description: "Predefined shell commands"
-      gethomepage.group: "DevOps"
-      gethomepage.icon: "olivetin.png"
-      gethomepage.href: "http://192.168.9.151:1337"
-
   audiobookshelf:
     image: ghcr.io/advplyr/audiobookshelf:2.37.1
     container_name: audiobookshelf

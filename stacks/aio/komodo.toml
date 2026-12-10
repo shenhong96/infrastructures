@@ -44,7 +44,6 @@ config_files = [
   { path = "smokeping/Alerts", services = ["smokeping"], requires = "Restart" },
   { path = "smokeping/Probes", services = ["smokeping"], requires = "Restart" },
   { path = "smokeping/Presentation", services = ["smokeping"], requires = "Restart" },
-  { path = "olivetin/config.yaml", services = ["olivetin"], requires = "Restart" },
   { path = "speedtest-grafana/provisioning/dashboards/dashboard.yml", services = ["grafana"], requires = "Restart" },
   { path = "speedtest-grafana/provisioning/dashboards/speedtest.json", services = ["grafana"], requires = "Restart" },
   { path = "speedtest-grafana/provisioning/datasources/influxdb.yml", services = ["grafana"], requires = "Restart" },

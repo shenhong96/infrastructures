@@ -18,7 +18,6 @@ env_file_path = "komodo.env"
 [compose."stacks/aio/compose.yaml"]
 homepage = ["mount: /var/run/docker.sock", "mount: /mnt/appdata", "mount: /mnt/ssd"]
 webtop = ["security_opt: seccomp:unconfined", "mount: /var/run/docker.sock", "mount: /mnt/appdata", "mount: /mnt/ssd"]
-olivetin = ["mount: /var/run/docker.sock", "mount: /mnt/appdata", "mount: /mnt/ssd"]
 calibre = ["security_opt: seccomp:unconfined"]
 audiobookshelf = ["mount: /mnt/books"]
 syncthing = ["mount: /mnt/ssd"]
