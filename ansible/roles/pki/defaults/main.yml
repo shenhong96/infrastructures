@@ -1,11 +1,4 @@
-# CT 122: step-ca as the online intermediate CA. The root CA key is on a YubiKey 5C NFC passed
-# through from the Proxmox host and signs only the intermediate (docs/pki.md). Laptop only:
-#   ansible-playbook site.yml --tags pki [--check --diff]
-# It installs and configures; it never creates keys or certificates, and step-ca starts only once
-# the ceremony has put the intermediate certificate, its key and its password file in place.
-
-# Smallstep's own .deb packages, sha256 pinned (GitHub's asset digests). To upgrade, change the
-# version and the hash together; apt replaces the old version.
+# Upgrade: change url and sha256 together.
 pki_debs:
   - name: step-ca
     url: https://github.com/smallstep/certificates/releases/download/v0.30.2/step-ca_0.30.2-1_amd64.deb
@@ -13,29 +6,23 @@ pki_debs:
   - name: step-cli # installs `step`
     url: https://github.com/smallstep/cli/releases/download/v0.31.0/step-cli_0.31.0-1_amd64.deb
     sha256: dbea61cba1854e07625d8f064d83441c7f9232edd9440bc08a78614dcc8232fc
-  # `step kms`: the only thing that talks to the YubiKey (over pcscd), in the ceremony. step-ca
-  # itself is a static build without PC/SC, so it can never use the key.
+  # step-ca is static without PC/SC; only `step kms` (ceremony) uses the YubiKey.
   - name: step-kms-plugin
     url: https://github.com/smallstep/step-kms-plugin/releases/download/v0.17.0/step-kms-plugin_0.17.0-1_amd64.deb
     sha256: 897bf57c09763784bf7ae54eac63430e6c6bc2a492175cb60fc25e5dacd41f05
 
-# What clients dial. The LAN address always; the name needs a DNS record you add yourself
-# (AdGuard), and clients must use one of these exactly or TLS to the CA itself fails.
+# Names in the CA's own TLS cert; pki.home.arpa needs an AdGuard record.
 pki_ip: "{{ pct.net0 | regex_search('ip=([0-9.]+)/', '\\1') | first }}"
 pki_dns_names: ["{{ pki_ip }}", pki.home.arpa]
 
-# The only names the CA signs: step-ca refuses any other request (ca.json policy), and the
-# ceremony writes the same list into the intermediate certificate as name constraints, so a
-# stolen intermediate cannot sign github.com either. Widen before the ceremony; after it,
-# widening the constraints means a new intermediate (one touch of the key).
+# Enforced by ca.json policy and baked into the intermediate at the ceremony: widening later
+# means a new intermediate.
 pki_permitted_domains: [home.arpa] # the domain and every name under it
 pki_permitted_ip_ranges: [192.168.9.0/24]
 
-# Service certificates (ACME). Start at 30 days; once cert-manager renewals have proven
-# themselves, shorten the default toward 24h (no lower than the minimum).
+# Lower the default toward 24h once cert-manager renewals are proven.
 pki_cert_min_duration: 24h
 pki_cert_max_duration: 2160h # 90 days
 pki_cert_default_duration: 720h # 30 days
 
-# The YubiKey is read through pcscd, inside this container.
 pki_packages: [ca-certificates, libccid, libpcsclite1, pcscd, usbutils, yubikey-manager]

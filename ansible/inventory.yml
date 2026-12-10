@@ -228,10 +228,7 @@ all:
             rootfs: ZFS-DATA:121/vm-121-disk-0.raw,size=4G
             swap: '128'
             unprivileged: '1'
-        # The online intermediate CA (step-ca). The root CA key is on a YubiKey plugged into the
-        # Proxmox host, handed to this container by the udev rule in the proxmox_host role
-        # (proxmox_host_ca_yubikey_product) and the two lxc.* keys below. docs/pki.md. Laptop only:
-        # no sshd, a merge's Ansible never reaches it.
+        # step-ca, the online intermediate CA (docs/pki.md). Laptop only.
         pki:
           vmid: 122
           dataset: ZFS-DATA/proxmox-dataset/images/pki
@@ -248,12 +245,8 @@ all:
             rootfs: ZFS-DATA:122/vm-122-disk-0.raw,size=8G
             swap: '256'
             unprivileged: '1'
-            # USB: char major 189 and the bus folder. Only the YubiKey's node is writable inside (the
-            # host's udev rule owns it as this container's root). Every other USB node stays root-owned
-            # on the host, nobody in here, with the host's mode (0664): the container can read their
-            # descriptors but not open them for writing, so it cannot talk to those devices.
-            # Not Proxmox's dev0: a missing device stops the container from starting, and the key may
-            # be unplugged between ceremonies while step-ca keeps running.
+            # Whole USB bus, but only the YubiKey is writable (host udev rule); others read-only.
+            # Not dev0: a missing device blocks CT start, and the key may be unplugged.
             lxc.cgroup2.devices.allow: c 189:* rwm
             lxc.mount.entry: /dev/bus/usb dev/bus/usb none bind,optional,create=dir
         # Semaphore and its runner (deploy-from-anywhere plan 2). Laptop only: a merge's

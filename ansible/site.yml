@@ -99,8 +99,7 @@
   roles:
     - diag
 
-# The online intermediate CA (CT 122): laptop only (policy/gate.py's LAPTOP_TAGS). Installs step-ca
-# and the YubiKey tools; the root ceremony that lets it start is by hand (docs/pki.md).
+# Laptop only. The root ceremony is by hand (docs/pki.md).
 - name: Online intermediate CA
   hosts: pki
   tags: pki

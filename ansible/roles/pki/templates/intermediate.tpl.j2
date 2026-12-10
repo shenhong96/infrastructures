@@ -1,7 +1,4 @@
-{# The intermediate's certificate template for `step certificate create --template` in the ceremony
-   (docs/pki.md): step's own intermediate-ca profile plus name constraints from the role's
-   pki_permitted_* lists, so this intermediate can only ever sign those names. The Go template
-   parts are step's, hence the raw blocks. #}
+{# step's intermediate-ca profile plus name constraints. raw: Go template, filled by step. #}
 {
   "subject": {% raw %}{{ toJson .Subject }}{% endraw %},
   "keyUsage": ["certSign", "crlSign"],

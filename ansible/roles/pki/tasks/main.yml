@@ -1,10 +1,4 @@
-# CT 122: step-ca as the online intermediate CA, and the tools for the root ceremony. No sshd, so
-# Ansible reaches it over pct only (inventory: container_connection). Nothing here creates a
-# key or a certificate: the root key is generated on the YubiKey and the intermediate is signed
-# by it in a hand-run ceremony (docs/pki.md), after which step-ca starts.
-
-# debian-13-standard ships a 56 MB /var/lib/dpkg/available: every apt run loads it whole
-# (~190 MB RSS, the same trap that thrashed CT 121's 256 MB). Empty is what dpkg --clear-avail leaves.
+# The template's 56 MB dpkg/available costs every apt run ~190 MB RSS (thrashed CT 121).
 - name: Stale dpkg available list emptied
   ansible.builtin.copy:
     content: ""
@@ -13,7 +7,6 @@
     group: root
     mode: "0644"
 
-# The template's mail server, sshd and cron: a CA reached over pct needs none of them.
 - name: Unused daemons removed
   ansible.builtin.apt:
     name: [postfix, openssh-server, cron]
@@ -43,7 +36,7 @@
   loop_control:
     label: "{{ item.name }}"
 
-# ponytail: in --check the .deb was not really downloaded, so there is nothing to install.
+# ponytail: nothing downloaded in --check.
 - name: Smallstep packages installed
   ansible.builtin.apt:
     deb: /var/cache/apt/archives/{{ item.url | basename }}
@@ -60,8 +53,7 @@
     home: /var/lib/step-ca
     create_home: false
 
-# The ceremony puts the certificates and the intermediate's key and password in certs/ and secrets/
-# (docs/pki.md); this role only makes the folders and never touches what is in them.
+# Contents come from the ceremony; the role never touches them.
 - name: CA folders
   ansible.builtin.file:
     path: /etc/step-ca{{ item.path }}
@@ -89,7 +81,6 @@
     backup: true
   notify: Restart step-ca
 
-# The ceremony signs the intermediate with this template (docs/pki.md): the name constraints.
 - name: Intermediate certificate template
   ansible.builtin.template:
     src: intermediate.tpl.j2
@@ -118,7 +109,7 @@
   ansible.builtin.set_fact:
     pki_ceremony_done: "{{ pki_ceremony.results | map(attribute='stat.exists') | select('equalto', false) | list | length == 0 }}"
 
-# ponytail: in --check the unit file is not really copied, so systemd does not know it yet.
+# ponytail: unit not copied in --check.
 - name: Step-ca enabled, and running once the ceremony is done
   ansible.builtin.systemd_service:
     name: step-ca.service

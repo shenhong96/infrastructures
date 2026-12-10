@@ -1,5 +1,4 @@
-# step-ca as the online intermediate CA (CT 122). Starts only when the ceremony (docs/pki.md) has
-# put the CA's four files in place: until then systemd skips the unit instead of failing it.
+# Skipped, not failed, until the ceremony (docs/pki.md) has placed these files.
 [Unit]
 Description=step-ca online intermediate CA
 Documentation=https://smallstep.com/docs/step-ca
@@ -19,7 +18,6 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 MemoryMax=256M
-# Hardening: it needs the LAN socket, its config and secrets (read), and its database (write).
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/etc/step-ca/db
