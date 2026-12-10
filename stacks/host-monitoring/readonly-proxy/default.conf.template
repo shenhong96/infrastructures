@@ -4,18 +4,16 @@
 # Written as JSON for Alloy.
 log_format json escape=json '{"time":"$time_iso8601","remote":"$remote_addr","method":"$request_method","uri":"$log_uri","status":$status,"request_time":$request_time,"upstream_status":"$upstream_status"}';
 
-# What the access log records as "uri". Allowlist: Prometheus, homepage and coverage requests log
-# as before; /diag/ logs only one of the seven app names; anything else (refused paths, odd case,
-# /diag?..., unknown apps) logs a constant. Raw paths and query strings can carry secrets.
+# Never log a raw request path or query; both can contain credentials. Record only broad route classes.
 map $uri $diag_app {
     default "-";
     "~^/diag/(?<a>qbit|qbit-ubits|qui|sonarr|radarr|prowlarr|jellyfin)(/|$)" $a;
 }
 map $uri $log_uri {
     default                    "[withheld]";
-    "~^/api/v1/"               $request_uri;
-    "~^/homepage/"             $request_uri;
-    "~^/coverage/"             $request_uri;
+    "~^/api/v1/"               "/api/v1/[withheld]";
+    "~^/homepage/"             "/homepage/[withheld]";
+    "~^/coverage/"             "/coverage/[withheld]";
     "~^/diag/"                 "/diag/$diag_app/[path withheld]";
 }
 
@@ -35,6 +33,8 @@ map "$request_method:$uri" $method_ok {
     "POST:/coverage/grab"     1;
     "POST:/coverage/manual-import/request" 1;
 }
+
+limit_req_zone $binary_remote_addr zone=diagwake:10m rate=6r/m;
 
 server {
     listen 9091;
@@ -77,6 +77,8 @@ server {
     # diag app API (CT 121, on demand). The host's wake socket starts the CT; the first request
     # can wait out a cold start. GET only ($method_ok). Spec 2026-11-25 §6.3.
     location /diag/ {
+        if ($diag_app = "-") { return 403; }
+        limit_req zone=diagwake burst=2 nodelay;
         proxy_read_timeout 60s;
         proxy_pass http://unix:/run/diag-wake/diag.sock:;
     }

@@ -694,6 +694,9 @@ class ManualImportWorkflow(unittest.TestCase):
 
     def test_real_http_batch_request_waits_for_one_telegram_approval(self):
         body = self.batch_body()
+        writer_token = "disposable-" + "w" * 30
+        self.cfg["writer_token"] = writer_token
+        self.cfg["writer_transport_verified"] = True  # isolated loopback test only
         servers = []
         def server_factory(address, handler):
             server = ThreadingHTTPServer(address, handler)
@@ -712,6 +715,10 @@ class ManualImportWorkflow(unittest.TestCase):
                 port = servers[0].server_address[1]
                 url = f"http://127.0.0.1:{port}/coverage/manual-import/request"
                 req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"}, method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as denied:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(denied.exception.code, 403)
+                req.add_header("Authorization", "Bearer " + writer_token)
                 with urllib.request.urlopen(req, timeout=5) as response:
                     self.assertEqual(response.status, 200)
                     result = json.loads(json.load(response)["text"])
@@ -835,10 +842,12 @@ class ManualImportWorkflow(unittest.TestCase):
                         adapter_module.sonarr_post(payload)
                 args, kwargs = run.call_args
                 self.assertEqual(args[0][-1], "localhost:8989/api/v3/command")
-                self.assertIn("@-", args[0])
+                self.assertIn("--config", args[0])
+                self.assertNotIn(secret, repr(args[0]))
                 self.assertNotIn("shell", kwargs)
                 self.assertEqual(kwargs["timeout"], 25)
-                self.assertEqual(json.loads(kwargs["input"]), payload)
+                config_lines = kwargs["input"].splitlines()
+                self.assertEqual(json.loads(config_lines[1].split(" = ", 1)[1]), json.dumps(payload))
 
     def test_concurrent_scans_refuse_without_calling_sonarr(self):
         with coverage.import_scan():
