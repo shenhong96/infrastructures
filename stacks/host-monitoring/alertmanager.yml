@@ -5,6 +5,13 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    # Heartbeat for the Hermes receiver's dead-man check: it pages when this
+    # stops arriving (15 min). Never shown as an alert.
+    - matchers: ['alertname="Watchdog"']
+      receiver: hermes
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
     - matchers: ['tier="page"']
       receiver: hermes
       group_wait: 0s
@@ -35,9 +42,10 @@ inhibit_rules:
   - source_matchers: ['severity="critical"']
     target_matchers: ['severity="warning"']
     equal: [alertname, host]
+  # Only alerts computed from node-exporter go quiet with it; lxc-cpu alerts
+  # (OOM, memory) and guest telemetry come from other sources and must still page.
   - source_matchers: ['alertname="HostTelemetryLost"']
-    target_matchers: ['parent_host="proxmox"', 'alertname!="HostTelemetryLost"']
-    equal: [parent_host]
+    target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing"']
   - source_matchers: ['alertname="GuestTelemetryLost"']
     target_matchers: ['parent_host="proxmox"', 'alertname!="GuestTelemetryLost"']
     equal: [host]

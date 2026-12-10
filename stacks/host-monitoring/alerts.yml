@@ -4,7 +4,7 @@ groups:
       - alert: Watchdog
         expr: vector(1)
         labels: {severity: critical, tier: page, runbook: alerting-watchdog}
-        annotations: {summary: "Alert delivery heartbeat; requires an independent dead-man receiver"}
+        annotations: {summary: "Alert delivery heartbeat; the Hermes receiver pages when it stops"}
       - alert: HostTelemetryLost
         expr: up{job="node-exporter"} == 0 or absent(up{job="node-exporter"})
         for: 2m
