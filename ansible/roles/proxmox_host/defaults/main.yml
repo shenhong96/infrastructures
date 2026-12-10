@@ -4,7 +4,9 @@ proxmox_host_lan_guard_manifest: {} # entire reviewed JSON object produced by in
 proxmox_host_diag_security_activation_ack: false
 
 # The YubiKey that holds the root CA key (docs/pki.md). Opt-in: empty hands nothing to CT 122.
-# The USB serial exactly as `udevadm info -a -n /dev/bus/usb/<bus>/<dev> | grep serial` prints it.
-proxmox_host_ca_yubikey_serial: ""
+# Its USB product id, the part after `1050:` in `lsusb -d 1050:` (0407 for a 5C NFC with every
+# interface on). Not the serial: a YubiKey hides that from USB unless reprogrammed. So every
+# Yubico key of this model plugged into the host is handed over; plug in only the CA's.
+proxmox_host_ca_yubikey_product: ""
 # Container root on the host: an unprivileged container maps its uid 0 to 100000 by default.
 proxmox_host_ca_yubikey_container_root: 100000

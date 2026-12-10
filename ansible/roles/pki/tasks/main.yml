@@ -33,9 +33,24 @@
     enabled: true
     state: started
 
-# The three release tarballs, sha256 pinned, unpacked per version and linked into /usr/local/bin.
-- name: Smallstep tools
-  ansible.builtin.import_tasks: tools.yml
+- name: Smallstep packages downloaded (sha256 pinned)
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: /var/cache/apt/archives/{{ item.url | basename }}
+    checksum: sha256:{{ item.sha256 }}
+    mode: "0644"
+  loop: "{{ pki_debs }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# ponytail: in --check the .deb was not really downloaded, so there is nothing to install.
+- name: Smallstep packages installed
+  ansible.builtin.apt:
+    deb: /var/cache/apt/archives/{{ item.url | basename }}
+  loop: "{{ pki_debs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
 
 - name: Step-ca's user
   ansible.builtin.user:
@@ -59,6 +74,7 @@
     - {path: /config, owner: root, mode: "0750"}
     - {path: /certs, owner: root, mode: "0750"}
     - {path: /secrets, owner: root, mode: "0750"}
+    - {path: /templates, owner: root, mode: "0755"}
     - {path: /db, owner: step, mode: "0700"}
   loop_control:
     label: "/etc/step-ca{{ item.path }}"
@@ -72,6 +88,15 @@
     mode: "0640"
     backup: true
   notify: Restart step-ca
+
+# The ceremony signs the intermediate with this template (docs/pki.md): the name constraints.
+- name: Intermediate certificate template
+  ansible.builtin.template:
+    src: intermediate.tpl.j2
+    dest: /etc/step-ca/templates/intermediate.tpl
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Unit
   ansible.builtin.copy:

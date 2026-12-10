@@ -4,54 +4,38 @@
 # It installs and configures; it never creates keys or certificates, and step-ca starts only once
 # the ceremony has put the intermediate certificate, its key and its password file in place.
 
-# Pins: the sha256 values are GitHub's asset digests of the linux amd64 tarballs. To upgrade,
-# change the version and hash together; old versions stay under /opt/smallstep until removed.
-pki_step_ca_version: 0.30.2
-pki_step_ca_sha256: 126615795bafe3f2d3f890e2d628fa6e2857315fb48d0671d34b23047cc37d73
-pki_step_ca_url: "https://github.com/smallstep/certificates/releases/download/v{{ pki_step_ca_version }}/\
-  step-ca_linux_{{ pki_step_ca_version }}_amd64.tar.gz"
-pki_step_cli_version: 0.31.0
-pki_step_cli_sha256: a7e13726efa8782f3d5459174dacf602ab3514b9431f2d42a6a75950b7685e5f
-pki_step_cli_url: "https://github.com/smallstep/cli/releases/download/v{{ pki_step_cli_version }}/\
-  step_linux_{{ pki_step_cli_version }}_amd64.tar.gz"
-# The `step kms` plugin: the only thing that talks to the YubiKey (over pcscd), in the ceremony.
-pki_kms_plugin_version: 0.17.0
-pki_kms_plugin_sha256: dd4df0ceabeaa59c4375bf11df51b59688635076ae1e5c463618c7d43fcbe7b3
-pki_kms_plugin_url: "https://github.com/smallstep/step-kms-plugin/releases/download/v{{ pki_kms_plugin_version }}/\
-  step-kms-plugin_{{ pki_kms_plugin_version }}_linux_amd64.tar.gz"
+# Smallstep's own .deb packages, sha256 pinned (GitHub's asset digests). To upgrade, change the
+# version and the hash together; apt replaces the old version.
+pki_debs:
+  - name: step-ca
+    url: https://github.com/smallstep/certificates/releases/download/v0.30.2/step-ca_0.30.2-1_amd64.deb
+    sha256: f8e43f0f2ba1e37121b75623993ea0bece5cc3a02b73eefc16e414d41c9fec71
+  - name: step-cli # installs `step`
+    url: https://github.com/smallstep/cli/releases/download/v0.31.0/step-cli_0.31.0-1_amd64.deb
+    sha256: dbea61cba1854e07625d8f064d83441c7f9232edd9440bc08a78614dcc8232fc
+  # `step kms`: the only thing that talks to the YubiKey (over pcscd), in the ceremony. step-ca
+  # itself is a static build without PC/SC, so it can never use the key.
+  - name: step-kms-plugin
+    url: https://github.com/smallstep/step-kms-plugin/releases/download/v0.17.0/step-kms-plugin_0.17.0-1_amd64.deb
+    sha256: 897bf57c09763784bf7ae54eac63430e6c6bc2a492175cb60fc25e5dacd41f05
 
 # What clients dial. The LAN address always; the name needs a DNS record you add yourself
 # (AdGuard), and clients must use one of these exactly or TLS to the CA itself fails.
 pki_ip: "{{ pct.net0 | regex_search('ip=([0-9.]+)/', '\\1') | first }}"
 pki_dns_names: ["{{ pki_ip }}", pki.home.arpa]
 
+# The only names the CA signs: step-ca refuses any other request (ca.json policy), and the
+# ceremony writes the same list into the intermediate certificate as name constraints, so a
+# stolen intermediate cannot sign github.com either. Widen before the ceremony; after it,
+# widening the constraints means a new intermediate (one touch of the key).
+pki_permitted_domains: [home.arpa] # the domain and every name under it
+pki_permitted_ip_ranges: [192.168.9.0/24]
+
 # Service certificates (ACME). Start at 30 days; once cert-manager renewals have proven
 # themselves, shorten the default toward 24h (no lower than the minimum).
 pki_cert_min_duration: 24h
 pki_cert_max_duration: 2160h # 90 days
 pki_cert_default_duration: 720h # 30 days
-
-# Release tarballs: `strip` leading path components, `binary` is then relative to the target folder.
-# Each lands in /opt/smallstep/<name>-<version>/ and is linked into /usr/local/bin.
-pki_tools:
-  - name: step-ca
-    version: "{{ pki_step_ca_version }}"
-    sha256: "{{ pki_step_ca_sha256 }}"
-    url: "{{ pki_step_ca_url }}"
-    strip: 0
-    binary: step-ca
-  - name: step
-    version: "{{ pki_step_cli_version }}"
-    sha256: "{{ pki_step_cli_sha256 }}"
-    url: "{{ pki_step_cli_url }}"
-    strip: 1
-    binary: bin/step
-  - name: step-kms-plugin
-    version: "{{ pki_kms_plugin_version }}"
-    sha256: "{{ pki_kms_plugin_sha256 }}"
-    url: "{{ pki_kms_plugin_url }}"
-    strip: 1
-    binary: step-kms-plugin
 
 # The YubiKey is read through pcscd, inside this container.
 pki_packages: [ca-certificates, libccid, libpcsclite1, pcscd, usbutils, yubikey-manager]

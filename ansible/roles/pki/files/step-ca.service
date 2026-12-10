@@ -14,7 +14,7 @@ ConditionFileNotEmpty=/etc/step-ca/secrets/intermediate_password
 User=step
 Group=step
 Environment=STEPPATH=/etc/step-ca
-ExecStart=/usr/local/bin/step-ca /etc/step-ca/config/ca.json --password-file /etc/step-ca/secrets/intermediate_password
+ExecStart=/usr/bin/step-ca /etc/step-ca/config/ca.json --password-file /etc/step-ca/secrets/intermediate_password
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

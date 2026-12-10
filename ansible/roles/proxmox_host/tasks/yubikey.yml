@@ -1,6 +1,6 @@
 # Hands one YubiKey (the CA's root key, docs/pki.md) to CT 122: only its USB node changes owner.
 # The container side is in the inventory (pki: lxc.cgroup2.devices.allow and the /dev/bus/usb
-# bind). Opt-in: with no serial set this does nothing and no device is ever handed over.
+# bind). Opt-in: with no product id set this does nothing and no device is ever handed over.
 - name: Udev rule for the CA's YubiKey
   ansible.builtin.template:
     src: 70-yubikey-ca.rules.j2
@@ -9,15 +9,15 @@
     group: root
     mode: "0644"
   register: proxmox_host_yubikey_rule
-  when: proxmox_host_ca_yubikey_serial | length > 0
+  when: proxmox_host_ca_yubikey_product | length > 0
 
 # A rule that was switched off again must stop applying: the ownership change is not undone by
 # deleting the file alone, so replug the key (docs/pki.md, rollback).
-- name: No udev rule when no serial is set
+- name: No udev rule when no product id is set
   ansible.builtin.file:
     path: /etc/udev/rules.d/70-yubikey-ca.rules
     state: absent
-  when: proxmox_host_ca_yubikey_serial | length == 0
+  when: proxmox_host_ca_yubikey_product | length == 0
 
 - name: Udev reads the new rule
   ansible.builtin.command: udevadm control --reload-rules

@@ -9,6 +9,10 @@
   "logger": {"format": "text"},
   "db": {"type": "badgerv2", "dataSource": "/etc/step-ca/db"},
   "authority": {
+    "policy": {"x509": {"allow": {
+      "dns": {{ (pki_permitted_domains + pki_permitted_domains | map('regex_replace', '^', '*.') | list) | to_json }},
+      "ip": {{ pki_permitted_ip_ranges | to_json }}
+    }}},
     "provisioners": [
       {
         "type": "ACME",
