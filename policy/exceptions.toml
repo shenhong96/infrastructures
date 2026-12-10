@@ -39,7 +39,7 @@ dash = ["privileged", "mount: /"]
 grafana = ["security_opt: apparmor=unconfined"]
 # Same AppArmor 4 block: nginx can't create its worker socketpair. No privilege.
 # /run/diag-wake (read-only): Unix socket to the on-demand diag LXC, spec 2026-11-25.
-prom-readonly-proxy = ["security_opt: apparmor=unconfined", "mount: /run/diag-wake"]
+hermes-homelab-gateway = ["security_opt: apparmor=unconfined", "mount: /run/diag-wake"]
 node-exporter = ["mount: /proc", "mount: /sys", "mount: /"]
 # The guests' CPU counters, read-only: the only place they are exact (lxcfs shows a guest the host's).
 lxc-cpu = ["mount: /sys/fs/cgroup/lxc"]
