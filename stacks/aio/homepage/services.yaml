@@ -375,13 +375,6 @@
         siteMonitor: http://192.168.9.151:8444
         server: my-docker
         container: code-server-homepage
-    - OliveTin:
-        icon: olivetin.png
-        href: http://192.168.9.151:1337
-        description: Self-hosted action runner
-        siteMonitor: http://192.168.9.151:1337
-        server: my-docker
-        container: olivetin
     - Hermes Dashboard:
         icon: mdi-robot
         href: http://{{HOMEPAGE_VAR_TAILNET_HOST_1}}:9119/sessions
