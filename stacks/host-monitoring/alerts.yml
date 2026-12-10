@@ -38,13 +38,14 @@ groups:
         for: 5m
         labels: {severity: critical, tier: page, host: proxmox, parent_host: proxmox, runbook: storage-mount}
         annotations: {summary: "Expected host mount {{ $labels.mountpoint }} is absent"}
+      # A guest that reported node telemetry in the last 24h and stopped. A static host
+      # list paged forever for guests whose Alloy never shipped node_* (apps, vpn,
+      # nextcloud, proxy on 2026-12-10). Ceiling: resolves itself after 24h of silence.
       - alert: GuestTelemetryLost
         expr: |
-          absent_over_time(node_uname_info{host="apps"}[5m]) or
-          absent_over_time(node_uname_info{host="vpn"}[5m]) or
-          absent_over_time(node_uname_info{host="gitlab"}[5m]) or
-          absent_over_time(node_uname_info{host="nextcloud"}[5m]) or
-          absent_over_time(node_uname_info{host="proxy"}[5m])
+          group by (host) (last_over_time(node_uname_info{host!="proxmox"}[24h]))
+            unless group by (host) (node_uname_info{host!="proxmox"})
+        for: 5m
         labels: {severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
         annotations: {summary: "No recent Alloy node telemetry for {{ $labels.host }}"}
       - alert: VpnContainerRestartLoop

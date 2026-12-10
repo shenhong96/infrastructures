@@ -38,3 +38,16 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, instance: "node-exporter:9100", host: proxmox, severity: critical, tier: page, parent_host: proxmox, runbook: host-telemetry}
             exp_annotations: {summary: "Proxmox node-exporter telemetry is unavailable"}
+  - name: guest telemetry loss pages only for a guest that was reporting
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{host="gitlab"}'
+        values: '1x10 _x20'
+      - series: 'lxc_memory_oom_kills_total{host="apps",vmid="111"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GuestTelemetryLost
+        exp_alerts:
+          - exp_labels: {host: gitlab, severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
+            exp_annotations: {summary: "No recent Alloy node telemetry for gitlab"}
