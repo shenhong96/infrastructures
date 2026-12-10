@@ -1,0 +1,40 @@
+rule_files:
+  - lxc-rules.yml
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: OOM event pages
+    interval: 1m
+    input_series:
+      - series: 'lxc_memory_oom_kills_total{host="vpn",vmid="118"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LxcOomKill
+        exp_alerts:
+          - exp_labels: {host: vpn, vmid: "118", severity: critical, tier: page, runbook: lxc-oom, parent_host: proxmox}
+            exp_annotations: {summary: "vpn: the kernel OOM-killed a process in the guest"}
+  - name: low storage pages after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node-exporter",host="proxmox",mountpoint="/mnt/storage"}'
+        values: '4+0x12'
+      - series: 'node_filesystem_size_bytes{job="node-exporter",host="proxmox",mountpoint="/mnt/storage"}'
+        values: '100+0x12'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: StorageSpaceLow
+        exp_alerts:
+          - exp_labels: {host: proxmox, job: node-exporter, mountpoint: /mnt/storage, severity: critical, tier: page, parent_host: proxmox, runbook: storage-capacity}
+            exp_annotations: {summary: "/mnt/storage has less than 5% space available"}
+  - name: host telemetry loss pages
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter",host="proxmox",instance="node-exporter:9100"}'
+        values: '0+0x4'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HostTelemetryLost
+        exp_alerts:
+          - exp_labels: {job: node-exporter, instance: "node-exporter:9100", host: proxmox, severity: critical, tier: page, parent_host: proxmox, runbook: host-telemetry}
+            exp_annotations: {summary: "Proxmox node-exporter telemetry is unavailable"}
