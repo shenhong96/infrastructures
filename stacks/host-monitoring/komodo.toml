@@ -17,17 +17,8 @@ run_directory = "stacks/host-monitoring"
 file_paths = ["compose.yaml"]
 # Static config bind-mounted from this folder and read at start: a change restarts only that service.
 config_files = [
-  { path = "prometheus.yml", services = ["prometheus"], requires = "Restart" },
-  { path = "lxc-rules.yml", services = ["prometheus"], requires = "Restart" },
-  { path = "alerts.yml", services = ["prometheus"], requires = "Restart" },
-  { path = "alertmanager.yml", services = ["alertmanager"], requires = "Restart" },
   { path = "lxc-cpu/metrics.sh", services = ["lxc-cpu"], requires = "Restart" },
-  { path = "loki-config.yaml", services = ["loki"], requires = "Restart" },
-  { path = "grafana-datasources/datasources.yaml", services = ["grafana"], requires = "Restart" },
-  { path = "grafana-dashboards-provider/homelab.yaml", services = ["grafana"], requires = "Restart" },
-  { path = "grafana-dashboards/homelab-hosts.json", services = ["grafana"], requires = "Restart" },
   { path = "readonly-proxy/default.conf.template", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "readonly-proxy/05-diag-wake-group.sh", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "proxy-alloy.alloy", services = ["proxy-alloy"], requires = "Restart" },
-  { path = "loki-rules/homelab-proxy.yaml", services = ["loki"], requires = "Restart" },
 ]

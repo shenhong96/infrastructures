@@ -1,0 +1,103 @@
+# The monitoring server, on its own container (plan 2026-12-10-monitoring-off-proxmox-host): the Proxmox host
+# publishes no Docker ports, since pve-firewall's bridge-nf makes them unreachable from firewall=1 guests.
+# The data folders under /mnt/storage/appdata/monitoring are the host's, bind-mounted at the same path (mp0).
+# The host side (gateway, node-exporter, lxc-cpu, Scrutiny's collector) stays in stacks/host-monitoring.
+---
+services:
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    container_name: prometheus
+    restart: unless-stopped
+    ports:
+      - 9090:9090
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./lxc-rules.yml:/etc/prometheus/lxc-rules.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - /mnt/storage/appdata/monitoring/prometheus:/prometheus
+    command:
+      - '--web.enable-remote-write-receiver'
+      - '--enable-feature=native-histograms'
+      - '--enable-feature=remote-write-receiver'
+      - '--config.file=/etc/prometheus/prometheus.yml'
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    container_name: alertmanager
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Must exist before deploy, readable by the image user (nobody, uid 65534).
+      # create_host_path: false fails the deploy instead of creating a directory.
+      - type: bind
+        source: /opt/alertmanager/hermes-bearer-token
+        target: /run/secrets/hermes-bearer-token
+        read_only: true
+        bind:
+          create_host_path: false
+      # Silences and notification log, copied from the host's opt_alertmanager-data at the move. Owned by 65534.
+      - /opt/alertmanager/data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  grafana:
+    # 13 moves folders and dashboards into its own storage on first start; there's no way back to 12.
+    image: grafana/grafana:13.2.3@sha256:b28bae15e219c998fb0e0424ed724930cc61b1f61fb404d47c862f9a23f9e572
+    container_name: grafana
+    user: root
+    ports:
+      - 3000:3000
+    restart: unless-stopped
+    volumes:
+      - ./grafana-datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana-dashboards-provider:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana-dashboards:/etc/grafana/dashboards/homelab:ro
+      - /mnt/storage/appdata/monitoring/grafana:/var/lib/grafana
+    environment:
+      - GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+
+  loki:
+    image: grafana/loki:3.7.8@sha256:1107dd5274e0ada47e42472b7a7e71f3b2a2fe878878108f3e2f9e51528f0193
+    container_name: loki
+    user: root
+    volumes:
+      - ./loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - ./loki-rules:/tmp/loki/rules/fake:ro # ruler alerts (auth is off, so the tenant is "fake")
+      - /mnt/storage/appdata/monitoring/loki:/tmp/loki # This is where loki stores all the data chunks, the logs.
+    ports:
+      - "3100:3100"
+    restart: unless-stopped
+    command: -config.file=/etc/loki/loki-config.yaml
+
+  # Scrutiny's web side and its InfluxDB, split out of the host's omnibus image (the collector stays on the
+  # host, next to the disks). Data copied from the host's /opt/scrutiny at the move. The InfluxDB is the
+  # omnibus's own 2.2 with its config.yaml, so the paths and the default token are unchanged.
+  scrutiny-influxdb:
+    image: influxdb:2.2
+    container_name: scrutiny-influxdb
+    restart: unless-stopped
+    environment:
+      INFLUXD_CONFIG_PATH: /opt/scrutiny/influxdb
+    volumes:
+      - /opt/scrutiny/influxdb:/opt/scrutiny/influxdb
+
+  scrutiny:
+    image: ghcr.io/analogj/scrutiny:master-web
+    container_name: scrutiny
+    restart: unless-stopped
+    ports:
+      - "8080:8080" # web app and the collector's API
+    environment:
+      SCRUTINY_WEB_INFLUXDB_HOST: scrutiny-influxdb
+    volumes:
+      - /opt/scrutiny/config:/opt/scrutiny/config
+    depends_on:
+      - scrutiny-influxdb

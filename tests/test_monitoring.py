@@ -12,7 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = ROOT / "stacks/monitoring"
-GRAFANA = ROOT / "stacks/host-monitoring"
+GRAFANA = ROOT / "stacks/monitoring-server"
+HOST = ROOT / "stacks/host-monitoring"
 KINDS = {"lxc", "vm", "proxmox"}
 
 
@@ -86,7 +87,7 @@ class Dashboards(unittest.TestCase):
 
 class LxcCpu(unittest.TestCase):
     def test_script_names_every_lxc_machine_and_runs_as_a_cgi(self):
-        script = GRAFANA / "lxc-cpu/metrics.sh"
+        script = HOST / "lxc-cpu/metrics.sh"
         self.assertTrue(os.access(script, os.X_OK), "busybox httpd only runs an executable script")
         named = dict(re.findall(r"(\d+)=([\w-]+)", re.search(r'-v map="([^"]*)"', script.read_text()).group(1)))
         want = {f["VMID"]: name for p in (AGENT / "hosts").glob("*.yaml")
@@ -111,7 +112,7 @@ class LxcCpu(unittest.TestCase):
             }
             for name, text in files.items():
                 (g / name).write_text(text)
-            out = subprocess.run(["sh", str(GRAFANA / "lxc-cpu/metrics.sh")], env={**os.environ, "CGROOT": root},
+            out = subprocess.run(["sh", str(HOST / "lxc-cpu/metrics.sh")], env={**os.environ, "CGROOT": root},
                                  capture_output=True, text=True, check=True).stdout
         got = dict(re.findall(r'^(\w+)\{host="vpn",vmid="118"\} (\S+)$', out, re.M))
         self.assertEqual({k: float(v) for k, v in got.items()}, {
@@ -127,13 +128,13 @@ class LxcCpu(unittest.TestCase):
     def test_prometheus_scrapes_it_and_loads_the_rules(self):
         prom = (GRAFANA / "prometheus.yml").read_text()
         self.assertIn('metrics_path: /cgi-bin/metrics', prom)
-        self.assertIn('lxc-cpu:9101', prom)
+        self.assertIn('192.168.9.152:9101', prom)  # lxc-cpu on the host's network
         self.assertIn('- "lxc-rules.yml"', prom)
 
 
 class ReadOnlyProxy(unittest.TestCase):
     def test_proxy_allows_only_get_and_the_listed_paths(self):
-        conf = (GRAFANA / "readonly-proxy/default.conf.template").read_text()
+        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
         self.assertIn("if ($method_ok = 0) { return 403; }", conf)
         self.assertNotRegex(conf, r"limit_except|\bPUT\b|\bDELETE\b|\bPATCH\b")
         block = re.search(r'map "\$request_method:\$uri" \$method_ok \{(.*?)\}', conf, re.S).group(1)
@@ -148,7 +149,7 @@ class ReadOnlyProxy(unittest.TestCase):
                                                 "/diag/"]))
 
     def test_diag_logs_never_carry_the_path(self):
-        conf = (GRAFANA / "readonly-proxy/default.conf.template").read_text()
+        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
         fmts = re.findall(r"log_format\s+(\w+)\s+.*?;\n", conf, re.S)
         self.assertEqual(fmts, ["json"])
         fmt = re.search(r"log_format json .*?;\n", conf, re.S).group(0)
@@ -161,9 +162,27 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertNotRegex(conf, r"access_log\s+\S+\s+(?!json;)\w+;")
 
     def test_diag_socket_mounted_read_only(self):
-        compose = (GRAFANA / "compose.yaml").read_text()
+        compose = (HOST / "compose.yaml").read_text()
         mounts = re.findall(r"^\s*-\s*(/run/diag-wake\S*)", compose, re.M)
         self.assertEqual(mounts, ["/run/diag-wake:/run/diag-wake:ro"])
+
+
+class HostPublishesNoPorts(unittest.TestCase):
+    """With pve-firewall on, a Docker-published port on the hypervisor is unreachable from firewall=1 guests
+    (bridge-nf sends their packets through Docker's DNAT, where they are lost). So nothing is published there:
+    every service of the host's stack is on the host's network. Plan 2026-12-10-monitoring-off-proxmox-host."""
+
+    def test_every_service_on_the_host_network_and_none_publishes(self):
+        compose = (HOST / "compose.yaml").read_text()
+        services = re.search(r"^services:\n(.*?)(?=^\S|\Z)", compose, re.M | re.S).group(1)
+        blocks = re.split(r"^  (?=[\w-]+:\n)", services, flags=re.M)
+        blocks = {b.split(":", 1)[0]: b for b in blocks if re.match(r"[\w-]+:\n", b)}
+        self.assertIn("hermes-homelab-gateway", blocks)
+        for name, block in blocks.items():
+            with self.subTest(name):
+                self.assertNotRegex(block, r"(?m)^    (ports|expose|networks):")
+                self.assertRegex(block, r"(?m)^    network_mode: host$")
+
 
 if __name__ == "__main__":
     unittest.main()

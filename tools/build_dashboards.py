@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the Grafana dashboards that stacks/host-monitoring provisions, from code: one function per
+"""Builds the Grafana dashboards that stacks/monitoring-server provisions, from code: one function per
 panel kind, so every panel looks the same and a new one is a few lines. Run from the repo root
 after a change, and commit the JSON it writes (tests/test_monitoring.py fails if they differ):
 
@@ -13,9 +13,9 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "stacks/host-monitoring/grafana-dashboards"
+OUT = ROOT / "stacks/monitoring-server/grafana-dashboards"
 
-# The datasources stacks/host-monitoring/grafana-datasources/datasources.yaml provisions.
+# The datasources stacks/monitoring-server/grafana-datasources/datasources.yaml provisions.
 PROM = {"type": "prometheus", "uid": "ceog2753mbr40d"}
 LOKI = {"type": "loki", "uid": "ceofts4g1tkw0e"}
 

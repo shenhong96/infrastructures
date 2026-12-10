@@ -28,16 +28,16 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
-  # Per-guest CPU and memory read from the host's cgroups (lxc-cpu in compose.yaml). A guest's own CPU and load
+  # Per-guest CPU and memory read from the host's cgroups (lxc-cpu in stacks/host-monitoring, on the host's network). A guest's own CPU and load
   # are the host's, because of lxcfs; these are the guest's.
   - job_name: "lxc-cpu"
     metrics_path: /cgi-bin/metrics
     static_configs:
-      - targets: ["lxc-cpu:9101"]
+      - targets: ["192.168.9.152:9101"]
 
   - job_name: "node-exporter"
     static_configs:
-      - targets: ["node-exporter:9100"]
+      - targets: ["192.168.9.152:9100"]
         labels: {host: proxmox}
 
   - job_name: "alertmanager"

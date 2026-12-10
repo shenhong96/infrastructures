@@ -300,14 +300,14 @@
         container: gotify
     - Grafana Main:
         icon: grafana.png
-        href: http://192.168.9.152:3000
+        href: http://192.168.9.162:3000
         description: Main Grafana instance
-        siteMonitor: http://192.168.9.152:3000
+        siteMonitor: http://192.168.9.162:3000
         server: my-docker
         container: aio-grafana-1
         # widget:
         #   type: grafana
-        #   url: http://192.168.9.152:3000
+        #   url: http://192.168.9.162:3000
         #   username: admin
         #   password: CHANGE_ME
     - Grafana Speedtest:
@@ -324,12 +324,12 @@
         container: aio-influxdb-1
     - Scrutiny:
         icon: scrutiny.png
-        href: http://192.168.9.152:8080
+        href: http://192.168.9.162:8080
         description: Disk S.M.A.R.T. monitoring
-        siteMonitor: http://192.168.9.152:8080
+        siteMonitor: http://192.168.9.162:8080
         widget:
           type: scrutiny
-          url: http://192.168.9.152:8080
+          url: http://192.168.9.162:8080
     - SmokePing:
         icon: smokeping.png
         href: http://192.168.9.151:81
