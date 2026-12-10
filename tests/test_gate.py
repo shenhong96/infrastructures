@@ -169,7 +169,7 @@ class Blocks(GateTest):
 
     def test_new_capability_on_an_excepted_service(self):
         pr = self.pr().replace("stacks/host-monitoring/compose.yaml", "SYS_RAWIO", "SYS_MODULE")
-        self.assertBlocks(pr, "scrutiny: cap_add: SYS_MODULE")
+        self.assertBlocks(pr, "scrutiny-collector: cap_add: SYS_MODULE")
 
     def test_seccomp_off(self):
         extra = "    security_opt: [seccomp=unconfined]"
