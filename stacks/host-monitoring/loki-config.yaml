@@ -26,7 +26,7 @@ schema_config:
         period: 24h
 
 ruler:
-  alertmanager_url: http://localhost:9093
+  alertmanager_url: http://alertmanager:9093
 
 # Groups similar lines into patterns ("this line, 40k times") for the Patterns tab of Grafana's
 # Logs Drilldown. Kept in memory for the last 3 hours, so a restart starts them again.

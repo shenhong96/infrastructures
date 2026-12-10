@@ -59,12 +59,32 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./lxc-rules.yml:/etc/prometheus/lxc-rules.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
       - /mnt/storage/appdata/monitoring/prometheus:/prometheus
     command: 
       - '--web.enable-remote-write-receiver'
       - '--enable-feature=native-histograms' 
       - '--enable-feature=remote-write-receiver'
       - '--config.file=/etc/prometheus/prometheus.yml' 
+    networks:
+      - monitoring
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    container_name: alertmanager
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - /opt/alertmanager/hermes-bearer-token:/run/secrets/hermes-bearer-token:ro
+      - alertmanager-data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     networks:
       - monitoring
 
@@ -175,7 +195,11 @@ services:
       - "3100:3100"
     restart: unless-stopped
     command: -config.file=/etc/loki/loki-config.yaml
+    networks:
+      - default
+      - monitoring
 
 volumes:
+  alertmanager-data:
   proxylog:
   proxyalloy:

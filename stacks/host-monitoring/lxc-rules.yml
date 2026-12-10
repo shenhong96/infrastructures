@@ -25,18 +25,17 @@ groups:
       - record: lxc:io_pressure_ratio:rate5m
         expr: rate(lxc_pressure_io_waiting_seconds_total[5m])
 
-      # No Alertmanager yet: these show at Prometheus /alerts and as ALERTS series, nowhere else.
       - alert: LxcOomKill
         expr: increase(lxc_memory_oom_kills_total[10m]) > 0
-        labels: {severity: warning}
+        labels: {severity: critical, tier: page, runbook: lxc-oom, parent_host: proxmox}
         annotations: {summary: "{{ $labels.host }}: the kernel OOM-killed a process in the guest"}
       - alert: LxcMemoryThrashing
         expr: lxc:memory_pressure_ratio:rate5m > 0.5
         for: 5m
-        labels: {severity: critical}
+        labels: {severity: critical, tier: page, runbook: lxc-memory, parent_host: proxmox}
         annotations: {summary: "{{ $labels.host }}: tasks wait on memory over half the time"}
       - alert: LxcMemoryNearCap
         expr: lxc:memory_unreclaimable_ratio > 0.9
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, tier: warn, runbook: lxc-memory, parent_host: proxmox}
         annotations: {summary: "{{ $labels.host }}: unreclaimable memory over 90% of the cap"}

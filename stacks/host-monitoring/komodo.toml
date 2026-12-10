@@ -19,6 +19,8 @@ file_paths = ["compose.yaml"]
 config_files = [
   { path = "prometheus.yml", services = ["prometheus"], requires = "Restart" },
   { path = "lxc-rules.yml", services = ["prometheus"], requires = "Restart" },
+  { path = "alerts.yml", services = ["prometheus"], requires = "Restart" },
+  { path = "alertmanager.yml", services = ["alertmanager"], requires = "Restart" },
   { path = "lxc-cpu/metrics.sh", services = ["lxc-cpu"], requires = "Restart" },
   { path = "loki-config.yaml", services = ["loki"], requires = "Restart" },
   { path = "grafana-datasources/datasources.yaml", services = ["grafana"], requires = "Restart" },
