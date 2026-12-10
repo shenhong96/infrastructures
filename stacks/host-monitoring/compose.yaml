@@ -78,7 +78,14 @@ services:
       - '--storage.path=/alertmanager'
     volumes:
       - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - /opt/alertmanager/hermes-bearer-token:/run/secrets/hermes-bearer-token:ro
+      # Must exist before deploy, readable by the image user (nobody, uid 65534).
+      # create_host_path: false fails the deploy instead of creating a directory.
+      - type: bind
+        source: /opt/alertmanager/hermes-bearer-token
+        target: /run/secrets/hermes-bearer-token
+        read_only: true
+        bind:
+          create_host_path: false
       - alertmanager-data:/alertmanager
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
