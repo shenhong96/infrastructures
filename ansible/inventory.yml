@@ -33,6 +33,8 @@ all:
         gitlab:
         vpn:
         monitoring:
+        fileserver:
+        media:
     # Machines that join the tailnet (the tailscale role).
     tailscale:
       hosts:
