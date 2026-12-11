@@ -127,3 +127,5 @@ services:
     depends_on:
       scrutiny-influxdb:
         condition: service_healthy
+    # Scrutiny logs its notify URL, receiver token included, on every send: keep its logs out of Loki.
+    labels: ["homelab.logs=false"]
