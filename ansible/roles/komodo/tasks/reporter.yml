@@ -66,7 +66,7 @@
       vars:
         api_path: /write/DeleteApiKeyForServiceUser
         api_body: {key: "{{ item.key }}"}
-      loop: "{{ komodo_api.json }}"
+      loop: "{{ [] if komodo_reporter_key_file.stat.exists else komodo_api.json }}" # loop is templated before when
       loop_control:
         label: "{{ item.name | default('key') }}"
 
