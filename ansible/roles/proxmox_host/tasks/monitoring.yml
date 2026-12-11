@@ -56,3 +56,47 @@
     owner: root
     group: root
     mode: "0644"
+
+# Batch jobs report their last success the same way (job-prom). SnapRAID's weekly run (sync, then
+# scrub) is wrapped in root's crontab (secret_crontabs_b64, it holds a ping URL); sanoid's timer
+# reports through a drop-in. No restic job runs (autorestic is retired, see roles/samba).
+- name: Batch job result wrapper
+  ansible.builtin.copy:
+    src: job-prom
+    dest: /usr/local/bin/job-prom
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Sanoid drop-in folder
+  ansible.builtin.file:
+    path: /etc/systemd/system/sanoid.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Runs after every sanoid run; $$ keeps systemd from expanding the variable itself, and - keeps a
+# failed run's record from counting as a second failure.
+- name: Sanoid reports each run
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      ExecStopPost=-/usr/local/bin/job-prom sanoid sh -c 'test "$$SERVICE_RESULT" = success'
+    dest: /etc/systemd/system/sanoid.service.d/job-prom.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# As for vzdump: "now" stands in for the last success until the first run, so a job that never runs alerts.
+- name: First batch job timestamps
+  ansible.builtin.shell: |
+    set -e
+    f=/var/lib/node_exporter/textfile/job-{{ item }}.prom
+    [ -e "$f" ] && exit 0
+    printf 'batch_job_last_exit_code{batch="%s"} 0\nbatch_job_last_success_timestamp_seconds{batch="%s"} %s\n' {{ item }} {{ item }} "$(date +%s)" > "$f"
+    echo created
+  loop: [sanoid, snapraid]
+  register: proxmox_host_job_seed
+  changed_when: "'created' in proxmox_host_job_seed.stdout"
