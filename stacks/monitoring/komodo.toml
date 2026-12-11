@@ -170,7 +170,9 @@ config_files = [
   { path = "modules/agent.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/docker.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/host.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/journal.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/logs.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/systemd.alloy", services = ["alloy"], requires = "Restart" },
 ]
 
 [[stack]]
@@ -192,5 +194,7 @@ config_files = [
   { path = "modules/agent.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/docker.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/host.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/journal.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/logs.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/systemd.alloy", services = ["alloy"], requires = "Restart" },
 ]
