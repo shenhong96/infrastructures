@@ -10,6 +10,6 @@ creation_rules:
   # What a merge's Ansible (Semaphore's runner on control) decrypts. Not host_vars/proxmox (the
   # disk key), host_vars/control or stacks/. group_vars/all holds the lab key: ops reaches app
   # secrets through it until isolation step 5.
-  - path_regex: ansible/(group_vars/all|host_vars/(fileserver|gitlab|proxy|vpn))/secrets\.sops\.yml$
+  - path_regex: ansible/(group_vars/all|host_vars/(fileserver|gitlab|monitoring|proxy|vpn))/secrets\.sops\.yml$
     age: age1wk8xfnvlt0avl0m9pnwd4f0q64qezvlh6d60yzcsm7yjj34mjyjs7udrhc,age1h823nynnv9a60re4ymedk6qdxlpeuk3akvqzvw6chxg08h0dqshswx3tas
   - age: age1wk8xfnvlt0avl0m9pnwd4f0q64qezvlh6d60yzcsm7yjj34mjyjs7udrhc # everything else: machine secrets, disk key
