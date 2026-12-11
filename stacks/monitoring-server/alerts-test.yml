@@ -3,7 +3,7 @@ rule_files:
   - alerts.yml
 evaluation_interval: 1m
 tests:
-  - name: OOM event pages
+  - name: OOM event alerts
     interval: 1m
     input_series:
       - series: 'lxc_memory_oom_kills_total{host="vpn",vmid="118"}'
@@ -12,9 +12,9 @@ tests:
       - eval_time: 3m
         alertname: LxcOomKill
         exp_alerts:
-          - exp_labels: {host: vpn, vmid: "118", severity: critical, tier: page, runbook: lxc-oom, parent_host: proxmox}
+          - exp_labels: {host: vpn, vmid: "118", severity: critical, tier: warn, runbook: lxc-oom, parent_host: proxmox}
             exp_annotations: {summary: "vpn: the kernel OOM-killed a process in the guest"}
-  - name: low storage pages after ten minutes
+  - name: low storage alerts after ten minutes
     interval: 1m
     input_series:
       - series: 'node_filesystem_avail_bytes{job="node-exporter",host="proxmox",mountpoint="/mnt/storage"}'
@@ -25,9 +25,9 @@ tests:
       - eval_time: 11m
         alertname: StorageSpaceLow
         exp_alerts:
-          - exp_labels: {host: proxmox, job: node-exporter, mountpoint: /mnt/storage, severity: critical, tier: page, parent_host: proxmox, runbook: storage-capacity}
+          - exp_labels: {host: proxmox, job: node-exporter, mountpoint: /mnt/storage, severity: critical, tier: warn, parent_host: proxmox, runbook: storage-capacity}
             exp_annotations: {summary: "/mnt/storage has less than 5% space available"}
-  - name: host telemetry loss pages
+  - name: host telemetry loss alerts
     interval: 1m
     input_series:
       - series: 'up{job="node-exporter",host="proxmox",instance="192.168.9.152:9100"}'
@@ -36,9 +36,9 @@ tests:
       - eval_time: 3m
         alertname: HostTelemetryLost
         exp_alerts:
-          - exp_labels: {job: node-exporter, instance: "192.168.9.152:9100", host: proxmox, severity: critical, tier: page, parent_host: proxmox, runbook: host-telemetry}
+          - exp_labels: {job: node-exporter, instance: "192.168.9.152:9100", host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: host-telemetry}
             exp_annotations: {summary: "Proxmox node-exporter telemetry is unavailable"}
-  - name: guest telemetry loss pages only for a guest that was reporting
+  - name: guest telemetry loss alerts only for a guest that was reporting
     interval: 1m
     input_series:
       - series: 'node_uname_info{host="gitlab"}'
@@ -49,7 +49,7 @@ tests:
       - eval_time: 25m
         alertname: GuestTelemetryLost
         exp_alerts:
-          - exp_labels: {host: gitlab, severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
+          - exp_labels: {host: gitlab, severity: critical, tier: warn, parent_host: proxmox, runbook: guest-telemetry}
             exp_annotations: {summary: "No recent Alloy node telemetry for gitlab"}
   - name: guest telemetry loss ignores the host and clears after 24h of silence
     interval: 10m
@@ -62,7 +62,7 @@ tests:
       - eval_time: 30m
         alertname: GuestTelemetryLost
         exp_alerts:
-          - exp_labels: {host: gitlab, severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
+          - exp_labels: {host: gitlab, severity: critical, tier: warn, parent_host: proxmox, runbook: guest-telemetry}
             exp_annotations: {summary: "No recent Alloy node telemetry for gitlab"}
       - eval_time: 25h
         alertname: GuestTelemetryLost

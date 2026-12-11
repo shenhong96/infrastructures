@@ -3,27 +3,27 @@ groups:
     rules:
       - alert: Watchdog
         expr: vector(1)
-        labels: {severity: critical, tier: page, runbook: alerting-watchdog}
+        labels: {severity: critical, tier: warn, runbook: alerting-watchdog}
         annotations: {summary: "Alert delivery heartbeat; the Hermes receiver pages when it stops"}
       - alert: HostTelemetryLost
         expr: up{job="node-exporter"} == 0 or absent(up{job="node-exporter"})
         for: 2m
-        labels: {severity: critical, tier: page, host: proxmox, parent_host: proxmox, runbook: host-telemetry}
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: host-telemetry}
         annotations: {summary: "Proxmox node-exporter telemetry is unavailable"}
       - alert: LxcTelemetryLost
         expr: up{job="lxc-cpu"} == 0 or absent(up{job="lxc-cpu"})
         for: 2m
-        labels: {severity: critical, tier: page, host: proxmox, parent_host: proxmox, runbook: lxc-telemetry}
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: lxc-telemetry}
         annotations: {summary: "LXC cgroup telemetry is unavailable"}
       - alert: AlertmanagerTelemetryLost
         expr: up{job="alertmanager"} == 0 or absent(up{job="alertmanager"})
         for: 2m
-        labels: {severity: critical, tier: page, host: proxmox, runbook: alertmanager}
+        labels: {severity: critical, tier: warn, host: proxmox, runbook: alertmanager}
         annotations: {summary: "Alertmanager is unavailable; this alert needs an independent receiver"}
       - alert: StorageSpaceLow
         expr: node_filesystem_avail_bytes{job="node-exporter",mountpoint=~"/mnt/(storage|disk[1-4]|parity1|cache)"} / node_filesystem_size_bytes{job="node-exporter",mountpoint=~"/mnt/(storage|disk[1-4]|parity1|cache)"} < 0.05
         for: 10m
-        labels: {severity: critical, tier: page, parent_host: proxmox, runbook: storage-capacity}
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: storage-capacity}
         annotations: {summary: "{{ $labels.mountpoint }} has less than 5% space available"}
       # These configured mounts are individually expected; absent() also detects loss of all series.
       - alert: StorageMountMissing
@@ -36,7 +36,7 @@ groups:
           absent(node_filesystem_size_bytes{job="node-exporter",mountpoint="/mnt/parity1"}) or
           absent(node_filesystem_size_bytes{job="node-exporter",mountpoint="/mnt/cache"})
         for: 5m
-        labels: {severity: critical, tier: page, host: proxmox, parent_host: proxmox, runbook: storage-mount}
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: storage-mount}
         annotations: {summary: "Expected host mount {{ $labels.mountpoint }} is absent"}
       # A guest that reported node telemetry in the last 24h and stopped. A static host
       # list paged forever for guests whose Alloy never shipped node_* (apps, vpn,
@@ -46,7 +46,7 @@ groups:
           group by (host) (last_over_time(node_uname_info{host!="proxmox"}[24h]))
             unless group by (host) (node_uname_info{host!="proxmox"})
         for: 5m
-        labels: {severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: guest-telemetry}
         annotations: {summary: "No recent Alloy node telemetry for {{ $labels.host }}"}
       - alert: VpnContainerRestartLoop
         expr: changes(container_start_time_seconds{host="vpn",compose_service=~"qbittorrent|sonarr|radarr|prowlarr|vpn"}[15m]) >= 3
@@ -62,16 +62,16 @@ groups:
       - alert: CaddyProbeFailed
         expr: probe_success{job="caddy-https"} == 0
         for: 2m
-        labels: {severity: critical, tier: page, parent_host: proxmox, runbook: caddy-ingress}
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: caddy-ingress}
         annotations: {summary: "Caddy ingress probe failed"}
       - alert: AdguardDnsFailed
         expr: probe_success{job="adguard-dns"} == 0
         for: 3m
-        labels: {severity: critical, tier: page, parent_host: proxmox, runbook: dns}
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: dns}
         annotations: {summary: "AdGuard DNS probe failed"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 7 * 86400
-        labels: {severity: critical, tier: page, parent_host: proxmox, runbook: certificate}
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: certificate}
         annotations: {summary: "Caddy certificate expires within seven days"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 14 * 86400

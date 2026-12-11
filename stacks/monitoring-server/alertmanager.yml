@@ -7,14 +7,12 @@ route:
   routes:
     # Heartbeat for the Hermes receiver's dead-man check: it pages when this
     # stops arriving (15 min). Never shown as an alert.
+    # No rule pages (owner, 2026-12-11): every alert is tier warn or digest.
     - matchers: ['alertname="Watchdog"']
       receiver: hermes
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 5m
-    - matchers: ['tier="page"']
-      receiver: hermes
-      group_wait: 0s
     - matchers: ['tier="warn"']
       receiver: hermes
       group_wait: 2m
@@ -43,7 +41,7 @@ inhibit_rules:
     target_matchers: ['severity="warning"']
     equal: [alertname, host]
   # Only alerts computed from node-exporter go quiet with it; lxc-cpu alerts
-  # (OOM, memory) and guest telemetry come from other sources and must still page.
+  # (OOM, memory) and guest telemetry come from other sources and must still fire.
   - source_matchers: ['alertname="HostTelemetryLost"']
     target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing"']
   # The Lxc* alerts come from lxc-cpu on the host, not the guest's Alloy, so they stay live.
