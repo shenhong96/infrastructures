@@ -1,7 +1,7 @@
 # Every machine Ansible manages. Container entries are generated from the real
 # /etc/pve/lxc/*.conf (2026-09-29); `pct` holds each config key exactly as Proxmox has it,
 # except `description` (free-form notes: not managed, never published).
-# Out of scope, never touched: VMs 107 (Home-Assistant), 401 (Windows10), CT 117 (Hermes-Agent).
+# Out of scope, never touched: VMs 107 (Home-Assistant), 401 (Windows10). (CT 117 was deleted on 2026-12-11.)
 all:
   vars:
     ansible_user: root
