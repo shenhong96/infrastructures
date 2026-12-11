@@ -26,22 +26,24 @@ photoview = ["mount: /mnt/photos"]
 "(top level)" = ['networks: traefik: external {"external": true}']
 
 [compose."stacks/host-monitoring/compose.yaml"]
-scrutiny = [
+# Every service is on the host's network so the hypervisor publishes no Docker ports: with pve-firewall on,
+# firewall=1 guests can't reach a published port there (plan 2026-12-10-monitoring-off-proxmox-host).
+scrutiny-collector = [
   "privileged", "cap_add: SYS_RAWIO", "cap_add: SYS_ADMIN", "mount: /run/udev",
   "devices: /dev/sda", "devices: /dev/sdb", "devices: /dev/sdc", "devices: /dev/sdd",
   "devices: /dev/sde", "devices: /dev/sdf", "devices: /dev/sdg",
   "devices: /dev/nvme0", "devices: /dev/nvme1", "devices: /dev/nvme2",
+  "network_mode is not allowed", "network_mode: host",
 ]
-dash = ["privileged", "mount: /"]
-# Grafana 13 runs its datasources as plugin processes over unix sockets, which docker-default
-# refuses to create on this host (AppArmor 4, Proxmox 9).
-grafana = ["security_opt: apparmor=unconfined"]
 # Same AppArmor 4 block: nginx can't create its worker socketpair. No privilege.
 # /run/diag-wake (read-only): Unix socket to the on-demand diag LXC, spec 2026-11-25.
-hermes-homelab-gateway = ["security_opt: apparmor=unconfined", "mount: /run/diag-wake"]
-node-exporter = ["mount: /proc", "mount: /sys", "mount: /"]
+hermes-homelab-gateway = [
+  "security_opt: apparmor=unconfined", "mount: /run/diag-wake", "network_mode is not allowed", "network_mode: host",
+]
+node-exporter = ["mount: /proc", "mount: /sys", "mount: /", "network_mode is not allowed", "network_mode: host"]
 # The guests' CPU counters, read-only: the only place they are exact (lxcfs shows a guest the host's).
-lxc-cpu = ["mount: /sys/fs/cgroup/lxc"]
+lxc-cpu = ["mount: /sys/fs/cgroup/lxc", "network_mode is not allowed", "network_mode: host"]
+proxy-alloy = ["network_mode is not allowed", "network_mode: host"]
 
 # The paths come from the stack's env file, so the gate can't see them.
 [compose."stacks/immich/compose.yaml"]
