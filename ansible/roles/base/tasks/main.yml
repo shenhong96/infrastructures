@@ -97,8 +97,8 @@
   when: (role_path ~ '/files/' ~ inventory_hostname) is directory
 
 # A file holding a secret is kept whole, base64-encoded (so Jinja never parses it), in
-# the machine's secrets.sops.yml as secret_files_b64: [{key: path, value: content, mode: optional}, ...],
-# so the paths are encrypted too. Without a mode, a file that exists keeps its own.
+# the machine's secrets.sops.yml as secret_files_b64: [{key: path, value: content, mode, owner}, ...]
+# (mode and owner optional), so the paths are encrypted too. Without them a file that exists keeps its own.
 - name: Folders of the files that hold a secret # noqa: risky-file-permissions
   ansible.builtin.file:
     path: "{{ item }}"
@@ -110,6 +110,7 @@
     content: "{{ item.value | b64decode }}"
     dest: "{{ item.key }}"
     mode: "{{ item.mode | default(omit) }}"
+    owner: "{{ item.owner | default(omit) }}"
   loop: "{{ secret_files_b64 | default([]) }}"
   no_log: true
   diff: false
