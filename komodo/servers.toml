@@ -44,3 +44,15 @@ name = "monitoring"
 config.address = ""
 config.enabled = true
 config.auto_rotate_keys = false
+
+[[server]]
+name = "fileserver"
+config.address = ""
+config.enabled = true
+config.auto_rotate_keys = false
+
+[[server]]
+name = "media"
+config.address = ""
+config.enabled = true
+config.auto_rotate_keys = false
