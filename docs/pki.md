@@ -145,7 +145,7 @@ Why it is fenced like this:
 - **No `encryptedKey` in `ca.json`.** step-ca publishes every provisioner's `encryptedKey` at `/provisioners` to anyone who can reach port 9000, which would invite an offline guess at its password. The private JWK stays with the client (SOPS on the Oracle side) and mints with `step ca token --key`.
 - **`ca.json` belongs to Ansible.** `step ca provisioner add` edits it in place, and the next `--tags pki` run puts the template back: add provisioners here, never with the CLI.
 
-Making one (laptop, with `step` installed):
+Making one (laptop, with `step` installed). The commands below and the provisioner policies have not yet been run against a real step-ca; try them on a throwaway CA first:
 
 ```sh
 step crypto jwk create hermes.pub.json hermes.key.json --kty EC --crv P-256 --use sig --no-password --insecure
