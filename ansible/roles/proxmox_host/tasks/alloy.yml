@@ -3,6 +3,7 @@
 # not fetched, and the version is pinned to the agent the guests run (stacks/monitoring).
 
 - name: Grafana apt repository
+  register: proxmox_host_grafana_repo
   ansible.builtin.deb822_repository:
     name: grafana
     types: deb
@@ -15,7 +16,13 @@
   ansible.builtin.apt:
     name: alloy=1.20.1-1
     update_cache: true
-    cache_valid_time: 3600
+    cache_valid_time: "{{ 0 if proxmox_host_grafana_repo.changed else 3600 }}"
+
+# Held, so a routine apt upgrade doesn't move it off the guests' version.
+- name: Alloy stays on the pinned version
+  ansible.builtin.dpkg_selections:
+    name: alloy
+    selection: hold
 
 # The journal needs systemd-journal; nothing else beyond the package's own user.
 - name: Alloy reads the journal

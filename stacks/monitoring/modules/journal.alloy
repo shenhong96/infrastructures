@@ -8,8 +8,11 @@ declare "journal_logs" {
 	loki.relabel "journal" {
 		forward_to = []
 
+		// Services and timers only: scopes and transient units (session-N.scope, run-rX.service under a
+		// scope) would each make a new Loki stream. Their lines still arrive, without a unit label.
 		rule {
 			source_labels = ["__journal__systemd_unit"]
+			regex         = "(.+\\.(service|timer))"
 			target_label  = "unit"
 		}
 

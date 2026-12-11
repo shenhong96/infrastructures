@@ -67,9 +67,18 @@ groups:
         expr: |
           node_systemd_unit_state{state="active",host="proxmox",name=~"(pveproxy|pvedaemon|pve-cluster|pve-firewall|docker|periphery|diag-tls)\\.service|sanoid\\.timer"} == 0 or
           node_systemd_unit_state{state="active",host!="proxmox",name=~"(docker|periphery)\\.service"} == 0
+          unless on (host, name) node_systemd_unit_state{state="failed"} == 1
         for: 5m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: systemd-unit}
         annotations: {summary: "{{ $labels.host }}: {{ $labels.name }} is not running"}
+      # A required unit that systemd no longer loads (removed, masked) has no series at all.
+      - alert: SystemdRequiredUnitMissing
+        expr: |
+          count by (host) (node_systemd_unit_state{state="active",host="proxmox",name=~"(pveproxy|pvedaemon|pve-cluster|pve-firewall|docker|periphery|diag-tls)\\.service|sanoid\\.timer"}) < 8 or
+          count by (host) (node_systemd_unit_state{state="active",host!="proxmox",name=~"(docker|periphery)\\.service"}) < 2
+        for: 15m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+        annotations: {summary: "{{ $labels.host }}: a required systemd unit is not loaded"}
       - alert: HostAgentTelemetryLost
         expr: absent(node_systemd_unit_state{host="proxmox"})
         for: 10m
