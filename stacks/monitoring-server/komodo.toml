@@ -20,6 +20,8 @@ config_files = [
   { path = "prometheus.yml", services = ["prometheus"], requires = "Restart" },
   { path = "lxc-rules.yml", services = ["prometheus"], requires = "Restart" },
   { path = "alerts.yml", services = ["prometheus"], requires = "Restart" },
+  { path = "blackbox.yml", services = ["blackbox"], requires = "Restart" },
+  { path = "caddy-sites.yml", services = ["prometheus"], requires = "Restart" },
   { path = "alertmanager.yml", services = ["alertmanager"], requires = "Restart" },
   { path = "loki-config.yaml", services = ["loki"], requires = "Restart" },
   { path = "grafana-datasources/datasources.yaml", services = ["grafana"], requires = "Restart" },

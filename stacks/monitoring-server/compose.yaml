@@ -14,12 +14,22 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./lxc-rules.yml:/etc/prometheus/lxc-rules.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./caddy-sites.yml:/etc/prometheus/caddy-sites.yml:ro
       - /mnt/storage/appdata/monitoring/prometheus:/prometheus
     command:
       - '--web.enable-remote-write-receiver'
       - '--enable-feature=native-histograms'
       - '--enable-feature=remote-write-receiver'
       - '--config.file=/etc/prometheus/prometheus.yml'
+
+  # Probes Caddy's sites and AdGuard from inside the LAN; Prometheus reaches it on this network only.
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+    container_name: blackbox
+    restart: unless-stopped
+    command: ['--config.file=/etc/blackbox/blackbox.yml']
+    volumes:
+      - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
 
   alertmanager:
     image: prom/alertmanager:v0.35.1

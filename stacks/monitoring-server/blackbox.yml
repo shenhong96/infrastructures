@@ -1,0 +1,23 @@
+# blackbox_exporter modules. Prometheus picks the target and module per job (prometheus.yml).
+modules:
+  # A Caddy site works when Caddy answers and the app behind it does: any status below 500 after
+  # redirects (a login page, a 401 or a 404 at / is still a live app; a 502 or a timeout is not).
+  # The certificate must verify, so probe_ssl_earliest_cert_expiry is the one browsers see.
+  caddy_site:
+    prober: http
+    timeout: 15s
+    http:
+      preferred_ip_protocol: ip4
+      follow_redirects: true
+      valid_status_codes: [200, 201, 202, 204, 206, 301, 302, 303, 307, 308, 400, 401, 403, 404, 405]
+  # AdGuard answers an A query for a stable public name.
+  dns_a:
+    prober: dns
+    timeout: 5s
+    dns:
+      preferred_ip_protocol: ip4
+      query_name: cloudflare.com
+      query_type: A
+      valid_rcodes: [NOERROR]
+      validate_answer_rrs:
+        fail_if_not_matches_regexp: ['.*\tIN\tA\t.*']

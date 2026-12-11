@@ -43,3 +43,42 @@ scrape_configs:
   - job_name: "alertmanager"
     static_configs:
       - targets: ["alertmanager:9093"]
+
+  # Caddy's sites through Caddy, from inside the LAN (AdGuard resolves them to the proxy).
+  - job_name: "caddy-https"
+    metrics_path: /probe
+    params: {module: [caddy_site]}
+    scrape_interval: 60s
+    scrape_timeout: 20s
+    file_sd_configs:
+      - files: [/etc/prometheus/caddy-sites.yml]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        target_label: instance
+      - source_labels: [__address__]
+        regex: 'https://([^.]+)\..*'
+        target_label: service
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # AdGuard on the apps CT (stacks/adguard runs there; the address is its net0 in ansible/inventory.yml).
+  - job_name: "adguard-dns"
+    metrics_path: /probe
+    params: {module: [dns_a]}
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["192.168.9.151:53"]
+        labels: {host: apps, service: adguard}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  - job_name: "blackbox"
+    static_configs:
+      - targets: ["blackbox:9115"]
