@@ -1,5 +1,5 @@
 """Who can open which secret file: the first matching rule in .sops.yaml, as sops picks it. The
-ops key (control's runner) opens exactly the five files a merge's Ansible needs, and every
+ops key (control's runner) opens exactly the six files a merge's Ansible needs, and every
 encrypted file carries the keys its rule names (a missed `sops updatekeys` fails here).
 Run from the repo root: python3 -m unittest discover tests"""
 import re
@@ -14,7 +14,7 @@ except ImportError:  # ci always has it
 
 ROOT = Path(__file__).resolve().parent.parent
 OPS_FILES = {"ansible/group_vars/all/secrets.sops.yml"} | {
-    f"ansible/host_vars/{h}/secrets.sops.yml" for h in ("fileserver", "gitlab", "proxy", "vpn")}
+    f"ansible/host_vars/{h}/secrets.sops.yml" for h in ("fileserver", "gitlab", "monitoring", "proxy", "vpn")}
 
 
 def recipients(rules, path):
@@ -32,7 +32,7 @@ class SopsRules(unittest.TestCase):
         admin = recipients(self.rules, "no/rule/matches/this")  # the catch-all
         self.ops = recipients(self.rules, "ansible/group_vars/all/secrets.sops.yml") - admin
 
-    def test_ops_opens_exactly_the_five_files(self):
+    def test_ops_opens_exactly_the_six_files(self):
         self.assertEqual(len(self.ops), 1)
         self.assertEqual({f for f in self.files if self.ops <= recipients(self.rules, f)}, OPS_FILES)
 
