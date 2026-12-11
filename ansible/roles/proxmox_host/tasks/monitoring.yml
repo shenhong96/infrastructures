@@ -47,7 +47,7 @@
   changed_when: "'created' in proxmox_host_vzdump_seed.stdout"
 
 # Every vzdump run, scheduled or by hand, calls the hook. The file held only comments before.
-- name: vzdump defaults
+- name: The vzdump defaults
   ansible.builtin.copy:
     content: |
       # Managed by Ansible (roles/proxmox_host/tasks/monitoring.yml).
