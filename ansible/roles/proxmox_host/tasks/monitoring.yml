@@ -87,13 +87,7 @@
     owner: root
     group: root
     mode: "0644"
-  register: proxmox_host_sanoid_dropin
-
-# Inline, not a handler: #146 adds this role's handlers file; move it there once both are in.
-- name: Reload systemd for the drop-in # noqa: no-handler
-  ansible.builtin.systemd:
-    daemon_reload: true
-  when: proxmox_host_sanoid_dropin is changed
+  notify: Reload systemd
 
 # As for vzdump: "now" stands in for the last success until the first run, so a job that never runs alerts.
 - name: First batch job timestamps
