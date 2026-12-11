@@ -2,6 +2,10 @@ auth_enabled: false
 
 server:
   http_listen_port: 3100
+  # A guest replaying its backlog after an outage sent 6.6 MB to the pattern ingester (2026-12-11);
+  # the 4 MB default rejected it. 16 MB is also the gRPC clients' default send limit, so raising
+  # this alone buys nothing past 16 MB: raise the clients' grpc_client_config too.
+  grpc_server_max_recv_msg_size: 16777216
 
 common:
   path_prefix: /tmp/loki

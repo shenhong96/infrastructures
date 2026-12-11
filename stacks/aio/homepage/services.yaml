@@ -352,15 +352,6 @@
         href: https://gitlab.ahlooii.com
         description: In-house Git & CI/CD
         siteMonitor: https://gitlab.ahlooii.com
-    - Gitea:
-        icon: gitea.png
-        href: http://192.168.9.152:3001
-        description: Self-hosted Git service
-        siteMonitor: http://192.168.9.152:3001
-        # widget:
-        #   type: gitea
-        #   url: http://192.168.9.152:3001
-        #   key: CHANGE_ME
     - Code-Server:
         icon: code-server.png
         href: http://192.168.9.151:8443
