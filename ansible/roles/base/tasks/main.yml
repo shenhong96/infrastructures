@@ -164,6 +164,20 @@
     creates: /usr/bin/docker
     executable: /bin/bash
 
+# ipmitool pulls in openipmi, whose init script can't load IPMI drivers in a container: it only
+# ever fails, which SystemdUnitFailed reports. Masked on every container, installed or not.
+- name: No IPMI driver service in containers
+  when: inventory_hostname in groups.containers
+  block:
+    - name: Mask openipmi # noqa: command-instead-of-module (the module refuses a unit that is not installed)
+      ansible.builtin.command: systemctl mask openipmi.service
+      args:
+        creates: /etc/systemd/system/openipmi.service
+
+    - name: Clear its failed state # noqa: no-changed-when
+      ansible.builtin.command: systemctl reset-failed openipmi.service
+      failed_when: false
+
 - name: Vim settings (containers; the host has none)
   when: inventory_hostname in groups.containers
   block:
