@@ -150,3 +150,47 @@ config_files = [
   { path = "modules/logs.alloy", services = ["alloy"], requires = "Restart" },
   { path = "modules/systemd.alloy", services = ["alloy"], requires = "Restart" },
 ]
+
+[[stack]]
+name = "monitoring-fileserver"
+[stack.config]
+server = "fileserver"
+auto_pull = false
+poll_for_updates = false
+auto_update = false
+webhook_enabled = false
+project_name = "monitoring"
+repo = "shenhong96/infrastructures"
+branch = "main"
+git_provider = "github.com"
+run_directory = "stacks/monitoring"
+file_paths = ["compose.yaml", "hosts/fileserver.yaml"]
+config_files = [
+  { path = "config.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/agent.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/docker.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/host.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/logs.alloy", services = ["alloy"], requires = "Restart" },
+]
+
+[[stack]]
+name = "monitoring-media"
+[stack.config]
+server = "media"
+auto_pull = false
+poll_for_updates = false
+auto_update = false
+webhook_enabled = false
+project_name = "monitoring"
+repo = "shenhong96/infrastructures"
+branch = "main"
+git_provider = "github.com"
+run_directory = "stacks/monitoring"
+file_paths = ["compose.yaml", "hosts/media.yaml"]
+config_files = [
+  { path = "config.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/agent.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/docker.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/host.alloy", services = ["alloy"], requires = "Restart" },
+  { path = "modules/logs.alloy", services = ["alloy"], requires = "Restart" },
+]
