@@ -6,3 +6,10 @@
 - name: Flush the journal to disk
   ansible.builtin.command: journalctl --flush
   changed_when: true
+
+# Once, when the mask is new; where openipmi was never installed, systemd answers "not loaded".
+- name: Clear openipmi's failed state
+  ansible.builtin.command: systemctl reset-failed openipmi.service
+  register: base_openipmi_reset
+  changed_when: base_openipmi_reset.rc == 0
+  failed_when: base_openipmi_reset.rc != 0 and 'not loaded' not in base_openipmi_reset.stderr
