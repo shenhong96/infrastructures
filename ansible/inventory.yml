@@ -238,7 +238,7 @@ all:
             cores: '1'
             features: nesting=1 # Debian 13's systemd needs it (speed gate 2026-11-25, as on diag)
             hostname: pki
-            memory: '512'
+            memory: '1536' # a limit, not reserved: step-ca's cgo build peaks near 1.5 GB
             net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:23,ip=192.168.9.163/24,type=veth
             onboot: '1'
             ostype: debian

@@ -6,14 +6,24 @@ After=network-online.target
 Wants=network-online.target
 ConditionFileNotEmpty=/etc/step-ca/certs/root_ca.crt
 ConditionFileNotEmpty=/etc/step-ca/certs/intermediate_ca.crt
-ConditionFileNotEmpty=/etc/step-ca/secrets/intermediate_ca_key
-ConditionFileNotEmpty=/etc/step-ca/secrets/intermediate_password
+ConditionFileNotEmpty=/etc/step-ca/secrets/yubikey_pin
+# The intermediate key is on the YubiKey, reached through pcscd.
+After=pcscd.socket
+Wants=pcscd.socket
+# A crash loop must not spend PIN tries.
+StartLimitIntervalSec=10min
+StartLimitBurst=3
 
 [Service]
 User=step
 Group=step
 Environment=STEPPATH=/etc/step-ca
-ExecStart=/usr/bin/step-ca /etc/step-ca/config/ca.json --password-file /etc/step-ca/secrets/intermediate_password
+# step-ca signs its own TLS cert at start, so a wrong PIN costs one try per start, and an
+# unreadable PIN file makes it try the factory PIN. Start only with every PIN try left
+# (3 wrong ones block the PIN; the PUK unblocks it).
+ExecStartPre=/usr/bin/test -r /etc/step-ca/secrets/yubikey_pin
+ExecStartPre=/bin/sh -c 'ykman piv info | grep -Eq "PIN tries remaining: +([0-9]+)/\\1$"'
+ExecStart=/usr/local/bin/step-ca /etc/step-ca/config/ca.json
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

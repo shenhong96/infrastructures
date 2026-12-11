@@ -1,7 +1,8 @@
 {
   "root": "/etc/step-ca/certs/root_ca.crt",
   "crt": "/etc/step-ca/certs/intermediate_ca.crt",
-  "key": "/etc/step-ca/secrets/intermediate_ca_key",
+  "key": "yubikey:slot-id={{ pki_intermediate_slot }}",
+  "kms": {"type": "yubikey", "uri": "yubikey:pin-source={{ pki_yubikey_pin_file }}"},
   "address": ":9000",
   "dnsNames": {{ pki_dns_names | to_json }},
   "logger": {"format": "text"},

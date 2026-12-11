@@ -20,6 +20,18 @@
     update_cache: true
     cache_valid_time: 3600
 
+# Debian's pcscd asks polkit, whose pcsc-lite policy refuses callers with no login session
+# (allow_any: no), so step-ca, a service, would be denied the card.
+# ponytail: polkit off for pcscd; only root and step live in this container.
+- name: Pcscd without polkit
+  ansible.builtin.copy:
+    content: "PCSCD_ARGS=--disable-polkit\n"
+    dest: /etc/default/pcscd
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Stop pcscd
+
 - name: Pcscd on (socket-activated)
   ansible.builtin.systemd_service:
     name: pcscd.socket
@@ -44,6 +56,93 @@
   loop_control:
     label: "{{ item.name }}"
   when: not ansible_check_mode
+
+- name: Backports (Go 1.25 for the step-ca build)
+  ansible.builtin.copy:
+    content: |
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: trixie-backports
+      Components: main
+      Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+    dest: /etc/apt/sources.list.d/backports.sources
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Step-ca built?
+  ansible.builtin.stat:
+    path: /usr/local/lib/step-ca/step-ca-{{ pki_step_ca_version }}
+  register: pki_step_ca_bin
+
+# Built in the container, then the toolchain is removed. Peak use: about 1.5 GB of memory and
+# 2 GB of disk; a few minutes on one core. ponytail: old versions stay in /usr/local/lib/step-ca.
+- name: Step-ca from source, with YubiKey support (cgo)
+  when: not pki_step_ca_bin.stat.exists and not ansible_check_mode
+  block:
+    - name: Build packages
+      ansible.builtin.apt:
+        name: "{{ pki_build_packages }}"
+        default_release: trixie-backports
+        update_cache: true
+
+    - name: Source (sha256 pinned)
+      ansible.builtin.get_url:
+        url: "{{ pki_step_ca_src_url }}"
+        dest: /root/step-ca-src.tar.gz
+        checksum: sha256:{{ pki_step_ca_src_sha256 }}
+        mode: "0600"
+
+    - name: Source unpacked
+      ansible.builtin.unarchive:
+        src: /root/step-ca-src.tar.gz
+        dest: /root
+        remote_src: true
+
+    - name: Build folder
+      ansible.builtin.file:
+        path: /usr/local/lib/step-ca
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # go.sum pins every module; GOTOOLCHAIN=local refuses to fetch a different Go.
+    - name: Build
+      ansible.builtin.command:
+        cmd: >-
+          /usr/lib/go-1.25/bin/go build -trimpath -mod=readonly
+          -ldflags "-w -X main.Version={{ pki_step_ca_version }}"
+          -o /usr/local/lib/step-ca/step-ca-{{ pki_step_ca_version }} ./cmd/step-ca
+        chdir: /root/certificates-{{ pki_step_ca_version }}
+        creates: /usr/local/lib/step-ca/step-ca-{{ pki_step_ca_version }}
+      environment:
+        CGO_ENABLED: "1"
+        GOTOOLCHAIN: local
+        GOPATH: /root/go-build
+        GOCACHE: /root/go-build/cache
+      notify: Restart step-ca
+
+  always:
+    - name: Build leftovers removed
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/root/step-ca-src.tar.gz, "/root/certificates-{{ pki_step_ca_version }}", /root/go-build]
+
+    - name: Build packages removed
+      ansible.builtin.apt:
+        name: "{{ pki_build_packages }}"
+        state: absent
+        autoremove: true
+
+- name: Step-ca on the PATH
+  ansible.builtin.file:
+    src: /usr/local/lib/step-ca/step-ca-{{ pki_step_ca_version }}
+    dest: /usr/local/bin/step-ca
+    state: link
+  notify: Restart step-ca
+  when: pki_step_ca_bin.stat.exists or not ansible_check_mode
 
 - name: Step-ca's user
   ansible.builtin.user:
@@ -102,7 +201,7 @@
 - name: Ceremony files present
   ansible.builtin.stat:
     path: /etc/step-ca/{{ item }}
-  loop: [certs/root_ca.crt, certs/intermediate_ca.crt, secrets/intermediate_ca_key, secrets/intermediate_password]
+  loop: [certs/root_ca.crt, certs/intermediate_ca.crt, secrets/yubikey_pin]
   register: pki_ceremony
 
 - name: Ceremony done
@@ -122,6 +221,6 @@
   ansible.builtin.debug:
     msg: >-
       step-ca is installed and enabled but not running: the root ceremony has not put
-      certs/root_ca.crt, certs/intermediate_ca.crt, secrets/intermediate_ca_key and
-      secrets/intermediate_password under /etc/step-ca. Follow docs/pki.md, then run this tag again.
+      certs/root_ca.crt, certs/intermediate_ca.crt and secrets/yubikey_pin under /etc/step-ca.
+      Follow docs/pki.md, then run this tag again.
   when: not pki_ceremony_done

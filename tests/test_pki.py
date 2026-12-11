@@ -45,7 +45,13 @@ class CaConfig(unittest.TestCase):
     def test_only_an_acme_provisioner_and_no_root_key(self):
         self.assertEqual([(p["type"], p["name"]) for p in self.ca["authority"]["provisioners"]], [("ACME", "acme")])
         self.assertNotIn("root_ca_key", json.dumps(self.ca))  # the root key is on the YubiKey
-        self.assertNotIn("kms", self.ca)
+
+    def test_intermediate_key_is_on_the_yubikey_not_in_the_root_slot(self):
+        slot = str(self.defaults["pki_intermediate_slot"])
+        self.assertEqual(self.ca["key"], "yubikey:slot-id=" + slot)
+        self.assertNotEqual(slot, "9c")  # the root's slot
+        self.assertEqual(self.ca["kms"], {"type": "yubikey", "uri": "yubikey:pin-source=" + self.defaults["pki_yubikey_pin_file"]})
+        self.assertNotIn("password", self.unit)  # no key file to decrypt
 
     def test_client_identities_are_fenced_from_acme_and_from_each_other(self):
         zone = self.defaults["pki_client_domain"]
@@ -83,11 +89,20 @@ class CaConfig(unittest.TestCase):
             except ValueError:
                 self.assertTrue(any(name == d or name.endswith("." + d) for d in self.defaults["pki_permitted_domains"]), name)
 
-    def test_unit_waits_for_every_file_ca_json_and_the_password_need(self):
-        needed = {self.ca["root"], self.ca["crt"], self.ca["key"]}
-        password = re.search(r"--password-file (\S+)", self.unit).group(1)
+    def test_unit_waits_for_every_file_ca_json_needs(self):
+        needed = {self.ca["root"], self.ca["crt"], self.defaults["pki_yubikey_pin_file"]}
         conditions = set(re.findall(r"^ConditionFileNotEmpty=(\S+)$", self.unit, re.M))
-        self.assertEqual(conditions, needed | {password})
+        self.assertEqual(conditions, needed)
+
+    def test_unit_will_not_spend_pin_tries(self):
+        # Unreadable PIN file: the YubiKey KMS falls back to the factory PIN.
+        self.assertIn("ExecStartPre=/usr/bin/test -r " + self.defaults["pki_yubikey_pin_file"], self.unit)
+        check = re.search(r"^ExecStartPre=/bin/sh -c '(.*)'$", self.unit, re.M).group(1)
+        pattern = re.search(r'grep -Eq "(.*)"', check).group(1).replace("\\\\", "\\")  # systemd unescapes \\
+        full, spent = "PIN tries remaining:      3/3", "PIN tries remaining:      2/3"
+        self.assertRegex(full, pattern)
+        self.assertNotRegex(spent, pattern)
+        self.assertIn("ExecStart=/usr/local/bin/step-ca ", self.unit)  # the cgo build, not a .deb
 
     def test_packages_are_sha256_pinned(self):
         for deb in self.defaults["pki_debs"]:

@@ -1,3 +1,9 @@
+# Socket-activated: the next client starts it again, with the new arguments.
+- name: Stop pcscd
+  ansible.builtin.systemd_service:
+    name: pcscd.service
+    state: stopped
+
 - name: Restart step-ca
   ansible.builtin.systemd_service:
     name: step-ca.service

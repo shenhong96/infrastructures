@@ -86,7 +86,7 @@ The media stack on `vpn` (CT 118: the `vpn` WireGuard container, qBittorrent and
 
 ## Private CA
 
-CT 123 (`pki`) runs step-ca as the online intermediate CA; the root CA key is on a YubiKey plugged into the Proxmox host. It issues mTLS client certificates (Hermes) and, over ACME, server certificates. Setup, the by-hand root ceremony, renewal and rollback are in [docs/pki.md](docs/pki.md). Laptop only: `ansible-playbook site.yml --tags host,lxc,pki`.
+CT 123 (`pki`) runs step-ca as the online intermediate CA. Both CA keys, the root and the intermediate, are on one YubiKey plugged into the Proxmox host (step-ca is built from source for that). It issues mTLS client certificates (Hermes) and, over ACME, server certificates. Setup, the by-hand root ceremony, renewal and rollback are in [docs/pki.md](docs/pki.md). Laptop only: `ansible-playbook site.yml --tags host,lxc,pki`.
 
 ## Monitoring: the telemetry agent
 
