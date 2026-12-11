@@ -51,3 +51,19 @@ tests:
         exp_alerts:
           - exp_labels: {host: gitlab, severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
             exp_annotations: {summary: "No recent Alloy node telemetry for gitlab"}
+  - name: guest telemetry loss ignores the host and clears after 24h of silence
+    interval: 10m
+    input_series:
+      - series: 'node_uname_info{host="proxmox"}'
+        values: '1 _x200'
+      - series: 'node_uname_info{host="gitlab"}'
+        values: '1 _x200'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GuestTelemetryLost
+        exp_alerts:
+          - exp_labels: {host: gitlab, severity: critical, tier: page, parent_host: proxmox, runbook: guest-telemetry}
+            exp_annotations: {summary: "No recent Alloy node telemetry for gitlab"}
+      - eval_time: 25h
+        alertname: GuestTelemetryLost
+        exp_alerts: []
