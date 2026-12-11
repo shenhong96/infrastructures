@@ -219,14 +219,17 @@ tests:
     interval: 1m
     input_series:
       - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="sanoid"}'
-        values: '1x10'
+        values: '1x30'
       # sanoid last succeeded 3 days before the test starts; snapraid 3 days too, within its 8
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="sanoid"}'
-        values: '-259200x10'
+        values: '-259200x30'
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="snapraid"}'
-        values: '-259200x10'
+        values: '-259200x30'
     alert_rule_test:
       - eval_time: 5m
+        alertname: BatchJobFailed
+        exp_alerts: []
+      - eval_time: 25m
         alertname: BatchJobFailed
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}

@@ -76,12 +76,13 @@
     group: root
     mode: "0755"
 
-# Runs after every sanoid run; $$ keeps systemd from expanding the variable itself.
+# Runs after every sanoid run; $$ keeps systemd from expanding the variable itself, and - keeps a
+# failed run's record from counting as a second failure.
 - name: Sanoid reports each run
   ansible.builtin.copy:
     content: |
       [Service]
-      ExecStopPost=/usr/local/bin/job-prom sanoid sh -c 'test "$$SERVICE_RESULT" = success'
+      ExecStopPost=-/usr/local/bin/job-prom sanoid sh -c 'test "$$SERVICE_RESULT" = success'
     dest: /etc/systemd/system/sanoid.service.d/job-prom.conf
     owner: root
     group: root
