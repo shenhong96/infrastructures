@@ -127,3 +127,5 @@ services:
     depends_on:
       scrutiny-influxdb:
         condition: service_healthy
+    # Its log lines carry its notify URL: keep them out of Loki.
+    labels: ["homelab.logs=false"]
