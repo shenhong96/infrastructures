@@ -48,14 +48,13 @@ groups:
         for: 5m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: guest-telemetry}
         annotations: {summary: "No recent Alloy node telemetry for {{ $labels.host }}"}
-      - alert: VpnContainerRestartLoop
-        expr: changes(container_start_time_seconds{host="vpn",compose_service=~"qbittorrent|sonarr|radarr|prowlarr|vpn"}[15m]) >= 3
-        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: vpn-restarts}
-        annotations: {summary: "{{ $labels.compose_service }} restarted repeatedly"}
-      - alert: AioContainerRestartLoop
-        expr: changes(container_start_time_seconds{host="apps",compose_project="aio"}[15m]) >= 3
-        labels: {severity: info, tier: digest, parent_host: proxmox, runbook: aio-restarts}
-        annotations: {summary: "{{ $labels.compose_service }} restarted repeatedly"}
+      # Every container on every machine with Alloy: all stacks count as critical, none pages.
+      # A recreate with a new image starts a new series, so the start times are merged per container
+      # first (max by), then counted over a 1-minute subquery. 3 changes = 3 restarts after a start.
+      - alert: ContainerRestartLoop
+        expr: changes(max by (host, compose_project, compose_service, container) (container_start_time_seconds{container!=""})[15m:1m]) >= 3
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
+        annotations: {summary: "{{ $labels.host }}: {{ $labels.container }} restarted 3+ times in 15 minutes"}
       # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http,
       # komodo-http and komodo-mongo have no job yet, so their rules never fire.
       - alert: CaddyProbeFailed

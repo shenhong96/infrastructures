@@ -81,3 +81,22 @@ tests:
         exp_alerts:
           - exp_labels: {job: caddy-https, instance: "https://wallabag.ahlooii.com", service: wallabag, severity: critical, tier: warn, parent_host: proxmox, runbook: caddy-ingress}
             exp_annotations: {summary: "https://wallabag.ahlooii.com failed its probe through Caddy"}
+  - name: a container restarting three times in 15 minutes alerts on any machine, across image changes
+    interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{host="apps",compose_project="aio",compose_service="sonarr",container="sonarr",image="a"}'
+        values: '100 100 200 300 400 400 400'
+      - series: 'container_start_time_seconds{host="vpn",compose_project="vpn",compose_service="sonarr",container="sonarr",image="a"}'
+        values: '100 100 200 _ _ _ _'
+      - series: 'container_start_time_seconds{host="vpn",compose_project="vpn",compose_service="sonarr",container="sonarr",image="b"}'
+        values: '_ _ _ 300 400 400 400'
+      - series: 'container_start_time_seconds{host="gitlab",compose_project="gitlab",compose_service="web",container="gitlab",image="a"}'
+        values: '100 100 200 300 300 300 300'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels: {host: apps, compose_project: aio, compose_service: sonarr, container: sonarr, severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
+            exp_annotations: {summary: "apps: sonarr restarted 3+ times in 15 minutes"}
+          - exp_labels: {host: vpn, compose_project: vpn, compose_service: sonarr, container: sonarr, severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
+            exp_annotations: {summary: "vpn: sonarr restarted 3+ times in 15 minutes"}
