@@ -15,6 +15,10 @@
 - name: Firewall
   ansible.builtin.import_tasks: firewall.yml
 
+- name: What the monitoring server reads
+  ansible.builtin.import_tasks: monitoring.yml
+  tags: host_monitoring
+
 # The wake units need the host diag-tls client; diag-security.yml activate installs them.
 - name: Diag wake socket
   ansible.builtin.import_tasks: diag_wake.yml

@@ -31,6 +31,24 @@ services:
     volumes:
       - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
 
+  # Proxmox API metrics (guests, storage, nodes) with a read-only, privilege-separated token.
+  # pve.yml (user, token, CA path) is written by the base role from host_vars/monitoring/secrets.sops.yml,
+  # owned by the image's user (101) and readable only by it. The host's certificate is checked against
+  # the cluster CA, committed here (public).
+  pve-exporter:
+    image: prompve/prometheus-pve-exporter:3.12.0@sha256:e49466559449074596e762dd09c9a76c9be9b6a1ffacf7bc8ceb827169cb180e
+    container_name: pve-exporter
+    restart: unless-stopped
+    command: ['--config.file=/etc/prometheus/pve.yml', '--collector.backup-info']
+    volumes:
+      - type: bind
+        source: /opt/pve-exporter/pve.yml
+        target: /etc/prometheus/pve.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./pve-root-ca.pem:/etc/prometheus/pve-root-ca.pem:ro
+
   alertmanager:
     image: prom/alertmanager:v0.35.1
     container_name: alertmanager

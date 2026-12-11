@@ -154,3 +154,34 @@ tests:
         exp_alerts:
           - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: host-alloy}
             exp_annotations: {summary: "The Proxmox host's Alloy sends no systemd states"}
+  - name: a stopped expected guest alerts; other guests don't
+    interval: 1m
+    input_series:
+      - series: 'pve_up{job="pve",host="proxmox",id="lxc/118",name="PrivateVPN"}'
+        values: '0x10'
+      - series: 'pve_up{job="pve",host="proxmox",id="lxc/121",name="diag"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ProxmoxGuestDown
+        exp_alerts:
+          - exp_labels: {job: pve, host: proxmox, id: lxc/118, name: PrivateVPN, severity: critical, tier: warn, parent_host: proxmox, runbook: proxmox-guest}
+            exp_annotations: {summary: "Proxmox guest lxc/118 (PrivateVPN) is not running"}
+  - name: a failed or stale backup alerts
+    interval: 1d
+    input_series:
+      - series: 'vzdump_backup_failed{vmid="104"}'
+        values: '1x9'
+      - series: 'vzdump_backup_last_success_timestamp_seconds{vmid="101"}'
+        values: '0x9'
+    alert_rule_test:
+      - eval_time: 9d
+        alertname: BackupMissing
+        exp_alerts:
+          - exp_labels: {vmid: "101", severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "Guest 101 has had no successful backup for 8 days"}
+      - eval_time: 1d
+        alertname: BackupFailed
+        exp_alerts:
+          - exp_labels: {vmid: "104", severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "The last backup of guest 104 failed"}

@@ -1,0 +1,47 @@
+# What the monitoring server reads from the host: the Proxmox API (pve-exporter on CT 122, with a
+# read-only, privilege-separated token) and node-exporter's textfile collector (backup results).
+# The token's secret is made once with `pveum user token add` and kept in
+# host_vars/monitoring/secrets.sops.yml; this role never sees it.
+
+- name: API user for the exporter
+  ansible.builtin.command: pveum user add pve-exporter@pve --comment "prometheus-pve-exporter (read-only)"
+  register: proxmox_host_exporter_user
+  changed_when: proxmox_host_exporter_user.rc == 0
+  failed_when: proxmox_host_exporter_user.rc != 0 and 'already exists' not in proxmox_host_exporter_user.stderr
+
+# A privilege-separated token gets the intersection of the user's and its own ACLs: both read-only.
+- name: Read-only role for the user and its token
+  ansible.builtin.command: >-
+    pveum acl modify / --roles PVEAuditor --propagate 1
+    {{ '--users pve-exporter@pve' if item == 'user' else '--tokens pve-exporter@pve!monitoring' }}
+  loop: [user, token]
+  changed_when: false # idempotent; pveum doesn't say whether it changed anything
+  register: proxmox_host_exporter_acl
+  failed_when: proxmox_host_exporter_acl.rc != 0 and not (item == 'token' and 'no such token' in proxmox_host_exporter_acl.stderr)
+
+- name: Textfile collector folder
+  ansible.builtin.file:
+    path: /var/lib/node_exporter/textfile
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Backup result hook
+  ansible.builtin.copy:
+    src: vzdump-prom-hook
+    dest: /usr/local/bin/vzdump-prom-hook
+    owner: root
+    group: root
+    mode: "0755"
+
+# Every vzdump run, scheduled or by hand, calls the hook. The file held only comments before.
+- name: vzdump defaults
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (roles/proxmox_host/tasks/monitoring.yml).
+      script: /usr/local/bin/vzdump-prom-hook
+    dest: /etc/vzdump.conf
+    owner: root
+    group: root
+    mode: "0644"

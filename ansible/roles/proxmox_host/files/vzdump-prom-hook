@@ -1,0 +1,18 @@
+#!/bin/sh
+# vzdump hook (/etc/vzdump.conf `script:`): records each guest's backup result for node-exporter's
+# textfile collector, so Prometheus can alert on a failed or missing backup. vzdump calls it as
+# <phase> [<mode> <vmid>]; only backup-end and backup-abort matter.
+dir=/var/lib/node_exporter/textfile
+phase=$1 vmid=$3
+case "$phase" in
+  backup-end) failed=0 ;;
+  backup-abort) failed=1 ;;
+  *) exit 0 ;;
+esac
+case "$vmid" in ''|*[!0-9]*) exit 0 ;; esac
+write() { # file, content: atomic, so the collector never reads half a file
+  printf '%s\n' "$2" > "$dir/.$1.tmp" && mv "$dir/.$1.tmp" "$dir/$1"
+}
+write "vzdump-$vmid-failed.prom" "vzdump_backup_failed{vmid=\"$vmid\"} $failed"
+[ "$failed" = 0 ] && write "vzdump-$vmid-success.prom" "vzdump_backup_last_success_timestamp_seconds{vmid=\"$vmid\"} $(date +%s)"
+exit 0
