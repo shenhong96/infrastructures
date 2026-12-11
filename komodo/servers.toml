@@ -38,3 +38,9 @@ name = "vpn"
 config.address = ""
 config.enabled = true
 config.auto_rotate_keys = false
+
+[[server]]
+name = "monitoring"
+config.address = ""
+config.enabled = true
+config.auto_rotate_keys = false

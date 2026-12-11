@@ -32,6 +32,7 @@ all:
         nextcloud:
         gitlab:
         vpn:
+        monitoring:
     # Machines that join the tailnet (the tailscale role).
     tailscale:
       hosts:
@@ -243,3 +244,25 @@ all:
             rootfs: ZFS-DATA:120/vm-120-disk-0.raw,size=16G
             swap: '512'
             unprivileged: '1'
+        # Prometheus, Loki, Grafana, Alertmanager and Scrutiny's web side, moved off the host
+        # (plan 2026-12-10-monitoring-off-proxmox-host): the host publishes no Docker ports.
+        # mp0 is the same path inside, so the data stays where it was.
+        monitoring:
+          vmid: 122
+          dataset: ZFS-DATA/proxmox-dataset/images/monitoring
+          pct:
+            arch: amd64
+            cores: '2'
+            features: keyctl=1,nesting=1
+            hostname: monitoring
+            memory: '4096'
+            mp0: /mnt/storage/appdata/monitoring,mp=/mnt/storage/appdata/monitoring
+            net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:22,ip=192.168.9.162/24,type=veth
+            onboot: '1'
+            ostype: ubuntu
+            rootfs: ZFS-DATA:122/vm-122-disk-0.raw,size=16G
+            swap: '1024'
+            unprivileged: '1'
+            # Docker on Ubuntu 24.04 can't start containers here without it (as on proxy and apps).
+            lxc.mount.entry: /dev/null sys/module/apparmor/parameters/enabled none bind 0 0
+            lxc.apparmor.profile: unconfined
