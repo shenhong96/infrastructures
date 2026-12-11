@@ -215,3 +215,24 @@ tests:
       - eval_time: 3h
         alertname: BackupJobMissing
         exp_alerts: []
+  - name: a failed or overdue batch job alerts
+    interval: 1m
+    input_series:
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="sanoid"}'
+        values: '1x10'
+      # sanoid last succeeded 3 days before the test starts; snapraid 3 days too, within its 8
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="sanoid"}'
+        values: '-259200x10'
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="snapraid"}'
+        values: '-259200x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BatchJobFailed
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "The last sanoid run failed"}
+      - eval_time: 5m
+        alertname: BatchJobOverdue
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}

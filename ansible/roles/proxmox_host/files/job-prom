@@ -1,0 +1,16 @@
+#!/bin/sh
+# job-prom <name> <command...>: runs the command and records its result for node-exporter's textfile
+# collector (job-<name>.prom), so Prometheus can alert on a failed or overdue batch job. The last
+# success time survives a failed run. Exits with the command's status.
+dir=/var/lib/node_exporter/textfile
+name=$1; shift
+case "$name" in ''|*[!a-z0-9_-]*) echo "job-prom: bad name" >&2; exit 2 ;; esac
+"$@"; rc=$?
+f="$dir/job-$name.prom"
+last=$(sed -n 's/^batch_job_last_success_timestamp_seconds{[^}]*} //p' "$f" 2>/dev/null)
+[ "$rc" -eq 0 ] && last=$(date +%s)
+{
+  echo "batch_job_last_exit_code{batch=\"$name\"} $rc"
+  [ -n "$last" ] && echo "batch_job_last_success_timestamp_seconds{batch=\"$name\"} $last"
+} > "$dir/.job-$name.tmp" && mv "$dir/.job-$name.tmp" "$f"
+exit "$rc"
