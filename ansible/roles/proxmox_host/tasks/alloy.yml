@@ -1,0 +1,63 @@
+# Grafana Alloy as a host package (decision host-alloy-as-a-package): the host's journal to Loki and
+# its systemd unit states to Prometheus. Grafana's apt key is committed (files/alloy/grafana-apt.asc),
+# not fetched, and the version is pinned to the agent the guests run (stacks/monitoring).
+
+- name: Grafana apt repository
+  register: proxmox_host_grafana_repo
+  ansible.builtin.deb822_repository:
+    name: grafana
+    types: deb
+    uris: https://apt.grafana.com
+    suites: stable
+    components: main
+    signed_by: "{{ lookup('ansible.builtin.file', 'alloy/grafana-apt.asc') }}"
+
+- name: Alloy package
+  ansible.builtin.apt:
+    name: alloy=1.20.1-1
+    update_cache: true
+    cache_valid_time: "{{ 0 if proxmox_host_grafana_repo.changed else 3600 }}"
+
+# Held, so a routine apt upgrade doesn't move it off the guests' version.
+- name: Alloy stays on the pinned version
+  ansible.builtin.dpkg_selections:
+    name: alloy
+    selection: hold
+
+# The journal needs systemd-journal; nothing else beyond the package's own user.
+- name: Alloy reads the journal
+  ansible.builtin.user:
+    name: alloy
+    groups: systemd-journal
+    append: true
+  notify: Restart alloy
+
+# Its UI and API on loopback only: the hypervisor publishes nothing. 12345 is proxy-alloy's
+# (stacks/host-monitoring, host network).
+- name: Alloy arguments
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (roles/proxmox_host/tasks/alloy.yml).
+      CONFIG_FILE="/etc/alloy/config.alloy"
+      CUSTOM_ARGS="--server.http.listen-addr=127.0.0.1:12346 --disable-reporting"
+      RESTART_ON_UPGRADE=true
+    dest: /etc/default/alloy
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart alloy
+
+- name: Alloy config
+  ansible.builtin.copy:
+    src: alloy/config.alloy
+    dest: /etc/alloy/config.alloy
+    owner: root
+    group: alloy
+    mode: "0640"
+  notify: Restart alloy
+
+- name: Alloy runs
+  ansible.builtin.systemd:
+    name: alloy
+    enabled: true
+    state: started

@@ -1,0 +1,82 @@
+// Grafana Alloy on the Proxmox host itself (decision: host-alloy-as-a-package). A Debian package run
+// by systemd as the unprivileged alloy user, not a container: no Docker socket, no published port,
+// nothing near pve-firewall. It sends the host's journal to Loki and its systemd unit states to
+// Prometheus; node metrics stay with host-monitoring's node-exporter.
+
+prometheus.remote_write "default" {
+	endpoint {
+		url = "http://192.168.9.162:9090/api/v1/write"
+	}
+	external_labels = {
+		host      = "proxmox",
+		host_kind = "proxmox",
+	}
+}
+
+loki.write "default" {
+	endpoint {
+		url = "http://192.168.9.162:3100/loki/api/v1/push"
+	}
+	external_labels = {
+		host      = "proxmox",
+		host_kind = "proxmox",
+	}
+}
+
+loki.relabel "journal" {
+	forward_to = []
+
+	// Services and timers only: scopes and transient units would each make a new Loki stream.
+	// Their lines still arrive, without a unit label.
+	rule {
+		source_labels = ["__journal__systemd_unit"]
+		regex         = "(.+\\.(service|timer))"
+		target_label  = "unit"
+	}
+
+	rule {
+		source_labels = ["__journal_priority_keyword"]
+		target_label  = "level"
+	}
+
+	rule {
+		target_label = "job"
+		replacement  = "integrations/journal"
+	}
+}
+
+loki.source.journal "journal" {
+	path          = "/var/log/journal"
+	max_age       = "12h"
+	relabel_rules = loki.relabel.journal.rules
+	forward_to    = [loki.write.default.receiver]
+}
+
+prometheus.exporter.unix "systemd" {
+	set_collectors = ["systemd"]
+
+	systemd {
+		unit_include = ".+\\.(service|timer)"
+	}
+}
+
+prometheus.scrape "systemd" {
+	targets         = prometheus.exporter.unix.systemd.targets
+	scrape_interval = "60s"
+	forward_to      = [prometheus.relabel.systemd.receiver]
+}
+
+prometheus.relabel "systemd" {
+	forward_to = [prometheus.remote_write.default.receiver]
+
+	rule {
+		source_labels = ["__name__"]
+		regex         = "node_systemd_unit_state"
+		action        = "keep"
+	}
+
+	rule {
+		target_label = "job"
+		replacement  = "integrations/systemd"
+	}
+}

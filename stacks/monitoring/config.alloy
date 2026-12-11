@@ -47,3 +47,11 @@ homelab.docker_logs "default" {
 homelab.agent_metrics "default" {
 	forward_to = [prometheus.remote_write.default.receiver]
 }
+
+homelab.journal_logs "default" {
+	forward_to = [loki.write.default.receiver]
+}
+
+homelab.systemd_metrics "default" {
+	forward_to = [prometheus.remote_write.default.receiver]
+}

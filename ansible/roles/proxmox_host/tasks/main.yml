@@ -19,3 +19,7 @@
 - name: Diag wake socket
   ansible.builtin.import_tasks: diag_wake.yml
   when: proxmox_host_diag_security_activation_ack | bool
+
+- name: The host's own telemetry agent
+  ansible.builtin.import_tasks: alloy.yml
+  tags: host_alloy

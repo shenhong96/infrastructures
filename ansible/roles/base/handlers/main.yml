@@ -2,3 +2,7 @@
   ansible.builtin.service:
     name: ssh
     state: restarted
+
+- name: Flush the journal to disk
+  ansible.builtin.command: journalctl --flush
+  changed_when: true
