@@ -230,7 +230,7 @@ all:
             unprivileged: '1'
         # step-ca, the online intermediate CA (docs/pki.md). Laptop only.
         pki:
-          vmid: 122
+          vmid: 123
           dataset: ZFS-DATA/proxmox-dataset/images/pki
           container_connection: pct # no sshd inside
           pct:
@@ -239,10 +239,10 @@ all:
             features: nesting=1 # Debian 13's systemd needs it (speed gate 2026-11-25, as on diag)
             hostname: pki
             memory: '512'
-            net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:22,ip=192.168.9.162/24,type=veth
+            net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:23,ip=192.168.9.163/24,type=veth
             onboot: '1'
             ostype: debian
-            rootfs: ZFS-DATA:122/vm-122-disk-0.raw,size=8G
+            rootfs: ZFS-DATA:123/vm-123-disk-0.raw,size=8G
             swap: '256'
             unprivileged: '1'
             # Whole USB bus, but only the YubiKey is writable (host udev rule); others read-only.

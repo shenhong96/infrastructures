@@ -25,4 +25,14 @@ pki_cert_min_duration: 24h
 pki_cert_max_duration: 2160h # 90 days
 pki_cert_default_duration: 720h # 30 days
 
+# mTLS client identities: one JWK provisioner per client, each allowed only its own names (all
+# under pki_client_domain, which ACME is refused). Only the public key goes here; leaving
+# encryptedKey out keeps step-ca from publishing the private key at /provisioners. The private
+# key stays with the client (SOPS), which mints with `step ca token --key`. Example:
+#   - {name: hermes, names: [hermes.client.home.arpa], key: {kty: EC, crv: P-256, x: ..., y: ..., kid: ..., use: sig, alg: ES256}}
+pki_client_domain: client.home.arpa
+pki_client_provisioners: []
+pki_client_cert_default_duration: 168h # 7 days; `step ca renew --daemon` renews at 2/3
+pki_client_cert_max_duration: 720h
+
 pki_packages: [ca-certificates, libccid, libpcsclite1, pcscd, usbutils, yubikey-manager]

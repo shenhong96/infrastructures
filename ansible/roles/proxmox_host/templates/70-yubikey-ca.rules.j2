@@ -1,2 +1,2 @@
-# Managed by Ansible (proxmox_host). Hands the CA YubiKey to CT 122's root.
+# Managed by Ansible (proxmox_host). Hands the CA YubiKey to CT 123's root.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1050", ATTR{idProduct}=="{{ proxmox_host_ca_yubikey_product }}", OWNER="{{ proxmox_host_ca_yubikey_container_root }}", GROUP="{{ proxmox_host_ca_yubikey_container_root }}", MODE="0660", SYMLINK+="yubikey-ca"

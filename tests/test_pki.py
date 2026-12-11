@@ -1,5 +1,5 @@
 """The private CA's wiring (docs/pki.md): the step-ca config and intermediate template the pki role
-renders, its unit, and the inventory entry that hands the YubiKey to CT 122. Run from the repo root:
+renders, its unit, and the inventory entry that hands the YubiKey to CT 123. Run from the repo root:
 python3 -m unittest discover tests"""
 import ipaddress
 import json
@@ -47,10 +47,28 @@ class CaConfig(unittest.TestCase):
         self.assertNotIn("root_ca_key", json.dumps(self.ca))  # the root key is on the YubiKey
         self.assertNotIn("kms", self.ca)
 
+    def test_client_identities_are_fenced_from_acme_and_from_each_other(self):
+        zone = self.defaults["pki_client_domain"]
+        # Inside the name constraints, or step-ca's leaf would not verify.
+        self.assertTrue(any(zone.endswith("." + d) for d in self.defaults["pki_permitted_domains"]), zone)
+        key = {"kty": "EC", "crv": "P-256", "x": "x", "y": "y", "kid": "k", "use": "sig", "alg": "ES256"}
+        clients = [{"name": "hermes", "names": ["hermes." + zone], "key": key},
+                   {"name": "alertmanager", "names": ["alertmanager." + zone], "key": key}]
+        ca = json.loads(render(ROLE / "templates/ca.json.j2", **{**self.vars, "pki_client_provisioners": clients}))
+        acme, *jwks = ca["authority"]["provisioners"]
+        # A LAN host that passes HTTP-01 must not get a client name.
+        self.assertEqual(acme["policy"]["x509"]["deny"]["dns"], [zone, "*." + zone])
+        self.assertIn("*." + zone, ca["authority"]["policy"]["x509"]["allow"]["dns"])  # one label deep
+        for jwk, client in zip(jwks, clients):
+            self.assertEqual((jwk["type"], jwk["name"]), ("JWK", client["name"]))
+            self.assertEqual(jwk["policy"]["x509"]["allow"], {"dns": client["names"]})  # its own names only
+            self.assertNotIn("encryptedKey", jwk)  # step-ca would publish it at /provisioners
+
     def test_policy_and_name_constraints_permit_the_same_names(self):
         domains, ranges = self.defaults["pki_permitted_domains"], self.defaults["pki_permitted_ip_ranges"]
         allow = self.ca["authority"]["policy"]["x509"]["allow"]
-        self.assertEqual(sorted(allow["dns"]), sorted(domains + ["*." + d for d in domains]))
+        client = ["*." + self.defaults["pki_client_domain"]]
+        self.assertEqual(sorted(allow["dns"]), sorted(domains + ["*." + d for d in domains] + client))
         self.assertEqual(allow["ip"], ranges)
         constraints = self.intermediate["nameConstraints"]
         self.assertTrue(constraints["critical"])
