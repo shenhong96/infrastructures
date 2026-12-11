@@ -77,7 +77,7 @@ alloy = ["security_opt: apparmor=unconfined"]
 # fileserver is privileged too: Docker there runs no container under docker-default.
 [compose."stacks/monitoring/hosts/fileserver.yaml"]
 alloy = ["security_opt: apparmor=unconfined"]
-# media: docker-default there blocks the systemd collector's D-Bus socket.
+# media: docker-default there blocks the systemd collector's socket.
 [compose."stacks/monitoring/hosts/media.yaml"]
 alloy = ["security_opt: apparmor=unconfined"]
 
