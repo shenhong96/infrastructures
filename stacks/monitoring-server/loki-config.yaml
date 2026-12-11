@@ -45,8 +45,10 @@ query_range:
 limits_config:
   ingestion_rate_mb: 20 # the maximum ingestion rate per tenant in MB/s
   ingestion_burst_size_mb: 50 # the maximum ingestion burst size per tenant in MB
-  max_query_lookback: 672h # 28 days
-  retention_period: 672h   # 28 days
+  # 6 months (owner, 2026-12-11): about 68 MB a day measured, so about 12 GB. Change both together.
+  # max_query_length stays at its default (721h): any 30-day window in the 6 months, not all at once.
+  max_query_lookback: 4392h
+  retention_period: 4392h
 
 compactor:
   working_directory: /tmp/loki/retention
