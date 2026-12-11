@@ -89,7 +89,8 @@
     mode: "0644"
   register: proxmox_host_sanoid_dropin
 
-- name: Reload systemd for the drop-in
+# Inline, not a handler: #146 adds this role's handlers file; move it there once both are in.
+- name: Reload systemd for the drop-in # noqa: no-handler
   ansible.builtin.systemd:
     daemon_reload: true
   when: proxmox_host_sanoid_dropin is changed
