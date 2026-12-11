@@ -56,14 +56,13 @@ groups:
         expr: changes(container_start_time_seconds{host="apps",compose_project="aio"}[15m]) >= 3
         labels: {severity: info, tier: digest, parent_host: proxmox, runbook: aio-restarts}
         annotations: {summary: "{{ $labels.compose_service }} restarted repeatedly"}
-      # The following fire only after the owner adds verified blackbox targets:
-      # jobs caddy-https, adguard-dns, app-http, komodo-http; targets must carry
-      # host and service labels. No guessed hostnames are shipped here.
+      # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http,
+      # komodo-http and komodo-mongo have no job yet, so their rules never fire.
       - alert: CaddyProbeFailed
         expr: probe_success{job="caddy-https"} == 0
-        for: 2m
+        for: 5m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: caddy-ingress}
-        annotations: {summary: "Caddy ingress probe failed"}
+        annotations: {summary: "{{ $labels.instance }} failed its probe through Caddy"}
       - alert: AdguardDnsFailed
         expr: probe_success{job="adguard-dns"} == 0
         for: 3m

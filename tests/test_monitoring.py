@@ -167,6 +167,30 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertEqual(mounts, ["/run/diag-wake:/run/diag-wake:ro"])
 
 
+class Probes(unittest.TestCase):
+    """The blackbox probes follow the code they probe, and no rule pages (owner, 2026-12-11)."""
+
+    def test_probe_list_is_every_caddy_site(self):
+        caddy = (ROOT / "stacks/proxy/Caddyfile").read_text()
+        sites = {f"https://{s}" for s in re.findall(r"^([a-z0-9-]+(?:\.[a-z0-9-]+)+) \{", caddy, re.M)}
+        probed = set(re.findall(r"^\s+- (https://\S+)$", (GRAFANA / "caddy-sites.yml").read_text(), re.M))
+        self.assertTrue(sites)
+        self.assertEqual(probed, sites, "stacks/monitoring-server/caddy-sites.yml must list exactly the Caddyfile's sites")
+
+    def test_adguard_probe_targets_the_ct_that_runs_adguard(self):
+        server = tomllib.loads((ROOT / "stacks/adguard/komodo.toml").read_text())["stack"][0]["config"]["server"]
+        inventory = (ROOT / "ansible/inventory.yml").read_text()
+        # The host appears in several groups; its pct block is the one with a net0.
+        ip = re.search(rf"^ {{8}}{server}:\n(?:(?! {{8}}\w).*\n)*? +net0: .*\bip=([\d.]+)/", inventory, re.M).group(1)
+        prom = (GRAFANA / "prometheus.yml").read_text()
+        self.assertIn(f'- targets: ["{ip}:53"]\n        labels: {{host: {server}, service: adguard}}', prom)
+
+    def test_no_rule_pages(self):
+        for name in ("alerts.yml", "lxc-rules.yml", "loki-rules/homelab-proxy.yaml"):
+            with self.subTest(name):
+                self.assertNotRegex((GRAFANA / name).read_text(), r"tier:\s*\"?page")
+
+
 class HostPublishesNoPorts(unittest.TestCase):
     """With pve-firewall on, a Docker-published port on the hypervisor is unreachable from firewall=1 guests
     (bridge-nf sends their packets through Docker's DNAT, where they are lost). So nothing is published there:

@@ -67,3 +67,17 @@ tests:
       - eval_time: 25h
         alertname: GuestTelemetryLost
         exp_alerts: []
+  - name: a Caddy site failing its probe for five minutes alerts, not before
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="caddy-https",instance="https://wallabag.ahlooii.com",service="wallabag"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CaddyProbeFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CaddyProbeFailed
+        exp_alerts:
+          - exp_labels: {job: caddy-https, instance: "https://wallabag.ahlooii.com", service: wallabag, severity: critical, tier: warn, parent_host: proxmox, runbook: caddy-ingress}
+            exp_annotations: {summary: "https://wallabag.ahlooii.com failed its probe through Caddy"}

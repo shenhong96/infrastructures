@@ -1,0 +1,19 @@
+# Every site in stacks/proxy/Caddyfile, probed by the caddy-https job. tests/test_monitoring.py fails
+# when this list and the Caddyfile differ. The sites in the SOPS-encrypted private.caddy are not here.
+- targets:
+    - https://adguard.ahlooii.com
+    - https://audiobook.ahlooii.com
+    - https://budget.ahlooii.com
+    - https://calibre.ahlooii.com
+    - https://gitlab.ahlooii.com
+    - https://gotify.ahlooii.com
+    - https://home.ahlooii.com
+    - https://jellyfin.ahlooii.com
+    - https://librespeed.ahlooii.com
+    - https://nextcloud.ahlooii.com
+    - https://pocket-id.ahlooii.com
+    - https://proxmox.ahlooii.com
+    - https://router.ahlooii.com
+    - https://syncthing.ahlooii.com
+    - https://uptime.ahlooii.com
+    - https://wallabag.ahlooii.com
