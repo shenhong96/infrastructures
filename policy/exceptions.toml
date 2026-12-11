@@ -74,6 +74,9 @@ alloy = [
 # Nextcloud is a privileged LXC, so docker-default AppArmor applies and blocks docker.sock.
 [compose."stacks/monitoring/hosts/nextcloud.yaml"]
 alloy = ["security_opt: apparmor=unconfined"]
+# fileserver is privileged too: Docker there runs no container under docker-default.
+[compose."stacks/monitoring/hosts/fileserver.yaml"]
+alloy = ["security_opt: apparmor=unconfined"]
 
 
 [compose."stacks/photoprism/compose.yaml"]

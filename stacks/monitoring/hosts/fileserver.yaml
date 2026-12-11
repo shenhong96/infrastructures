@@ -1,0 +1,10 @@
+# fileserver: CT 101 (File-Server), Ubuntu 24.04 LXC. Its labels on every series and log line.
+services:
+  alloy:
+    environment:
+      HOST: fileserver
+      HOST_KIND: lxc
+      VMID: "101"
+    # A privileged LXC: Docker can't load its docker-default AppArmor profile there, so no container starts with it.
+    security_opt:
+      - apparmor=unconfined

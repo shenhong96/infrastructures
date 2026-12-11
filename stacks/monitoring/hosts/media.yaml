@@ -1,0 +1,7 @@
+# media: CT 110 (Media-Server2), Ubuntu 22.04 LXC. Its labels on every series and log line.
+services:
+  alloy:
+    environment:
+      HOST: media
+      HOST_KIND: lxc
+      VMID: "110"
