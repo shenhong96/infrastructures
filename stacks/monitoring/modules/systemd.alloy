@@ -1,0 +1,37 @@
+// systemd unit states (node_systemd_unit_state), for the failed- and stopped-unit alerts. It asks the
+// machine's systemd over D-Bus: DBUS_SYSTEM_BUS_ADDRESS (compose.yaml) points at the machine's bus
+// socket under the read-only / mounted at /host/root. Services and timers only.
+declare "systemd_metrics" {
+	argument "forward_to" {
+		comment = "Where the samples go."
+	}
+
+	prometheus.exporter.unix "systemd" {
+		set_collectors = ["systemd"]
+
+		systemd {
+			unit_include = ".+\\.(service|timer)"
+		}
+	}
+
+	prometheus.scrape "systemd" {
+		targets         = prometheus.exporter.unix.systemd.targets
+		scrape_interval = "60s"
+		forward_to      = [prometheus.relabel.systemd.receiver]
+	}
+
+	prometheus.relabel "systemd" {
+		forward_to = argument.forward_to.value
+
+		rule {
+			source_labels = ["__name__"]
+			regex         = "node_systemd_unit_state"
+			action        = "keep"
+		}
+
+		rule {
+			target_label = "job"
+			replacement  = "integrations/systemd"
+		}
+	}
+}

@@ -1,0 +1,33 @@
+// The machine's systemd journal, to Loki: every unit's log, labelled unit and level. It reads the
+// machine's own journal files through the read-only / mounted at /host/root (compose.yaml).
+declare "journal_logs" {
+	argument "forward_to" {
+		comment = "Where the log lines go."
+	}
+
+	loki.relabel "journal" {
+		forward_to = []
+
+		rule {
+			source_labels = ["__journal__systemd_unit"]
+			target_label  = "unit"
+		}
+
+		rule {
+			source_labels = ["__journal_priority_keyword"]
+			target_label  = "level"
+		}
+
+		rule {
+			target_label = "job"
+			replacement  = "integrations/journal"
+		}
+	}
+
+	loki.source.journal "journal" {
+		path          = "/host/root/var/log/journal"
+		max_age       = "12h" // a restart doesn't replay days of journal
+		relabel_rules = loki.relabel.journal.rules
+		forward_to    = argument.forward_to.value
+	}
+}

@@ -100,3 +100,27 @@ tests:
             exp_annotations: {summary: "apps: sonarr restarted 3+ times in 15 minutes"}
           - exp_labels: {host: vpn, compose_project: vpn, compose_service: sonarr, container: sonarr, severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
             exp_annotations: {summary: "vpn: sonarr restarted 3+ times in 15 minutes"}
+  - name: a failed unit and a stopped required unit alert
+    interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{host="vpn",name="foo.service",state="failed",type="simple"}'
+        values: '1x10'
+      - series: 'node_systemd_unit_state{host="proxmox",name="pveproxy.service",state="active",type="simple"}'
+        values: '0x10'
+      - series: 'node_systemd_unit_state{host="apps",name="periphery.service",state="active",type="simple"}'
+        values: '0x10'
+      - series: 'node_systemd_unit_state{host="apps",name="cron.service",state="active",type="simple"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SystemdUnitFailed
+        exp_alerts:
+          - exp_labels: {host: vpn, name: foo.service, state: failed, type: simple, severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+            exp_annotations: {summary: "vpn: foo.service failed"}
+      - eval_time: 6m
+        alertname: SystemdUnitNotRunning
+        exp_alerts:
+          - exp_labels: {host: proxmox, name: pveproxy.service, state: active, type: simple, severity: critical, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+            exp_annotations: {summary: "proxmox: pveproxy.service is not running"}
+          - exp_labels: {host: apps, name: periphery.service, state: active, type: simple, severity: critical, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+            exp_annotations: {summary: "apps: periphery.service is not running"}

@@ -55,6 +55,26 @@ groups:
         expr: changes(max by (host, compose_project, compose_service, container) (container_start_time_seconds{container!=""})[15m:1m]) >= 3
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
         annotations: {summary: "{{ $labels.host }}: {{ $labels.container }} restarted 3+ times in 15 minutes"}
+      # systemd (modules/systemd.alloy on the guests, the host's own Alloy package). Any failed service or
+      # timer, anywhere; and the units that must run: on the host the PVE daemons, docker, periphery,
+      # diag-tls and sanoid's timer, on the guests docker and periphery.
+      - alert: SystemdUnitFailed
+        expr: node_systemd_unit_state{state="failed"} == 1
+        for: 5m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+        annotations: {summary: "{{ $labels.host }}: {{ $labels.name }} failed"}
+      - alert: SystemdUnitNotRunning
+        expr: |
+          node_systemd_unit_state{state="active",host="proxmox",name=~"(pveproxy|pvedaemon|pve-cluster|pve-firewall|docker|periphery|diag-tls)\\.service|sanoid\\.timer"} == 0 or
+          node_systemd_unit_state{state="active",host!="proxmox",name=~"(docker|periphery)\\.service"} == 0
+        for: 5m
+        labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+        annotations: {summary: "{{ $labels.host }}: {{ $labels.name }} is not running"}
+      - alert: HostAgentTelemetryLost
+        expr: absent(node_systemd_unit_state{host="proxmox"})
+        for: 10m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: host-alloy}
+        annotations: {summary: "The Proxmox host's Alloy sends no systemd states"}
       # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http,
       # komodo-http and komodo-mongo have no job yet, so their rules never fire.
       - alert: CaddyProbeFailed
