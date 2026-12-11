@@ -5,3 +5,7 @@ services:
       HOST: media
       HOST_KIND: lxc
       VMID: "110"
+    # A privileged LXC on Ubuntu 22.04: Docker's docker-default profile there blocks the systemd socket
+    # the systemd collector dials (/run/systemd/private: socket: permission denied); unconfined it reads the units.
+    security_opt:
+      - apparmor=unconfined
