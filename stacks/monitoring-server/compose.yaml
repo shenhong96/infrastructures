@@ -121,6 +121,8 @@ services:
     environment:
       SCRUTINY_WEB_INFLUXDB_HOST: scrutiny-influxdb
     volumes:
+      # Holds scrutiny.db and scrutiny.yaml; the base role writes scrutiny.yaml (its notify URL carries
+      # the alert receiver's bearer) from host_vars/monitoring/secrets.sops.yml. Read at start only.
       - /opt/scrutiny/config:/opt/scrutiny/config
     depends_on:
       scrutiny-influxdb:
