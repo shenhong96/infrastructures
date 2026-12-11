@@ -145,6 +145,17 @@
       when: not ansible_check_mode
       changed_when: true
 
+# journald keeps its journal on disk only if this folder exists; without it the journal lives in
+# /run, and the telemetry agent (stacks/monitoring, modules/journal.alloy) reads nothing.
+- name: The journal is kept on disk
+  ansible.builtin.file:
+    path: /var/log/journal
+    state: directory
+    owner: root
+    group: systemd-journal
+    mode: "2755"
+  notify: Flush the journal to disk
+
 # Installed once; after that its version is left alone (apt upgrades it).
 - name: Docker
   ansible.builtin.shell: set -o pipefail && curl -fsSL https://get.docker.com | sh
