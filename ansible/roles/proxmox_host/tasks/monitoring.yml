@@ -35,6 +35,17 @@
     group: root
     mode: "0755"
 
+# Until the first run ends, "now" stands in for the last one, so a job that never runs alerts after 8 days.
+- name: First job timestamp
+  ansible.builtin.shell: |
+    set -e
+    f=/var/lib/node_exporter/textfile/vzdump-job.prom
+    [ -e "$f" ] && exit 0
+    printf 'vzdump_job_failed 0\nvzdump_job_last_end_timestamp_seconds %s\n' "$(date +%s)" > "$f"
+    echo created
+  register: proxmox_host_vzdump_seed
+  changed_when: "'created' in proxmox_host_vzdump_seed.stdout"
+
 # Every vzdump run, scheduled or by hand, calls the hook. The file held only comments before.
 - name: vzdump defaults
   ansible.builtin.copy:

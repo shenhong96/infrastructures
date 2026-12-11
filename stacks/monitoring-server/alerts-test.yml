@@ -157,9 +157,11 @@ tests:
   - name: a stopped expected guest alerts; other guests don't
     interval: 1m
     input_series:
-      - series: 'pve_up{job="pve",host="proxmox",id="lxc/118",name="PrivateVPN"}'
+      - series: 'pve_up{job="pve",host="proxmox",id="lxc/118"}'
         values: '0x10'
-      - series: 'pve_up{job="pve",host="proxmox",id="lxc/121",name="diag"}'
+      - series: 'pve_guest_info{job="pve",host="proxmox",id="lxc/118",name="PrivateVPN",node="proxmox",type="lxc"}'
+        values: '1x10'
+      - series: 'pve_up{job="pve",host="proxmox",id="lxc/121"}'
         values: '0x10'
     alert_rule_test:
       - eval_time: 6m
@@ -185,3 +187,31 @@ tests:
         exp_alerts:
           - exp_labels: {vmid: "104", severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
             exp_annotations: {summary: "The last backup of guest 104 failed"}
+  - name: an aborted or long-missing backup job alerts
+    interval: 1m
+    input_series:
+      - series: 'vzdump_job_failed{job="node-exporter",host="proxmox"}'
+        values: '1x200'
+      # last job ended 8 days and a bit before the test starts
+      - series: 'vzdump_job_last_end_timestamp_seconds{job="node-exporter",host="proxmox"}'
+        values: '-700000x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: BackupJobFailed
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "The last backup job aborted"}
+      - eval_time: 2h
+        alertname: BackupJobMissing
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "No backup job has finished for 8 days"}
+  - name: a recent backup job doesn't alert
+    interval: 1m
+    input_series:
+      - series: 'vzdump_job_last_end_timestamp_seconds{job="node-exporter",host="proxmox"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: BackupJobMissing
+        exp_alerts: []

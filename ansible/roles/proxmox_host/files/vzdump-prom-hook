@@ -1,18 +1,24 @@
 #!/bin/sh
-# vzdump hook (/etc/vzdump.conf `script:`): records each guest's backup result for node-exporter's
-# textfile collector, so Prometheus can alert on a failed or missing backup. vzdump calls it as
-# <phase> [<mode> <vmid>]; only backup-end and backup-abort matter.
+# vzdump hook (/etc/vzdump.conf `script:`): records backup results for node-exporter's textfile
+# collector, so Prometheus can alert on a failed or missing backup. vzdump calls it as
+# <phase> [<mode> <vmid>]. A guest removed from the job leaves its two files: delete them by hand.
 dir=/var/lib/node_exporter/textfile
 phase=$1 vmid=$3
+write() { # file, content: atomic, so the collector never reads half a file
+  printf '%s\n' "$2" > "$dir/.$1.tmp" && mv "$dir/.$1.tmp" "$dir/$1"
+}
 case "$phase" in
+  # The whole job: job-abort is a failure before or around the guests (e.g. the target disk is gone).
+  job-end|job-abort)
+    [ "$phase" = job-abort ] && failed=1 || failed=0
+    write vzdump-job.prom "vzdump_job_failed $failed
+vzdump_job_last_end_timestamp_seconds $(date +%s)"
+    exit 0 ;;
   backup-end) failed=0 ;;
   backup-abort) failed=1 ;;
   *) exit 0 ;;
 esac
 case "$vmid" in ''|*[!0-9]*) exit 0 ;; esac
-write() { # file, content: atomic, so the collector never reads half a file
-  printf '%s\n' "$2" > "$dir/.$1.tmp" && mv "$dir/.$1.tmp" "$dir/$1"
-}
 write "vzdump-$vmid-failed.prom" "vzdump_backup_failed{vmid=\"$vmid\"} $failed"
 [ "$failed" = 0 ] && write "vzdump-$vmid-success.prom" "vzdump_backup_last_success_timestamp_seconds{vmid=\"$vmid\"} $(date +%s)"
 exit 0

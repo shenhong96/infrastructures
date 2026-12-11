@@ -33,8 +33,9 @@ services:
 
   # Proxmox API metrics (guests, storage, nodes) with a read-only, privilege-separated token.
   # pve.yml (user, token, CA path) is written by the base role from host_vars/monitoring/secrets.sops.yml,
-  # owned by the image's user (101) and readable only by it. The host's certificate is checked against
-  # the cluster CA, committed here (public).
+  # owned by the image's user (101) and readable only by it. TLS is pinned to the host's own certificate
+  # (public, pve-host.pem): the cluster CA lacks keyUsage, which Python's strict X.509 rejects. Proxmox
+  # renews the certificate (next by 2028-03); then copy /etc/pve/local/pve-ssl.pem here again.
   pve-exporter:
     image: prompve/prometheus-pve-exporter:3.12.0@sha256:e49466559449074596e762dd09c9a76c9be9b6a1ffacf7bc8ceb827169cb180e
     container_name: pve-exporter
@@ -47,7 +48,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./pve-root-ca.pem:/etc/prometheus/pve-root-ca.pem:ro
+      - ./pve-host.pem:/etc/prometheus/pve-host.pem:ro
 
   alertmanager:
     image: prom/alertmanager:v0.35.1

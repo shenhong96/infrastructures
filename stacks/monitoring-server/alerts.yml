@@ -86,7 +86,7 @@ groups:
         annotations: {summary: "The Proxmox host's Alloy sends no systemd states"}
       # The guests running on 2026-12-11 (pve job). A guest stopped or gone alerts; none pages.
       - alert: ProxmoxGuestDown
-        expr: pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122)"} == 0
+        expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122)"} == 0) * on (id) group_left (name) pve_guest_info
         for: 5m
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: proxmox-guest}
         annotations: {summary: "Proxmox guest {{ $labels.id }} ({{ $labels.name }}) is not running"}
@@ -109,11 +109,16 @@ groups:
         expr: time() - vzdump_backup_last_success_timestamp_seconds > 8 * 86400
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
         annotations: {summary: "Guest {{ $labels.vmid }} has had no successful backup for 8 days"}
-      - alert: BackupNeverRecorded
-        expr: absent(vzdump_backup_last_success_timestamp_seconds)
-        for: 8d
+      - alert: BackupJobFailed
+        expr: vzdump_job_failed == 1
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
-        annotations: {summary: "No backup result recorded for 8 days: the job or its hook isn't running"}
+        annotations: {summary: "The last backup job aborted"}
+      # The host seeds the timestamp when the hook is installed, so a job that never runs alerts too.
+      - alert: BackupJobMissing
+        expr: time() - vzdump_job_last_end_timestamp_seconds > 8 * 86400 or absent(vzdump_job_last_end_timestamp_seconds)
+        for: 1h
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "No backup job has finished for 8 days"}
       # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http,
       # komodo-http and komodo-mongo have no job yet, so their rules never fire.
       - alert: CaddyProbeFailed
