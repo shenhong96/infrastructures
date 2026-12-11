@@ -18,6 +18,7 @@ all:
     skip_inside:
       hosts:
         diag: # no sshd, so no base role; only its own laptop-tagged play, over pct
+        pki: # same: no sshd, reached over pct, only its own laptop-tagged play
     # The machine that runs Komodo Core and its database (the komodo role).
     komodo:
       hosts:
@@ -227,6 +228,27 @@ all:
             rootfs: ZFS-DATA:121/vm-121-disk-0.raw,size=4G
             swap: '128'
             unprivileged: '1'
+        # step-ca, the online intermediate CA (docs/pki.md). Laptop only.
+        pki:
+          vmid: 123
+          dataset: ZFS-DATA/proxmox-dataset/images/pki
+          container_connection: pct # no sshd inside
+          pct:
+            arch: amd64
+            cores: '1'
+            features: nesting=1 # Debian 13's systemd needs it (speed gate 2026-11-25, as on diag)
+            hostname: pki
+            memory: '1536' # a limit, not reserved: step-ca's cgo build peaks near 1.5 GB
+            net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:23,ip=192.168.9.163/24,type=veth
+            onboot: '1'
+            ostype: debian
+            rootfs: ZFS-DATA:123/vm-123-disk-0.raw,size=8G
+            swap: '256'
+            unprivileged: '1'
+            # Whole USB bus, but only the YubiKey is writable (host udev rule); others read-only.
+            # Not dev0: a missing device blocks CT start, and the key may be unplugged.
+            lxc.cgroup2.devices.allow: c 189:* rwm
+            lxc.mount.entry: /dev/bus/usb dev/bus/usb none bind,optional,create=dir
         # Semaphore and its runner (deploy-from-anywhere plan 2). Laptop only: a merge's
         # Ansible runs with --limit all:!proxmox:!control:!diag, and nothing deploys stacks here.
         control:

@@ -99,6 +99,14 @@
   roles:
     - diag
 
+# Laptop only. The root ceremony is by hand (docs/pki.md).
+- name: Online intermediate CA
+  hosts: pki
+  tags: pki
+  gather_facts: false # nothing uses facts
+  roles:
+    - pki
+
 # Komodo Core and its database, then the agents; enrollment (agents connect) is a separate
 # deliberate run: -e komodo_enrolled=true. Core goes first so a restored or rebuilt Core
 # has its servers and their keys in place before an agent ever connects.

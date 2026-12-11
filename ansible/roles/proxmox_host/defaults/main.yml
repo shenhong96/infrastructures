@@ -2,3 +2,8 @@
 proxmox_host_lan_guard_mode: "off" # off | inspect | check | apply | enable
 proxmox_host_lan_guard_manifest: {} # entire reviewed JSON object produced by inspect
 proxmox_host_diag_security_activation_ack: false
+
+# CA YubiKey's product id from `lsusb -d 1050:` (e.g. 0407). Empty = off. Matched by model:
+# YubiKeys hide their serial over USB.
+proxmox_host_ca_yubikey_product: ""
+proxmox_host_ca_yubikey_container_root: 100000

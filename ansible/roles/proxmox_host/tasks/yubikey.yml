@@ -1,0 +1,26 @@
+- name: Udev rule for the CA's YubiKey
+  ansible.builtin.template:
+    src: 70-yubikey-ca.rules.j2
+    dest: /etc/udev/rules.d/70-yubikey-ca.rules
+    owner: root
+    group: root
+    mode: "0644"
+  register: proxmox_host_yubikey_rule
+  when: proxmox_host_ca_yubikey_product | length > 0
+
+# Removing the rule does not reset ownership: replug the key.
+- name: No udev rule when no product id is set
+  ansible.builtin.file:
+    path: /etc/udev/rules.d/70-yubikey-ca.rules
+    state: absent
+  when: proxmox_host_ca_yubikey_product | length == 0
+
+- name: Udev reads the new rule
+  ansible.builtin.command: udevadm control --reload-rules
+  when: proxmox_host_yubikey_rule is changed and not ansible_check_mode
+  changed_when: true
+
+- name: Apply it to the plugged-in key
+  ansible.builtin.command: udevadm trigger --subsystem-match=usb --attr-match=idVendor=1050 --action=change
+  when: proxmox_host_yubikey_rule is changed and not ansible_check_mode
+  changed_when: true

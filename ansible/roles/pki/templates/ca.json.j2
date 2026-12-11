@@ -1,0 +1,49 @@
+{
+  "root": "/etc/step-ca/certs/root_ca.crt",
+  "crt": "/etc/step-ca/certs/intermediate_ca.crt",
+  "key": "yubikey:slot-id={{ pki_intermediate_slot }}",
+  "kms": {"type": "yubikey", "uri": "yubikey:pin-source={{ pki_yubikey_pin_file }}"},
+  "address": ":9000",
+  "dnsNames": {{ pki_dns_names | to_json }},
+  "logger": {"format": "text"},
+  "db": {"type": "badgerv2", "dataSource": "/etc/step-ca/db"},
+  "authority": {
+    "policy": {"x509": {"allow": {
+      "dns": {{ (pki_permitted_domains + pki_permitted_domains | map('regex_replace', '^', '*.') | list + ['*.' ~ pki_client_domain]) | to_json }},
+      "ip": {{ pki_permitted_ip_ranges | to_json }}
+    }}},
+    "provisioners": [
+      {
+        "type": "ACME",
+        "name": "acme",
+        "challenges": ["http-01", "dns-01"],
+        "policy": {"x509": {"deny": {"dns": {{ [pki_client_domain, '*.' ~ pki_client_domain] | to_json }}}}},
+        "claims": {
+          "minTLSCertDuration": "{{ pki_cert_min_duration }}",
+          "maxTLSCertDuration": "{{ pki_cert_max_duration }}",
+          "defaultTLSCertDuration": "{{ pki_cert_default_duration }}"
+        }
+      }{% for c in pki_client_provisioners %},
+      {
+        "type": "JWK",
+        "name": {{ c.name | to_json }},
+        "key": {{ c.key | to_json }},
+        "policy": {"x509": {"allow": {"dns": {{ c.names | to_json }}}}},
+        "claims": {
+          "minTLSCertDuration": "1h",
+          "maxTLSCertDuration": "{{ pki_client_cert_max_duration }}",
+          "defaultTLSCertDuration": "{{ pki_client_cert_default_duration }}"
+        }
+      }{% endfor %}
+    ]
+  },
+  "tls": {
+    "cipherSuites": [
+      "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
+    ],
+    "minVersion": 1.2,
+    "maxVersion": 1.3,
+    "renegotiation": false
+  }
+}

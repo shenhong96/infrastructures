@@ -1,0 +1,47 @@
+# step-ca is built here from source with cgo: Smallstep's binaries and .deb have no YubiKey
+# support, and Debian ships only the library. Upgrade: change all three together. Go 1.25 comes
+# from trixie-backports (the go.mod minimum).
+pki_step_ca_version: 0.30.2
+pki_step_ca_src_url: https://github.com/smallstep/certificates/archive/refs/tags/v{{ pki_step_ca_version }}.tar.gz
+pki_step_ca_src_sha256: 327391f301b79818f2418302516b4f6b41bdf08e38edc9011cc7f1b351e19452
+pki_build_packages: [golang-1.25-go, gcc, libc6-dev, libpcsclite-dev, pkg-config]
+
+# Intermediate key: on the root's YubiKey, another PIV slot (the root is in 9c). PIN once, no
+# touch, so step-ca signs unattended. The PIN file is the PIV PIN for every slot.
+pki_intermediate_slot: 9a
+pki_yubikey_pin_file: /etc/step-ca/secrets/yubikey_pin
+
+# Upgrade: change url and sha256 together.
+pki_debs:
+  - name: step-cli # installs `step`
+    url: https://github.com/smallstep/cli/releases/download/v0.31.0/step-cli_0.31.0-1_amd64.deb
+    sha256: dbea61cba1854e07625d8f064d83441c7f9232edd9440bc08a78614dcc8232fc
+  - name: step-kms-plugin # `step kms`, for the ceremony
+    url: https://github.com/smallstep/step-kms-plugin/releases/download/v0.17.0/step-kms-plugin_0.17.0-1_amd64.deb
+    sha256: 897bf57c09763784bf7ae54eac63430e6c6bc2a492175cb60fc25e5dacd41f05
+
+# Names in the CA's own TLS cert; pki.home.arpa needs an AdGuard record.
+pki_ip: "{{ pct.net0 | regex_search('ip=([0-9.]+)/', '\\1') | first }}"
+pki_dns_names: ["{{ pki_ip }}", pki.home.arpa]
+
+# Enforced by ca.json policy and baked into the intermediate at the ceremony: widening later
+# means a new intermediate.
+pki_permitted_domains: [home.arpa] # the domain and every name under it
+pki_permitted_ip_ranges: [192.168.9.0/24]
+
+# Lower the default toward 24h once cert-manager renewals are proven.
+pki_cert_min_duration: 24h
+pki_cert_max_duration: 2160h # 90 days
+pki_cert_default_duration: 720h # 30 days
+
+# mTLS client identities: one JWK provisioner per client, each allowed only its own names (all
+# under pki_client_domain, which ACME is refused). Only the public key goes here; leaving
+# encryptedKey out keeps step-ca from publishing the private key at /provisioners. The private
+# key stays with the client (SOPS), which mints with `step ca token --key`. Example:
+#   - {name: hermes, names: [hermes.client.home.arpa], key: {kty: EC, crv: P-256, x: ..., y: ..., kid: ..., use: sig, alg: ES256}}
+pki_client_domain: client.home.arpa
+pki_client_provisioners: []
+pki_client_cert_default_duration: 168h # 7 days; `step ca renew --daemon` renews at 2/3
+pki_client_cert_max_duration: 720h
+
+pki_packages: [ca-certificates, libccid, libpcsclite1, pcscd, usbutils, yubikey-manager]
