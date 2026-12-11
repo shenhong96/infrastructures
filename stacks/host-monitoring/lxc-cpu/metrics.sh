@@ -19,7 +19,7 @@ echo
 cd "${CGROOT:-/cgroup}" 2>/dev/null || exit 0
 ids=
 for d in [0-9]*; do [ -d "$d" ] && ids="$ids $d"; done
-exec awk -v ids="$ids" -v map="104=proxy 111=apps 112=nextcloud 116=gitlab 118=vpn" '
+exec awk -v ids="$ids" -v map="104=proxy 111=apps 112=nextcloud 116=gitlab 118=vpn 122=monitoring" '
 function lines(path, i, n, a) {
 	n = 0
 	while ((getline line < path) > 0) { n++; out[n] = line }

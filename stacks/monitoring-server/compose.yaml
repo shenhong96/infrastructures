@@ -39,7 +39,11 @@ services:
         bind:
           create_host_path: false
       # Silences and notification log, copied from the host's opt_alertmanager-data at the move. Owned by 65534.
-      - /opt/alertmanager/data:/alertmanager
+      - type: bind
+        source: /opt/alertmanager/data
+        target: /alertmanager
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
       interval: 30s
@@ -76,6 +80,7 @@ services:
       - "3100:3100"
     restart: unless-stopped
     command: -config.file=/etc/loki/loki-config.yaml
+    labels: ["homelab.logs=false"] # Alloy on this CT would ship Loki's own errors back into Loki
 
   # Scrutiny's web side and its InfluxDB, split out of the host's omnibus image (the collector stays on the
   # host, next to the disks). Data copied from the host's /opt/scrutiny at the move. The InfluxDB is the
@@ -88,9 +93,17 @@ services:
       INFLUXD_CONFIG_PATH: /opt/scrutiny/influxdb
     volumes:
       - /opt/scrutiny/influxdb:/opt/scrutiny/influxdb
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
 
   scrutiny:
-    image: ghcr.io/analogj/scrutiny:master-web
+    # Pinned to the build running at the move (2026-02-08); bump together with the collector in host-monitoring.
+    image: ghcr.io/analogj/scrutiny:master-web@sha256:192656ce791dc3e5bda7f7bf81cd3cb9f77ab2cde42a9bd0d8cac442b7e8bee1
     container_name: scrutiny
     restart: unless-stopped
     ports:
@@ -100,4 +113,5 @@ services:
     volumes:
       - /opt/scrutiny/config:/opt/scrutiny/config
     depends_on:
-      - scrutiny-influxdb
+      scrutiny-influxdb:
+        condition: service_healthy

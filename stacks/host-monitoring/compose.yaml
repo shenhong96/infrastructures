@@ -7,7 +7,8 @@
 services:
   # Scrutiny's collector, next to the disks; it sends to the web side on the monitoring container.
   scrutiny-collector:
-    image: ghcr.io/analogj/scrutiny:master-collector
+    # Same build as master-web in monitoring-server (2026-02-08); bump the two together.
+    image: ghcr.io/analogj/scrutiny:master-collector@sha256:e0d55d2742017c7025e491e05eb516bc71758c575f7e0bfefe34f9ce13aced89
     container_name: scrutiny-collector
     privileged: true
     cap_add:

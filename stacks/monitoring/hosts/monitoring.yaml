@@ -1,0 +1,8 @@
+# monitoring: CT 122, Ubuntu LXC running the monitoring server. Its labels on every series and log line.
+services:
+  alloy:
+    environment:
+      HOST: monitoring
+      HOST_KIND: lxc
+      VMID: "122"
+    labels: ["homelab.logs=false"] # its push errors would loop back into Loki on this same CT

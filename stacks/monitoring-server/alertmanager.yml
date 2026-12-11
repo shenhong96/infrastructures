@@ -46,6 +46,7 @@ inhibit_rules:
   # (OOM, memory) and guest telemetry come from other sources and must still page.
   - source_matchers: ['alertname="HostTelemetryLost"']
     target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing"']
+  # The Lxc* alerts come from lxc-cpu on the host, not the guest's Alloy, so they stay live.
   - source_matchers: ['alertname="GuestTelemetryLost"']
-    target_matchers: ['parent_host="proxmox"', 'alertname!="GuestTelemetryLost"']
+    target_matchers: ['parent_host="proxmox"', 'alertname!~"GuestTelemetryLost|Lxc.+"']
     equal: [host]

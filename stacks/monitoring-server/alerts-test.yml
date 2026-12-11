@@ -30,13 +30,13 @@ tests:
   - name: host telemetry loss pages
     interval: 1m
     input_series:
-      - series: 'up{job="node-exporter",host="proxmox",instance="node-exporter:9100"}'
+      - series: 'up{job="node-exporter",host="proxmox",instance="192.168.9.152:9100"}'
         values: '0+0x4'
     alert_rule_test:
       - eval_time: 3m
         alertname: HostTelemetryLost
         exp_alerts:
-          - exp_labels: {job: node-exporter, instance: "node-exporter:9100", host: proxmox, severity: critical, tier: page, parent_host: proxmox, runbook: host-telemetry}
+          - exp_labels: {job: node-exporter, instance: "192.168.9.152:9100", host: proxmox, severity: critical, tier: page, parent_host: proxmox, runbook: host-telemetry}
             exp_annotations: {summary: "Proxmox node-exporter telemetry is unavailable"}
   - name: guest telemetry loss pages only for a guest that was reporting
     interval: 1m
