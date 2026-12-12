@@ -136,6 +136,15 @@
   roles:
     - tailscale
 
+# Qwen3-TTS on the Windows GPU PC: laptop only (policy/gate.py's LAPTOP_TAGS); its admin user
+# is still a placeholder in the inventory.
+- name: Qwen TTS
+  hosts: windows_gpu
+  tags: qwen_tts
+  gather_facts: false # nothing uses facts
+  roles:
+    - qwen_tts
+
 # Semaphore, its runner and the ops keys on control: laptop only. A merge's Ansible runs there
 # but with --limit all:!proxmox:!control:!diag, so it never reaches this play's host.
 - name: Semaphore

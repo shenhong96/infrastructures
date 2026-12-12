@@ -13,6 +13,16 @@ all:
     proxmox:
       ansible_host: 192.168.9.152
   children:
+    # The Windows PC with the GPU (not VM 401), over Windows' own OpenSSH server (Tailscale SSH has
+    # no Windows target), as an admin account; cmd is its login shell (sshd default).
+    windows_gpu:
+      vars:
+        ansible_shell_type: cmd # must match sshd DefaultShell
+        ansible_port: 22
+        ansible_user: ahlooii # admin, SSH key only
+      hosts:
+        gpu_win:
+          ansible_host: 100.78.228.112
     # Roles that run inside a container skip these (e.g. an OS whose Python is too old
     # for Ansible, 3.9+); their Proxmox config is still managed from the host.
     skip_inside:

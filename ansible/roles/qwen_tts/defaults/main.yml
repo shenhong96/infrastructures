@@ -1,0 +1,32 @@
+# Qwen3-TTS (github.com/QwenLM/Qwen3-TTS) on the Windows GPU PC, as llama-swap model "qwen-tts":
+# an OpenAI-style /v1/audio/speech, reached through llama-swap.
+qwen_tts_llm_dir: D:\llm # the PC's llama-swap stack (config.yaml, logs); C: is a small SSD
+qwen_tts_dir: D:\llm\qwen-tts # venv and model weights
+qwen_tts_version: "0.1.1" # pypi qwen-tts
+# CUDA-graph inference on top of qwen-tts. 0.3.1 is the last release for transformers 4.x, which
+# qwen-tts 0.1.1 pins: newer ones pull a transformers 5 build that loads but speaks gibberish.
+qwen_tts_faster_version: "0.3.1" # pypi faster-qwen3-tts
+# CUDA 12.8 wheels: the PyPI torch for Windows is CPU-only, so torch comes first, from here.
+qwen_tts_torch: [torch==2.8.0, torchaudio==2.8.0]
+qwen_tts_torch_index: https://download.pytorch.org/whl/cu128
+qwen_tts_server_deps: [fastapi, uvicorn, soundfile]
+# The voice comes from a description. Downloaded file by file at a pinned revision (anonymous HF
+# rate-limits the recursive listing `hf download` uses) and loaded from disk, never from the Hub.
+qwen_tts_model: Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign
+qwen_tts_model_revision: 5ecdb67327fd37bb2e042aab12ff7391903235d3
+qwen_tts_model_files:
+  - config.json
+  - generation_config.json
+  - merges.txt
+  - model.safetensors
+  - preprocessor_config.json
+  - tokenizer_config.json
+  - vocab.json
+  - speech_tokenizer/config.json
+  - speech_tokenizer/configuration.json
+  - speech_tokenizer/model.safetensors
+  - speech_tokenizer/preprocessor_config.json
+# The default voice description (VoiceDesign instruct); a request can bring its own (server header).
+qwen_tts_instruct: 温柔成熟的女声，语速稍慢，音色温暖低沉，语气亲切平和。
+qwen_tts_python_url: https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe
+qwen_tts_python: C:\Program Files\Python312\python.exe

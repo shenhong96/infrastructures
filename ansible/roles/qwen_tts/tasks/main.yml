@@ -1,0 +1,97 @@
+# Qwen3-TTS behind an OpenAI-style /v1/audio/speech (files/qwen_tts_server.py), started on demand by
+# the PC's llama-swap as model "qwen-tts" in its media group. Nothing listens on its own: clients
+# go through llama-swap.
+- name: NVIDIA driver present (the GPU is the point)
+  ansible.windows.win_command: nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+  changed_when: false
+
+- name: Python 3.12 for all users
+  ansible.windows.win_package:
+    path: "{{ qwen_tts_python_url }}"
+    arguments: /quiet InstallAllUsers=1 PrependPath=0 Include_test=0
+    creates_path: "{{ qwen_tts_python }}"
+
+- name: Virtual environment
+  ansible.windows.win_command: '"{{ qwen_tts_python }}" -m venv "{{ qwen_tts_dir }}\venv"'
+  args:
+    creates: "{{ qwen_tts_dir }}\\venv\\Scripts\\python.exe"
+
+# pip has no check mode and always runs; this compares versions first so a rerun is "ok".
+- name: CUDA torch, qwen-tts, faster-qwen3-tts and the server's packages at the pinned versions
+  ansible.windows.win_powershell:
+    script: |
+      param($Dir, $Version, $Faster, $Torch, $Index, $Deps)
+      $py = "$Dir\venv\Scripts\python.exe"
+      # a missing server package fails the lookup too, so the install runs
+      $check = "import importlib.metadata as m,sys; [m.version(d) for d in sys.argv[1:]]; " +
+        "print(m.version('qwen-tts'), m.version('faster-qwen3-tts'), m.version('torch'))"
+      $have = & $py -c $check @Deps
+      if ($LASTEXITCODE -eq 0 -and $have -eq "$Version $Faster $(($Torch[0] -split '==')[1])+cu128") { $Ansible.Changed = $false; return }
+      if ($Ansible.CheckMode) { return }
+      & $py -m pip install --upgrade pip
+      & $py -m pip install @Torch --index-url $Index
+      if ($LASTEXITCODE) { throw "torch install failed" }
+      & $py -m pip install "qwen-tts==$Version" "faster-qwen3-tts==$Faster" @Deps
+      if ($LASTEXITCODE) { throw "qwen-tts install failed" }
+      & $py -c "import torch; assert torch.cuda.is_available(), 'torch sees no CUDA GPU'"
+      if ($LASTEXITCODE) { throw "torch sees no CUDA GPU" }
+    parameters:
+      Dir: "{{ qwen_tts_dir }}"
+      Version: "{{ qwen_tts_version }}"
+      Faster: "{{ qwen_tts_faster_version }}"
+      Torch: "{{ qwen_tts_torch }}"
+      Index: "{{ qwen_tts_torch_index }}"
+      Deps: "{{ qwen_tts_server_deps }}"
+
+- name: Model folders
+  ansible.windows.win_file:
+    path: "{{ qwen_tts_dir }}\\models\\{{ qwen_tts_model_revision }}\\speech_tokenizer"
+    state: directory
+
+# win_get_url fetches again to compare checksums even with force: false (3.8 GB each run), so
+# curl with creates: a file already there is kept; the pinned revision fixes its content.
+- name: Model weights at the pinned revision
+  vars:
+    file: '{{ qwen_tts_dir }}\models\{{ qwen_tts_model_revision }}\{{ item | replace("/", "\\") }}'
+  ansible.windows.win_command: >-
+    cmd.exe /c curl.exe -fsSL --retry 3 -o "{{ file }}.part"
+    "https://huggingface.co/{{ qwen_tts_model }}/resolve/{{ qwen_tts_model_revision }}/{{ item }}"
+    && move /y "{{ file }}.part" "{{ file }}"
+  args:
+    creates: "{{ file }}"
+  loop: "{{ qwen_tts_model_files }}"
+
+- name: Speech server
+  ansible.windows.win_copy:
+    src: qwen_tts_server.py
+    dest: "{{ qwen_tts_dir }}\\qwen_tts_server.py"
+  # ponytail: a running qwen-tts keeps the old code until llama-swap next unloads it (TTL or a swap)
+
+# D:\llm\config.yaml is the PC's own hand-kept file (llama-swap reloads it on save): this adds only
+# the qwen-tts entry (rewritten each run) and its media-group membership, and leaves the rest alone.
+- name: Llama-swap model qwen-tts in the media group
+  ansible.windows.win_powershell:
+    script: |
+      param($Conf, $Entry)
+      $text = [IO.File]::ReadAllText($Conf)
+      $new = $text
+      # drop our entry (up to the next model) and put the current one back in front of comfyui
+      $new = $new -replace '(?ms)^  qwen-tts:.*?(?=^  \S|^\S)', ''
+      if ($new -notmatch '(?m)^  comfyui:') { throw "no comfyui entry to insert before" }
+      $new = $new -replace '(?m)^(  comfyui:)', ($Entry.TrimStart("`r", "`n").Replace('$', '$$') + "`n`n`$1")
+      $new = $new -replace '(?m)^(\s+members: \[comfyui, indextts)\]', '$1, qwen-tts]'
+      if ($new -notmatch 'members: \[[^\]]*qwen-tts') { throw "media group not found" }
+      if ($new -ceq $text) { $Ansible.Changed = $false; return }
+      if (-not $Ansible.CheckMode) {
+        Copy-Item $Conf "$Conf.bak-qwen-tts"
+        [IO.File]::WriteAllText($Conf, $new)
+      }
+    parameters:
+      Conf: "{{ qwen_tts_llm_dir }}\\config.yaml"
+      Entry: |-
+        {%- set d = qwen_tts_dir | replace('\\', '/') %}
+          qwen-tts:                # Qwen3-TTS (Ansible role qwen_tts) → /v1/audio/speech, model qwen-tts, voice = design:<description>
+            cmd: >-
+              {{ d }}/venv/Scripts/python.exe {{ d }}/qwen_tts_server.py --port ${PORT}
+              --model {{ d }}/models/{{ qwen_tts_model_revision }} --hf-home {{ d }}/hf --instruct "{{ qwen_tts_instruct }}"
+            checkEndpoint: /health
