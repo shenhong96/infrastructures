@@ -81,7 +81,7 @@
       $new = $new -replace '(?m)^(  comfyui:)', ($Entry.TrimStart("`r", "`n").Replace('$', '$$') + "`n`n`$1")
       $new = $new -replace '(?m)^(\s+members: \[comfyui, indextts)\]', '$1, qwen-tts]'
       if ($new -notmatch 'members: \[[^\]]*qwen-tts') { throw "media group not found" }
-      if ($new -eq $text) { $Ansible.Changed = $false; return }
+      if ($new -ceq $text) { $Ansible.Changed = $false; return }
       if (-not $Ansible.CheckMode) {
         Copy-Item $Conf "$Conf.bak-qwen-tts"
         [IO.File]::WriteAllText($Conf, $new)
