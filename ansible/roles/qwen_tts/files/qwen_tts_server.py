@@ -1,8 +1,9 @@
 # OpenAI-style /v1/audio/speech in front of Qwen3-TTS VoiceDesign, started by llama-swap as model
 # "qwen-tts", like tts_server.py for indextts. Managed by Ansible (infrastructures, role qwen_tts).
-# The voice is a natural-language description (instruct): --instruct by default, or per request
-# voice "design:<description>". Any other voice (e.g. a MiniMax id, so a LiteLLM fallback to MiniMax
-# sounds right) gets --instruct. Language is Auto; "...:@Chinese" at the end of voice pins it.
+# The default voice is a clone (Base model, --ref-audio and --ref-text): any voice that is not
+# "design:..." (e.g. a MiniMax id, so a LiteLLM fallback to MiniMax sounds right) gets it. Voice
+# "design:<description>" uses VoiceDesign instead; "design:" alone uses --instruct.
+# Language is Auto; "...:@Chinese" at the end of voice pins it.
 # Inference runs through faster-qwen3-tts (CUDA graphs; about 13x the plain qwen-tts loop on the 3090).
 # response_format "pcm" streams raw 16-bit mono while the talker still generates (Hermes' streaming
 # TTS asks for it); the rest return a whole file.
@@ -14,6 +15,9 @@ p = argparse.ArgumentParser()
 p.add_argument('--port', type=int, required=True)
 p.add_argument('--model', required=True)
 p.add_argument('--instruct', required=True)
+p.add_argument('--clone-model', required=True)
+p.add_argument('--ref-audio', required=True)
+p.add_argument('--ref-text', required=True)
 p.add_argument('--hf-home', required=True)
 args = p.parse_args()
 os.environ['HF_HOME'] = args.hf_home  # weights next to the venv, not in SYSTEM's profile on C:
@@ -29,12 +33,30 @@ from pydantic import BaseModel
 
 SEQ = 4096  # static KV cache: prompt + generated frames (12/s) must fit, or the package stops early
 tts = FasterQwen3TTS.from_pretrained(args.model, local_files_only=True, max_seq_len=SEQ)
+clone = FasterQwen3TTS.from_pretrained(args.clone_model, local_files_only=True, max_seq_len=SEQ)
+VOICE = clone.model.create_voice_clone_prompt(ref_audio=args.ref_audio, ref_text=args.ref_text)
 LANGUAGES = {l.lower(): l for l in tts.model.get_supported_languages()}
 CHUNK = 8  # codec frames per streamed piece, about 0.67 s of audio
 LOCK = threading.Lock()  # ponytail: one synthesis at a time, it is one GPU and one set of CUDA graphs
 WAIT = 60  # s to wait for the GPU; then 503, so LiteLLM falls back instead of queueing past its timeout
-# The first call captures the CUDA graphs (about 10 s); do it before /health answers, not on a request.
-tts.generate_voice_design(text='Ready.', instruct=args.instruct, language='Auto')
+
+
+
+def whole(text, lang, instruct):
+    if instruct:
+        return tts.generate_voice_design(text=text, language=lang, instruct=instruct)
+    return clone.generate_voice_clone(text=text, language=lang, voice_clone_prompt=VOICE)
+
+
+def streaming(text, lang, instruct):
+    if instruct:
+        return tts.generate_voice_design_streaming(text=text, language=lang, instruct=instruct, chunk_size=CHUNK)
+    return clone.generate_voice_clone_streaming(text=text, language=lang, voice_clone_prompt=VOICE, chunk_size=CHUNK)
+
+
+# The first call captures the CUDA graphs (about 10 s each); do it before /health answers, not on a request.
+whole('Ready.', 'Auto', args.instruct)
+whole('Ready.', 'Auto', '')
 # OpenAI response_format -> soundfile container/codec. Hermes asks opus (Telegram voice) or mp3.
 FORMATS = {
     'opus': ('OGG', 'OPUS', 'audio/ogg'),
@@ -56,8 +78,9 @@ class Speech(BaseModel):
 
 def pick(voice):
     voice, _, lang = voice.rpartition(':@') if ':@' in voice else (voice, '', '')
-    instruct = voice[len('design:'):].strip() if voice.startswith('design:') else ''
-    return instruct or args.instruct, LANGUAGES.get(lang.lower(), 'Auto')
+    # '' instruct means the cloned default voice
+    instruct = (voice[len('design:'):].strip() or args.instruct) if voice.startswith('design:') else ''
+    return instruct, LANGUAGES.get(lang.lower(), 'Auto')
 
 
 @app.get('/health')
@@ -86,7 +109,7 @@ async def speech(r: Speech, request: Request):
         return await pcm(r.input, lang, instruct, request)
     try:
         wavs, sr = await anyio.to_thread.run_sync(
-            lambda: tts.generate_voice_design(text=r.input, language=lang, instruct=instruct))
+            lambda: whole(r.input, lang, instruct))
     finally:
         LOCK.release()
     fmt, subtype, mime = FORMATS[r.response_format]
@@ -108,7 +131,7 @@ async def pcm(text, lang, instruct, request):
                 pass
 
     def run():
-        gen = tts.generate_voice_design_streaming(text=text, language=lang, instruct=instruct, chunk_size=CHUNK)
+        gen = streaming(text, lang, instruct)
         try:
             for audio, sr, _ in gen:
                 if stop.is_set():
