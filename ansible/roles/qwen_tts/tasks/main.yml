@@ -45,21 +45,39 @@
 
 - name: Model folders
   ansible.windows.win_file:
-    path: "{{ qwen_tts_dir }}\\models\\{{ qwen_tts_model_revision }}\\speech_tokenizer"
+    path: "{{ qwen_tts_dir }}\\models\\{{ item }}\\speech_tokenizer"
     state: directory
+  loop: ["{{ qwen_tts_model_revision }}", "{{ qwen_tts_clone_model_revision }}"]
 
 # win_get_url fetches again to compare checksums even with force: false (3.8 GB each run), so
 # curl with creates: a file already there is kept; the pinned revision fixes its content.
-- name: Model weights at the pinned revision
+- name: Model weights at the pinned revisions (VoiceDesign, Base)
   vars:
-    file: '{{ qwen_tts_dir }}\models\{{ qwen_tts_model_revision }}\{{ item | replace("/", "\\") }}'
+    repo: "{{ item.0.repo }}"
+    rev: "{{ item.0.rev }}"
+    file: '{{ qwen_tts_dir }}\models\{{ rev }}\{{ item.1 | replace("/", "\\") }}'
   ansible.windows.win_command: >-
     cmd.exe /c curl.exe -fsSL --retry 3 -o "{{ file }}.part"
-    "https://huggingface.co/{{ qwen_tts_model }}/resolve/{{ qwen_tts_model_revision }}/{{ item }}"
+    "https://huggingface.co/{{ repo }}/resolve/{{ rev }}/{{ item.1 }}"
     && move /y "{{ file }}.part" "{{ file }}"
   args:
     creates: "{{ file }}"
-  loop: "{{ qwen_tts_model_files }}"
+  loop: >-
+    {{ [{'repo': qwen_tts_model, 'rev': qwen_tts_model_revision},
+        {'repo': qwen_tts_clone_model, 'rev': qwen_tts_clone_model_revision}] | product(qwen_tts_model_files) | list }}
+  loop_control:
+    label: "{{ item.0.repo }}/{{ item.1 }}"
+
+- name: Default voice clip in place (by hand, not in git)
+  ansible.windows.win_stat:
+    path: "{{ qwen_tts_ref_audio }}"
+  register: qwen_tts_ref
+
+- name: Default voice clip found
+  ansible.builtin.assert:
+    that: qwen_tts_ref.stat.exists
+    fail_msg: "Put the default voice clip at {{ qwen_tts_ref_audio }} (its transcript is qwen_tts_ref_text)"
+    quiet: true
 
 - name: Speech server
   ansible.windows.win_copy:
@@ -90,8 +108,10 @@
       Conf: "{{ qwen_tts_llm_dir }}\\config.yaml"
       Entry: |-
         {%- set d = qwen_tts_dir | replace('\\', '/') %}
-          qwen-tts:                # Qwen3-TTS (Ansible role qwen_tts) → /v1/audio/speech, model qwen-tts, voice = design:<description>
+          qwen-tts:                # Qwen3-TTS (Ansible role qwen_tts) → /v1/audio/speech, default voice cloned; design:<description> = VoiceDesign
             cmd: >-
               {{ d }}/venv/Scripts/python.exe {{ d }}/qwen_tts_server.py --port ${PORT}
               --model {{ d }}/models/{{ qwen_tts_model_revision }} --hf-home {{ d }}/hf --instruct "{{ qwen_tts_instruct }}"
+              --clone-model {{ d }}/models/{{ qwen_tts_clone_model_revision }}
+              --ref-audio {{ qwen_tts_ref_audio | replace('\\', '/') }} --ref-text "{{ qwen_tts_ref_text }}"
             checkEndpoint: /health
