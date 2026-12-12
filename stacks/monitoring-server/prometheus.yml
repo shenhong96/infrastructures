@@ -79,6 +79,24 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
+  # Internal service readiness is independent of LAN publication and writer delivery.
+  - job_name: monitoring-ready
+    metrics_path: /probe
+    params: {module: [monitoring_ready]}
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["http://grafana:3000/api/health"]
+        labels: {service: grafana}
+      - targets: ["http://loki:3100/ready"]
+        labels: {service: loki}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [service]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
   - job_name: "blackbox"
     static_configs:
       - targets: ["blackbox:9115"]

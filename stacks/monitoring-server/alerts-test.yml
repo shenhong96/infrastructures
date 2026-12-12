@@ -3,6 +3,22 @@ rule_files:
   - alerts.yml
 evaluation_interval: 1m
 tests:
+  - name: stale runner detail cannot explain a new run; matching detail clears the warning
+    interval: 1m
+    input_series:
+      - series: 'batch_job_last_start_timestamp_seconds{batch="snapraid",host="proxmox",job="node-exporter",instance="pve"}'
+        values: '120x12'
+      - series: 'snapraid_run_start_timestamp_seconds{host="proxmox",job="node-exporter",instance="pve"}'
+        values: '60x6 120x5'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SnapraidEvidenceMissing
+        exp_alerts:
+          - exp_labels: {batch: snapraid, host: proxmox, job: node-exporter, instance: pve, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "SnapRAID start has no matching runner diagnostics"}
+      - eval_time: 8m
+        alertname: SnapraidEvidenceMissing
+        exp_alerts: []
   - name: OOM event alerts
     interval: 1m
     input_series:

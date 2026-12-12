@@ -133,6 +133,18 @@ groups:
           and (time() - batch_job_last_start_timestamp_seconds{batch="snapraid"} > 86400)
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "No completion recorded for the latest SnapRAID start after 24 hours"}
+      # A stale observation from last week must not explain this week's failure.
+      - alert: SnapraidEvidenceMissing
+        expr: |
+          batch_job_last_start_timestamp_seconds{batch="snapraid"}
+          unless on (job, instance, host)
+          (batch_job_last_start_timestamp_seconds{batch="snapraid"}
+           == on (job, instance, host) snapraid_run_start_timestamp_seconds)
+        for: 5m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
+        annotations: {summary: "SnapRAID start has no matching runner diagnostics"}
+      - record: homelab:snapraid_evidence_rules:version
+        expr: vector(1)
       - alert: BatchJobOverdue
         expr: |
           time() - batch_job_last_success_timestamp_seconds{batch="snapraid"} > 8 * 86400 or
@@ -140,7 +152,9 @@ groups:
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
       - alert: BatchJobUnreported
-        expr: absent(batch_job_last_success_timestamp_seconds{batch="snapraid"}) or absent(batch_job_last_success_timestamp_seconds{batch="sanoid"})
+        expr: |
+          (absent(batch_job_last_start_timestamp_seconds{batch="snapraid"}) and absent(batch_job_last_exit_code{batch="snapraid"}))
+          or absent(batch_job_last_exit_code{batch="sanoid"})
         for: 1h
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }}: its result file is missing on the host"}
