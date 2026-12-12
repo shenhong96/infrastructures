@@ -156,6 +156,9 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertIn('"uri":"$log_uri"', fmt)
         self.assertNotRegex(fmt, r"\$(request_uri|uri|args|query_string|request)\b")
         block = re.search(r"map \$uri \$log_uri \{(.*?)\}", conf, re.S).group(1)
+        self.assertNotRegex(block, r"\$(request_uri|args|query_string|request)\b")
+        for route in ('api/v1', 'homepage', 'coverage'):
+            self.assertRegex(block, rf'"~\^/{route}/"\s+\$uri;')
         self.assertRegex(block, r'default\s+"\[withheld\]";')
         self.assertRegex(block, r'"~\^/diag/"\s+"/diag/\$diag_app/\[path withheld\]";')
         self.assertRegex(conf, r"(?m)^\s*error_log /dev/null;")
