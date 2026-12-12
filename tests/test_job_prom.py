@@ -25,7 +25,13 @@ class JobPromTest(unittest.TestCase):
         self.assertLess(self.run_job('kill -TERM "$PPID"'), 0)
         metrics = self.metrics()
         self.assertGreater(metrics.pop('batch_job_last_start_timestamp_seconds'), 0)
-        self.assertEqual(metrics, {'batch_job_last_completion_timestamp_seconds': 0})
+        self.assertEqual(metrics, {'batch_job_last_completion_timestamp_seconds': 0, 'batch_job_reporter_version': 2})
+
+    def test_legacy_seed_is_not_a_success(self):
+        self.file.write_text('batch_job_last_success_timestamp_seconds{batch="snapraid"} 123\n'
+                             'batch_job_last_exit_code{batch="snapraid"} 0\n')
+        self.assertEqual(self.run_job('exit 1'), 1)
+        self.assertNotIn('batch_job_last_success_timestamp_seconds', self.metrics())
 
     def test_success_failure_then_unfinished(self):
         self.assertEqual(self.run_job('exit 0'), 0)
@@ -45,4 +51,4 @@ class JobPromTest(unittest.TestCase):
     def test_sanoid_only_reports_result(self):
         self.assertEqual(self.run_job('exit 1', 'sanoid'), 1)
         self.file = self.file.with_name('job-sanoid.prom')
-        self.assertEqual(self.metrics(), {'batch_job_last_exit_code': 1})
+        self.assertEqual(self.metrics(), {'batch_job_last_exit_code': 1, 'batch_job_reporter_version': 2})

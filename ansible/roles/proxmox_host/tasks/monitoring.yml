@@ -60,6 +60,47 @@
 # Batch jobs report their last success the same way (job-prom). SnapRAID's weekly run (sync, then
 # scrub) is wrapped in root's crontab (secret_crontabs_b64, it holds a ping URL); sanoid's timer
 # reports through a drop-in. No restic job runs (autorestic is retired, see roles/samba).
+- name: Install patch for building the observed runner
+  ansible.builtin.apt:
+    name: patch
+    state: present
+
+- name: Check the upstream runner before adding diagnostic hooks
+  ansible.builtin.stat:
+    path: /opt/snapraid-runner/snapraid-runner.py
+    checksum_algorithm: sha256
+  register: proxmox_host_runner
+
+- name: Require reviewed Chronial v0.5 source (storage.yml)
+  ansible.builtin.assert:
+    that: proxmox_host_runner.stat.checksum | default('') == 'e365e70a78330428a6576d3b13486cc0505edbbb7bd777a9d783c1e9f738f90c'
+    fail_msg: Review SnapRAID diagnostic hooks against the installed runner before updating.
+
+- name: Build observed runner without modifying the upstream checkout
+  ansible.builtin.command:
+    argv: [patch, --batch, --silent, --fuzz=0, --output=-, /opt/snapraid-runner/snapraid-runner.py]
+    stdin: "{{ lookup('ansible.builtin.file', 'snapraid-v0.5.patch', rstrip=false) }}"
+    stdin_add_newline: false
+  register: proxmox_host_observed
+  changed_when: false
+  check_mode: false
+
+- name: Install SnapRAID evidence writer and read-only inspection command
+  ansible.builtin.copy:
+    src: snapraid_evidence.py
+    dest: /usr/local/bin/snapraid_evidence.py
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install observed runner for direct job-prom invocations
+  ansible.builtin.copy:
+    content: "{{ proxmox_host_observed.stdout }}\n"
+    dest: /usr/local/bin/snapraid-observed.py
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Batch job result wrapper
   ansible.builtin.copy:
     src: job-prom
@@ -89,14 +130,4 @@
     mode: "0644"
   notify: Reload systemd
 
-# As for vzdump: "now" stands in for the last success until the first run, so a job that never runs alerts.
-- name: First batch job timestamps
-  ansible.builtin.shell: |
-    set -e
-    f=/var/lib/node_exporter/textfile/job-{{ item }}.prom
-    [ -e "$f" ] && exit 0
-    printf 'batch_job_last_exit_code{batch="%s"} 0\nbatch_job_last_success_timestamp_seconds{batch="%s"} %s\n' {{ item }} {{ item }} "$(date +%s)" > "$f"
-    echo created
-  loop: [sanoid, snapraid]
-  register: proxmox_host_job_seed
-  changed_when: "'created' in proxmox_host_job_seed.stdout"
+# No seeded results. Until a real run reports, BatchJobUnreported is intentional.
