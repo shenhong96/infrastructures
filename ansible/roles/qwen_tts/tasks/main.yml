@@ -23,7 +23,9 @@
       param($Dir, $Version, $Faster, $Torch, $Index, $Deps)
       $py = "$Dir\venv\Scripts\python.exe"
       # a missing server package fails the lookup too, so the install runs
-      $have = & $py -c "import importlib.metadata as m,sys; [m.version(d) for d in sys.argv[1:]]; print(m.version('qwen-tts'), m.version('faster-qwen3-tts'), m.version('torch'))" @Deps
+      $check = "import importlib.metadata as m,sys; [m.version(d) for d in sys.argv[1:]]; " +
+        "print(m.version('qwen-tts'), m.version('faster-qwen3-tts'), m.version('torch'))"
+      $have = & $py -c $check @Deps
       if ($LASTEXITCODE -eq 0 -and $have -eq "$Version $Faster $(($Torch[0] -split '==')[1])+cu128") { $Ansible.Changed = $false; return }
       if ($Ansible.CheckMode) { return }
       & $py -m pip install --upgrade pip
