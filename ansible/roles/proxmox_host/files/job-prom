@@ -8,9 +8,16 @@ name=$1; shift
 case "$name" in ''|*[!a-z0-9_-]*) echo "job-prom: bad name" >&2; exit 2 ;; esac
 f="$dir/job-$name.prom"
 tmp="$dir/.job-$name.$$.tmp"
+if [ "$name" = snapraid ]; then
+  exec 9>> "$dir/.job-snapraid.lock"
+  flock -w 3700 9 || exit 75
+fi
 last=$(sed -n 's/^batch_job_last_success_timestamp_seconds{[^}]*} //p' "$f" 2>/dev/null)
+# Legacy files can contain Ansible's install time instead of a real success.
+if ! grep -q '^batch_job_reporter_version{[^}]*} 2$' "$f" 2>/dev/null; then last=; fi
 
 publish() {
+  echo "batch_job_reporter_version{batch=\"$name\"} 2"
   if [ "$name" = snapraid ]; then
     echo "batch_job_last_start_timestamp_seconds{batch=\"$name\"} $start"
     echo "batch_job_last_completion_timestamp_seconds{batch=\"$name\"} ${completed:-0}"
@@ -22,8 +29,23 @@ publish() {
 # Sanoid calls us from ExecStopPost, not at job start. Keep its result-only contract.
 if [ "$name" = snapraid ]; then
   completed=$(sed -n 's/^batch_job_last_completion_timestamp_seconds{[^}]*} //p' "$f" 2>/dev/null)
-  rc=$(sed -n 's/^batch_job_last_exit_code{[^}]*} //p' "$f" 2>/dev/null)
+  rc=
+  if [ -n "$completed" ] && [ "$completed" != 0 ]; then
+    rc=$(sed -n 's/^batch_job_last_exit_code{[^}]*} //p' "$f" 2>/dev/null)
+  fi
   start=$(date +%s.%N)
+  export SNAPRAID_JOB_START="$start"
+  # Never inspect a shell string or rewrite arbitrary arguments. The alert rule
+  # detects opaque cron wrappers that do not produce a matching observation.
+  runner=/opt/snapraid-runner/snapraid-runner.py
+  observed=/usr/local/bin/snapraid-observed.py
+  case "$1" in
+    "$runner") shift; set -- "$observed" "$@" ;;
+    python3|/usr/bin/python3)
+      if [ "${2:-}" = "$runner" ]; then
+        python=$1; shift 2; set -- "$python" "$observed" "$@"
+      fi ;;
+  esac
   publish > "$tmp" && mv "$tmp" "$f"
 fi
 "$@"; rc=$?

@@ -1,0 +1,139 @@
+--- snapraid-runner.py
++++ snapraid-observed.py
+@@ -2,4 +2,5 @@
+ from __future__ import division
+
++import snapraid_evidence as evidence
+ import argparse
+ import configparser
+@@ -11,5 +12,4 @@
+ import threading
+ import time
+-import traceback
+ from collections import Counter, defaultdict
+ from io import StringIO
+@@ -20,8 +20,7 @@
+
+
+-def tee_log(infile, out_lines, log_level):
++def tee_log(infile, out_lines, command):
+     """
+-    Create a thread that saves all the output on infile to out_lines and
+-    logs every line with log_level
++    Drain both streams; retain only diff actions and scrub summary counters.
+     """
+     def tee_thread():
+@@ -31,6 +30,11 @@
+             if "\r" in line:
+                 line = line.split("\r")[-1]
+-            logging.log(log_level, line.strip())
+-            out_lines.append(line)
++            # Child output includes filenames. Keep it off console, mail and files.
++            if command == 'diff':
++                action = line.partition(' ')[0]
++                if action in evidence.CHANGES:
++                    out_lines.append(action)
++            elif command == 'scrub' and line.startswith('summary:error_'):
++                out_lines.append(line)
+         infile.close()
+     t = threading.Thread(target=tee_thread)
+@@ -48,4 +52,7 @@
+     for (k, v) in args.items():
+         arguments.extend(["--" + k, str(v)])
++    evidence.report(command, 'running')
++    if command == 'scrub':
++        arguments.extend(['--log', '/dev/stdout'])
+     p = subprocess.Popen(
+         [config["snapraid"]["executable"], command] + arguments,
+@@ -60,6 +67,6 @@
+     out = []
+     threads = [
+-        tee_log(p.stdout, out, logging.OUTPUT),
+-        tee_log(p.stderr, [], logging.OUTERR)]
++        tee_log(p.stdout, out, command),
++        tee_log(p.stderr, [], None)]
+     for t in threads:
+         t.join()
+@@ -67,7 +74,12 @@
+     # sleep for a while to make pervent output mixup
+     time.sleep(0.3)
++    if command == 'scrub':
++        evidence.scrub(out)
+     if ret == 0 or ret in allow_statuscodes:
++        if command in ('sync', 'scrub'):
++            evidence.completed(command)
+         return out
+     else:
++        evidence.report(command, 'command_failed')
+         raise subprocess.CalledProcessError(ret, "snapraid " + command)
+
+@@ -129,5 +141,5 @@
+             send_email(is_success)
+         except Exception:
+-            logging.exception("Failed to send email")
++            logging.error("Failed to send email")
+     if is_success:
+         logging.info("Run finished successfully")
+@@ -201,4 +213,5 @@
+
+ def main():
++    evidence.report('config', 'invalid_config')
+     parser = argparse.ArgumentParser()
+     parser.add_argument("-c", "--conf",
+@@ -220,12 +233,13 @@
+     except Exception:
+         print("unexpected exception while loading config")
+-        print(traceback.format_exc())
++        # Never include configuration values in the diagnostic channel.
+         sys.exit(2)
+
+     try:
++        evidence.report('config', 'logging_failed')
+         setup_logger()
+     except Exception:
+         print("unexpected exception while setting up logging")
+-        print(traceback.format_exc())
++        # Never include configuration values in the diagnostic channel.
+         sys.exit(2)
+
+@@ -233,5 +247,6 @@
+         run()
+     except Exception:
+-        logging.exception("Run failed due to unexpected exception:")
++        evidence.unexpected()
++        logging.error('Runner failed')
+         finish(False)
+
+@@ -242,12 +257,12 @@
+     logging.info("=" * 60)
+
++    evidence.threshold(config['snapraid']['deletethreshold'])
+     if not os.path.isfile(config["snapraid"]["executable"]):
+-        logging.error("The configured snapraid executable \"{}\" does not "
+-                      "exist or is not a file".format(
+-                          config["snapraid"]["executable"]))
++        evidence.report('config', 'missing_executable')
++        logging.error('Missing executable')
+         finish(False)
+     if not os.path.isfile(config["snapraid"]["config"]):
+-        logging.error("Snapraid config does not exist at " +
+-                      config["snapraid"]["config"])
++        evidence.report('config', 'missing_config')
++        logging.error('Missing array configuration')
+         finish(False)
+
+@@ -267,6 +282,8 @@
+                   "{move} moved,  {update} modified").format(**diff_results))
+
++    evidence.changes(diff_results)
+     if (config["snapraid"]["deletethreshold"] >= 0 and
+             diff_results["remove"] > config["snapraid"]["deletethreshold"]):
++        evidence.report('diff', 'delete_limit')
+         logging.error(
+             "Deleted files exceed delete threshold of {}, aborting".format(
+@@ -298,4 +315,5 @@
+         logging.info("*" * 60)
+
++    evidence.report('complete', 'ok')
+     logging.info("All done")
+     finish(True)
