@@ -114,4 +114,5 @@
               --model {{ d }}/models/{{ qwen_tts_model_revision }} --hf-home {{ d }}/hf --instruct "{{ qwen_tts_instruct }}"
               --clone-model {{ d }}/models/{{ qwen_tts_clone_model_revision }}
               --ref-audio {{ qwen_tts_ref_audio | replace('\\', '/') }} --ref-text "{{ qwen_tts_ref_text }}"
+              --capture-dir {{ d }}/capture
             checkEndpoint: /health
