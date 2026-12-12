@@ -1,5 +1,6 @@
-# Qwen3-TTS's web demo (qwen-tts-demo) in a venv, started at boot by a scheduled task as SYSTEM,
-# reachable from the LAN only. Model weights download from Hugging Face on the first start.
+# Qwen3-TTS behind an OpenAI-style /v1/audio/speech (files/qwen_tts_server.py), started on demand by
+# the PC's llama-swap as model "qwen-tts" in its media group. Nothing listens on its own: clients
+# go through llama-swap.
 - name: NVIDIA driver present (the GPU is the point)
   ansible.windows.win_command: nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
   changed_when: false
@@ -16,19 +17,19 @@
     creates: "{{ qwen_tts_dir }}\\venv\\Scripts\\python.exe"
 
 # pip has no check mode and always runs; this compares versions first so a rerun is "ok".
-- name: CUDA torch and qwen-tts at the pinned versions
+- name: CUDA torch, qwen-tts and the server's packages at the pinned versions
   ansible.windows.win_powershell:
     script: |
-      param($Dir, $Version, $Torch, $Index)
+      param($Dir, $Version, $Torch, $Index, $Deps)
       $py = "$Dir\venv\Scripts\python.exe"
-      $have = & $py -c "import importlib.metadata as m; print(m.version('qwen-tts'), m.version('torch'))" 2>$null
-      $want = "$Version $(($Torch[0] -split '==')[1])+cu128"
-      if ($have -eq $want) { $Ansible.Changed = $false; return }
+      # a missing server package fails the lookup too, so the install runs
+      $have = & $py -c "import importlib.metadata as m,sys; [m.version(d) for d in sys.argv[1:]]; print(m.version('qwen-tts'), m.version('torch'))" @Deps
+      if ($LASTEXITCODE -eq 0 -and $have -eq "$Version $(($Torch[0] -split '==')[1])+cu128") { $Ansible.Changed = $false; return }
       if ($Ansible.CheckMode) { return }
       & $py -m pip install --upgrade pip
       & $py -m pip install @Torch --index-url $Index
       if ($LASTEXITCODE) { throw "torch install failed" }
-      & $py -m pip install "qwen-tts==$Version"
+      & $py -m pip install "qwen-tts==$Version" @Deps
       if ($LASTEXITCODE) { throw "qwen-tts install failed" }
       & $py -c "import torch; assert torch.cuda.is_available(), 'torch sees no CUDA GPU'"
       if ($LASTEXITCODE) { throw "torch sees no CUDA GPU" }
@@ -37,40 +38,51 @@
       Version: "{{ qwen_tts_version }}"
       Torch: "{{ qwen_tts_torch }}"
       Index: "{{ qwen_tts_torch_index }}"
-  notify: Restart Qwen TTS
+      Deps: "{{ qwen_tts_server_deps }}"
 
-- name: Start at boot, restart on failure
-  community.windows.win_scheduled_task:
-    name: QwenTTS
-    description: Qwen3-TTS web demo (managed by Ansible, infrastructures repo)
-    actions:
-      - path: cmd.exe
-        # HF_HOME: the weights stay next to the venv, not in SYSTEM's profile.
-        arguments: >-
-          /c set HF_HOME={{ qwen_tts_dir }}\hf&&
-          "{{ qwen_tts_dir }}\venv\Scripts\qwen-tts-demo.exe" {{ qwen_tts_model }}
-          --ip 0.0.0.0 --port {{ qwen_tts_port }}
-          > "{{ qwen_tts_dir }}\demo.log" 2>&1
-    triggers:
-      - type: boot
-    username: SYSTEM
-    run_level: highest
-    restart_count: 3
-    restart_interval: PT1M
-    execution_time_limit: PT0S # never stop it for running long
-    multiple_instances: 2 # ignore a second start while it runs
-    state: present
-    enabled: true
-  notify: Restart Qwen TTS
+- name: Model folders
+  ansible.windows.win_file:
+    path: "{{ qwen_tts_dir }}\\models\\{{ qwen_tts_model_revision }}\\speech_tokenizer"
+    state: directory
 
-- name: LAN only on the demo port
-  community.windows.win_firewall_rule:
-    name: Qwen TTS
-    localport: "{{ qwen_tts_port }}"
-    protocol: tcp
-    remoteip: "{{ qwen_tts_lan }}"
-    direction: in
-    action: allow
-    profiles: [domain, private, public]
-    state: present
-    enabled: true
+- name: Model weights at the pinned revision
+  ansible.windows.win_get_url:
+    url: https://huggingface.co/{{ qwen_tts_model }}/resolve/{{ qwen_tts_model_revision }}/{{ item }}
+    dest: "{{ qwen_tts_dir }}\\models\\{{ qwen_tts_model_revision }}\\{{ item }}" # Windows takes the / in speech_tokenizer/...
+    force: false # a file already there is kept: the revision pins the content
+  loop: "{{ qwen_tts_model_files }}"
+
+- name: Speech server
+  ansible.windows.win_copy:
+    src: qwen_tts_server.py
+    dest: "{{ qwen_tts_dir }}\\qwen_tts_server.py"
+  # ponytail: a running qwen-tts keeps the old code until llama-swap next unloads it (TTL or a swap)
+
+# D:\llm\config.yaml is the PC's own hand-kept file (llama-swap reloads it on save): this adds only
+# the qwen-tts entry (rewritten each run) and its media-group membership, and leaves the rest alone.
+- name: Llama-swap model qwen-tts in the media group
+  ansible.windows.win_powershell:
+    script: |
+      param($Conf, $Entry)
+      $text = [IO.File]::ReadAllText($Conf)
+      $new = $text
+      # drop our entry (up to the next model) and put the current one back in front of comfyui
+      $new = $new -replace '(?ms)^  qwen-tts:.*?(?=^  \S|^\S)', ''
+      if ($new -notmatch '(?m)^  comfyui:') { throw "no comfyui entry to insert before" }
+      $new = $new -replace '(?m)^(  comfyui:)', ($Entry.TrimStart("`r", "`n").Replace('$', '$$') + "`n`n`$1")
+      $new = $new -replace '(?m)^(\s+members: \[comfyui, indextts)\]', '$1, qwen-tts]'
+      if ($new -notmatch 'members: \[[^\]]*qwen-tts') { throw "media group not found" }
+      if ($new -eq $text) { $Ansible.Changed = $false; return }
+      if (-not $Ansible.CheckMode) {
+        Copy-Item $Conf "$Conf.bak-qwen-tts"
+        [IO.File]::WriteAllText($Conf, $new)
+      }
+    parameters:
+      Conf: "{{ qwen_tts_llm_dir }}\\config.yaml"
+      Entry: |-
+        {%- set d = qwen_tts_dir | replace('\\', '/') %}
+          qwen-tts:                # Qwen3-TTS (Ansible role qwen_tts) → /v1/audio/speech, model qwen-tts, voice = design:<description>
+            cmd: >-
+              {{ d }}/venv/Scripts/python.exe {{ d }}/qwen_tts_server.py --port ${PORT}
+              --model {{ d }}/models/{{ qwen_tts_model_revision }} --hf-home {{ d }}/hf --instruct "{{ qwen_tts_instruct }}"
+            checkEndpoint: /health

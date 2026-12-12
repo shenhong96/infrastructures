@@ -1,0 +1,72 @@
+# OpenAI-style /v1/audio/speech in front of Qwen3-TTS VoiceDesign, started by llama-swap as model
+# "qwen-tts", like tts_server.py for indextts. Managed by Ansible (infrastructures, role qwen_tts).
+# The voice is a natural-language description (instruct): --instruct by default, or per request
+# voice "design:<description>". Any other voice (e.g. a MiniMax id, so a LiteLLM fallback to MiniMax
+# sounds right) gets --instruct. Language is Auto; "...:@Chinese" at the end of voice pins it.
+import argparse, io, os, sys
+
+for s in (sys.stdout, sys.stderr):  # Windows pipes default to cp1252 and choke on Chinese
+    s.reconfigure(encoding='utf-8', errors='replace')
+p = argparse.ArgumentParser()
+p.add_argument('--port', type=int, required=True)
+p.add_argument('--model', required=True)
+p.add_argument('--instruct', required=True)
+p.add_argument('--hf-home', required=True)
+args = p.parse_args()
+os.environ['HF_HOME'] = args.hf_home  # weights next to the venv, not in SYSTEM's profile on C:
+
+import soundfile as sf
+import torch
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel
+from qwen_tts import Qwen3TTSModel
+
+tts = Qwen3TTSModel.from_pretrained(args.model, device_map='cuda:0', dtype=torch.bfloat16, attn_implementation='sdpa')
+LANGUAGES = {l.lower(): l for l in tts.get_supported_languages()}
+# OpenAI response_format -> soundfile container/codec. Hermes asks opus (Telegram voice) or mp3.
+FORMATS = {
+    'opus': ('OGG', 'OPUS', 'audio/ogg'),
+    'mp3': ('MP3', None, 'audio/mpeg'),
+    'flac': ('FLAC', None, 'audio/flac'),
+    'wav': ('WAV', None, 'audio/wav'),
+}
+app = FastAPI()
+
+
+class Speech(BaseModel):
+    input: str
+    voice: str = ''
+    model: str = ''
+    speed: float = 1.0  # ponytail: ignored; Qwen paces by instruct text, add when a client needs it
+    response_format: str = 'mp3'
+
+
+def pick(voice):
+    voice, _, lang = voice.rpartition(':@') if ':@' in voice else (voice, '', '')
+    instruct = voice[len('design:'):].strip() if voice.startswith('design:') else ''
+    return instruct or args.instruct, LANGUAGES.get(lang.lower(), 'Auto')
+
+
+@app.get('/health')
+def health():
+    return {'status': 'ok'}
+
+
+@app.post('/v1/audio/speech')
+def speech(r: Speech):
+    if r.response_format not in FORMATS:
+        raise HTTPException(400, f'response_format must be one of {sorted(FORMATS)}')
+    if not r.input.strip():
+        raise HTTPException(400, 'input is empty')
+    instruct, lang = pick(r.voice)
+    wavs, sr = tts.generate_voice_design(text=r.input, language=lang, instruct=instruct)
+    fmt, subtype, mime = FORMATS[r.response_format]
+    buf = io.BytesIO()
+    sf.write(buf, wavs[0], sr, format=fmt, subtype=subtype)
+    return Response(buf.getvalue(), media_type=mime)
+
+
+if __name__ == '__main__':
+    uvicorn.run(app, host='127.0.0.1', port=args.port)

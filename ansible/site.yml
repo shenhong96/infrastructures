@@ -136,8 +136,8 @@
   roles:
     - tailscale
 
-# Qwen3-TTS on the Windows GPU PC: laptop only (policy/gate.py's LAPTOP_TAGS); the host is
-# still a placeholder in the inventory.
+# Qwen3-TTS on the Windows GPU PC: laptop only (policy/gate.py's LAPTOP_TAGS); its admin user
+# is still a placeholder in the inventory.
 - name: Qwen TTS
   hosts: windows_gpu
   tags: qwen_tts
