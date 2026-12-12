@@ -1,0 +1,76 @@
+# Qwen3-TTS's web demo (qwen-tts-demo) in a venv, started at boot by a scheduled task as SYSTEM,
+# reachable from the LAN only. Model weights download from Hugging Face on the first start.
+- name: NVIDIA driver present (the GPU is the point)
+  ansible.windows.win_command: nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+  changed_when: false
+
+- name: Python 3.12 for all users
+  ansible.windows.win_package:
+    path: "{{ qwen_tts_python_url }}"
+    arguments: /quiet InstallAllUsers=1 PrependPath=0 Include_test=0
+    creates_path: "{{ qwen_tts_python }}"
+
+- name: Virtual environment
+  ansible.windows.win_command: '"{{ qwen_tts_python }}" -m venv "{{ qwen_tts_dir }}\venv"'
+  args:
+    creates: "{{ qwen_tts_dir }}\\venv\\Scripts\\python.exe"
+
+# pip has no check mode and always runs; this compares versions first so a rerun is "ok".
+- name: CUDA torch and qwen-tts at the pinned versions
+  ansible.windows.win_powershell:
+    script: |
+      param($Dir, $Version, $Torch, $Index)
+      $py = "$Dir\venv\Scripts\python.exe"
+      $have = & $py -c "import importlib.metadata as m; print(m.version('qwen-tts'), m.version('torch'))" 2>$null
+      $want = "$Version $(($Torch[0] -split '==')[1])+cu128"
+      if ($have -eq $want) { $Ansible.Changed = $false; return }
+      if ($Ansible.CheckMode) { return }
+      & $py -m pip install --upgrade pip
+      & $py -m pip install @Torch --index-url $Index
+      if ($LASTEXITCODE) { throw "torch install failed" }
+      & $py -m pip install "qwen-tts==$Version"
+      if ($LASTEXITCODE) { throw "qwen-tts install failed" }
+      & $py -c "import torch; assert torch.cuda.is_available(), 'torch sees no CUDA GPU'"
+      if ($LASTEXITCODE) { throw "torch sees no CUDA GPU" }
+    parameters:
+      Dir: "{{ qwen_tts_dir }}"
+      Version: "{{ qwen_tts_version }}"
+      Torch: "{{ qwen_tts_torch }}"
+      Index: "{{ qwen_tts_torch_index }}"
+  notify: Restart Qwen TTS
+
+- name: Start at boot, restart on failure
+  community.windows.win_scheduled_task:
+    name: QwenTTS
+    description: Qwen3-TTS web demo (managed by Ansible, infrastructures repo)
+    actions:
+      - path: cmd.exe
+        # HF_HOME: the weights stay next to the venv, not in SYSTEM's profile.
+        arguments: >-
+          /c set HF_HOME={{ qwen_tts_dir }}\hf&&
+          "{{ qwen_tts_dir }}\venv\Scripts\qwen-tts-demo.exe" {{ qwen_tts_model }}
+          --ip 0.0.0.0 --port {{ qwen_tts_port }}
+          > "{{ qwen_tts_dir }}\demo.log" 2>&1
+    triggers:
+      - type: boot
+    username: SYSTEM
+    run_level: highest
+    restart_count: 3
+    restart_interval: PT1M
+    execution_time_limit: PT0S # never stop it for running long
+    multiple_instances: 2 # ignore a second start while it runs
+    state: present
+    enabled: true
+  notify: Restart Qwen TTS
+
+- name: LAN only on the demo port
+  community.windows.win_firewall_rule:
+    name: Qwen TTS
+    localport: "{{ qwen_tts_port }}"
+    protocol: tcp
+    remoteip: "{{ qwen_tts_lan }}"
+    direction: in
+    action: allow
+    profiles: [domain, private, public]
+    state: present
+    enabled: true

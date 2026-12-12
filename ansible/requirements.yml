@@ -3,3 +3,7 @@ collections:
     version: "2.4.0" # requires ansible-core >= 2.15; checked with 2.20.1
   - name: community.proxmox
     version: "2.0.0" # proxmox_pct_remote: reach containers through the host; needs paramiko
+  - name: ansible.windows
+    version: "3.6.1" # the qwen_tts role: win_package, win_powershell, win_command
+  - name: community.windows
+    version: "3.2.0" # the qwen_tts role: win_scheduled_task, win_firewall_rule

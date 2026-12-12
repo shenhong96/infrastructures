@@ -13,6 +13,17 @@ all:
     proxmox:
       ansible_host: 192.168.9.152
   children:
+    # The Windows PC with the GPU (not VM 401): reached over Windows' own OpenSSH server, as an
+    # admin account, PowerShell as its shell. Placeholder until the PC is set up: put its address
+    # and user here and its host key in known_hosts (header there), then run --tags qwen_tts.
+    windows_gpu:
+      vars:
+        ansible_shell_type: powershell
+        ansible_port: 22
+        ansible_user: CHANGE_ME
+      hosts:
+        gpu_win:
+          ansible_host: 192.0.2.1 # placeholder (TEST-NET-1, never routable)
     # Roles that run inside a container skip these (e.g. an OS whose Python is too old
     # for Ansible, 3.9+); their Proxmox config is still managed from the host.
     skip_inside:

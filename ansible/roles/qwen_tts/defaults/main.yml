@@ -1,0 +1,11 @@
+# Qwen3-TTS (github.com/QwenLM/Qwen3-TTS) on the Windows GPU PC: its own web demo, on the LAN.
+qwen_tts_dir: C:\qwen-tts
+qwen_tts_version: "0.1.1" # pypi qwen-tts
+# CUDA 12.8 wheels: the PyPI torch for Windows is CPU-only, so torch comes first, from here.
+qwen_tts_torch: [torch==2.8.0, torchaudio==2.8.0]
+qwen_tts_torch_index: https://download.pytorch.org/whl/cu128
+qwen_tts_model: Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice # 0.6B variants for a GPU under ~8 GB
+qwen_tts_port: 8000
+qwen_tts_lan: 192.168.9.0/24 # the only addresses the firewall lets reach the port
+qwen_tts_python_url: https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe
+qwen_tts_python: C:\Program Files\Python312\python.exe

@@ -1,0 +1,7 @@
+- name: Restart Qwen TTS
+  ansible.windows.win_powershell:
+    script: |
+      Stop-ScheduledTask -TaskName QwenTTS
+      # Stopping the task ends cmd.exe, not always the server it started.
+      Get-Process qwen-tts-demo -ErrorAction SilentlyContinue | Stop-Process -Force
+      Start-ScheduledTask -TaskName QwenTTS
