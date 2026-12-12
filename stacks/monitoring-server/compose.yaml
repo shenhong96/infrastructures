@@ -7,6 +7,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.15.0
     container_name: prometheus
+    labels: ["homelab.rules=snapraid-evidence-v1"]
     restart: unless-stopped
     ports:
       - 9090:9090
@@ -26,6 +27,7 @@ services:
   blackbox:
     image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
     container_name: blackbox
+    labels: ["homelab.probes=monitoring-ready-v1"]
     restart: unless-stopped
     command: ['--config.file=/etc/blackbox/blackbox.yml']
     volumes:

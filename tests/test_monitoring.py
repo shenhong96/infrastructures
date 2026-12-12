@@ -154,6 +154,7 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertEqual(fmts, ["json"])
         fmt = re.search(r"log_format json .*?;\n", conf, re.S).group(0)
         self.assertIn('"uri":"$log_uri"', fmt)
+        self.assertIn('add_header X-Homelab-Log-Policy path-only-v1 always;', conf)
         self.assertNotRegex(fmt, r"\$(request_uri|uri|args|query_string|request)\b")
         block = re.search(r"map \$uri \$log_uri \{(.*?)\}", conf, re.S).group(1)
         self.assertNotRegex(block, r"\$(request_uri|args|query_string|request)\b")

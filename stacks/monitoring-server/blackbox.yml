@@ -1,5 +1,12 @@
 # blackbox_exporter modules. Prometheus picks the target and module per job (prometheus.yml).
 modules:
+  monitoring_ready:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+      valid_status_codes: [200]
   # A Caddy site works when Caddy answers and the app behind it does: any status below 500 after
   # redirects (a login page, a 401 or a 404 at / is still a live app; a 502 or a timeout is not).
   # The certificate must verify, so probe_ssl_earliest_cert_expiry is the one browsers see.

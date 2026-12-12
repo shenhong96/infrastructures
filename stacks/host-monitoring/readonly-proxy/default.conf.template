@@ -38,6 +38,8 @@ map "$request_method:$uri" $method_ok {
 
 server {
     listen 9091;
+    # Read back on a normal Prometheus GET; no special route or log access.
+    add_header X-Homelab-Log-Policy path-only-v1 always;
     # nginx's own error log repeats the raw request line, Host and Referer (e.g. on a failed
     # wake), which the access-log allowlist cannot redact. Failures still show in the access
     # log's status and upstream_status.
