@@ -3,6 +3,9 @@
 qwen_tts_llm_dir: D:\llm # the PC's llama-swap stack (config.yaml, logs); C: is a small SSD
 qwen_tts_dir: D:\llm\qwen-tts # venv and model weights
 qwen_tts_version: "0.1.1" # pypi qwen-tts
+# CUDA-graph inference on top of qwen-tts. 0.3.1 is the last release for transformers 4.x, which
+# qwen-tts 0.1.1 pins: newer ones pull a transformers 5 build that loads but speaks gibberish.
+qwen_tts_faster_version: "0.3.1" # pypi faster-qwen3-tts
 # CUDA 12.8 wheels: the PyPI torch for Windows is CPU-only, so torch comes first, from here.
 qwen_tts_torch: [torch==2.8.0, torchaudio==2.8.0]
 qwen_tts_torch_index: https://download.pytorch.org/whl/cu128

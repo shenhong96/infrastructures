@@ -17,25 +17,26 @@
     creates: "{{ qwen_tts_dir }}\\venv\\Scripts\\python.exe"
 
 # pip has no check mode and always runs; this compares versions first so a rerun is "ok".
-- name: CUDA torch, qwen-tts and the server's packages at the pinned versions
+- name: CUDA torch, qwen-tts, faster-qwen3-tts and the server's packages at the pinned versions
   ansible.windows.win_powershell:
     script: |
-      param($Dir, $Version, $Torch, $Index, $Deps)
+      param($Dir, $Version, $Faster, $Torch, $Index, $Deps)
       $py = "$Dir\venv\Scripts\python.exe"
       # a missing server package fails the lookup too, so the install runs
-      $have = & $py -c "import importlib.metadata as m,sys; [m.version(d) for d in sys.argv[1:]]; print(m.version('qwen-tts'), m.version('torch'))" @Deps
-      if ($LASTEXITCODE -eq 0 -and $have -eq "$Version $(($Torch[0] -split '==')[1])+cu128") { $Ansible.Changed = $false; return }
+      $have = & $py -c "import importlib.metadata as m,sys; [m.version(d) for d in sys.argv[1:]]; print(m.version('qwen-tts'), m.version('faster-qwen3-tts'), m.version('torch'))" @Deps
+      if ($LASTEXITCODE -eq 0 -and $have -eq "$Version $Faster $(($Torch[0] -split '==')[1])+cu128") { $Ansible.Changed = $false; return }
       if ($Ansible.CheckMode) { return }
       & $py -m pip install --upgrade pip
       & $py -m pip install @Torch --index-url $Index
       if ($LASTEXITCODE) { throw "torch install failed" }
-      & $py -m pip install "qwen-tts==$Version" @Deps
+      & $py -m pip install "qwen-tts==$Version" "faster-qwen3-tts==$Faster" @Deps
       if ($LASTEXITCODE) { throw "qwen-tts install failed" }
       & $py -c "import torch; assert torch.cuda.is_available(), 'torch sees no CUDA GPU'"
       if ($LASTEXITCODE) { throw "torch sees no CUDA GPU" }
     parameters:
       Dir: "{{ qwen_tts_dir }}"
       Version: "{{ qwen_tts_version }}"
+      Faster: "{{ qwen_tts_faster_version }}"
       Torch: "{{ qwen_tts_torch }}"
       Index: "{{ qwen_tts_torch_index }}"
       Deps: "{{ qwen_tts_server_deps }}"
