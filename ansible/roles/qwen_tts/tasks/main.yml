@@ -45,11 +45,17 @@
     path: "{{ qwen_tts_dir }}\\models\\{{ qwen_tts_model_revision }}\\speech_tokenizer"
     state: directory
 
+# win_get_url fetches again to compare checksums even with force: false (3.8 GB each run), so
+# curl with creates: a file already there is kept; the pinned revision fixes its content.
 - name: Model weights at the pinned revision
-  ansible.windows.win_get_url:
-    url: https://huggingface.co/{{ qwen_tts_model }}/resolve/{{ qwen_tts_model_revision }}/{{ item }}
-    dest: "{{ qwen_tts_dir }}\\models\\{{ qwen_tts_model_revision }}\\{{ item }}" # Windows takes the / in speech_tokenizer/...
-    force: false # a file already there is kept: the revision pins the content
+  vars:
+    file: '{{ qwen_tts_dir }}\models\{{ qwen_tts_model_revision }}\{{ item | replace("/", "\\") }}'
+  ansible.windows.win_command: >-
+    cmd.exe /c curl.exe -fsSL --retry 3 -o "{{ file }}.part"
+    "https://huggingface.co/{{ qwen_tts_model }}/resolve/{{ qwen_tts_model_revision }}/{{ item }}"
+    && move /y "{{ file }}.part" "{{ file }}"
+  args:
+    creates: "{{ file }}"
   loop: "{{ qwen_tts_model_files }}"
 
 - name: Speech server
