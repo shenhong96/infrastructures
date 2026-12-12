@@ -127,6 +127,12 @@ groups:
         for: 20m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "The last {{ $labels.batch }} run failed"}
+      - alert: SnapraidCompletionMissing
+        expr: |
+          (batch_job_last_start_timestamp_seconds{batch="snapraid"} > batch_job_last_completion_timestamp_seconds{batch="snapraid"})
+          and (time() - batch_job_last_start_timestamp_seconds{batch="snapraid"} > 86400)
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
+        annotations: {summary: "No completion recorded for the latest SnapRAID start after 24 hours"}
       - alert: BatchJobOverdue
         expr: |
           time() - batch_job_last_success_timestamp_seconds{batch="snapraid"} > 8 * 86400 or
