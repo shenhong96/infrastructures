@@ -1305,6 +1305,29 @@ def api_read(path, q):
             return _capture(cmd_seeding, ns(), c)
         if path == "/coverage/grabs":
             return grab_list(c)
+        if path == "/coverage/status":
+            # Per-site search and file-list state, so a caller can tell a run from a search from a pack check.
+            if not q.get("show"):
+                raise Refused("need ?show=")
+            try:
+                sh = show_row(c, q["show"])
+            except SystemExit as e:
+                raise Refused(str(e.code))
+            iso = lambda t: datetime.fromtimestamp(t).isoformat(timespec="seconds") if t else None
+            sites = {}
+            for r in c.execute("select s.name, max(f.last_ok) ok, group_concat(distinct f.last_result) res "
+                               "from fetches f join sites s on s.id=f.site_id where f.show_id=? group by s.name",
+                               (sh["id"],)):
+                sites[r["name"]] = {"last_search_ok": iso(r["ok"]), "last_result": r["res"], "filelists": {}}
+            for r in c.execute("select s.name, coalesce(f.status,'unchecked') st, count(*) n, max(f.checked) ck "
+                               "from releases r join sites s on s.id=r.site_id left join filelists f "
+                               "on f.guid=r.guid and f.site_id=r.site_id where r.show_id=? group by s.name, st",
+                               (sh["id"],)):
+                fl = sites.setdefault(r["name"], {"last_search_ok": None, "last_result": None, "filelists": {}})["filelists"]
+                fl[r["st"]] = {"releases": r["n"], "last_checked": iso(r["ck"])}
+            last = c.execute("select max(last_ok) from fetches").fetchone()[0]
+            return json.dumps({"show": sh["title"], "id": sh["id"], "last_search_any_show": iso(last),
+                               "sites": sites}, ensure_ascii=False)
         what = path.rsplit("/", 1)[-1]
         if what in ("missing", "site", "gaps", "unclear"):
             if not q.get("show") or (what in ("site", "gaps") and not q.get("site")):
@@ -1501,6 +1524,12 @@ def _selftest_probe():
         dead = set()
         assert probe_files(c, [{"id": 7}], dead) == 1 and dead == {2}   # SiteA capped today; SiteB errors once, then left alone
         assert c.execute("select status from filelists where guid='b1'").fetchone()[0] == "error"
+        c.execute("insert into shows values(7,'Show','[]',0)")
+        c.execute("insert into fetches values(7,1,'Show',0,1,1700000000,'ok')")
+        c.commit()
+        s = json.loads(api_read("/coverage/status", {"show": "Show"}))
+        assert s["sites"]["SiteA"]["last_search_ok"] and s["sites"]["SiteA"]["filelists"]["ok"]["releases"] == 2, s
+        assert s["sites"]["SiteB"]["filelists"]["error"]["releases"] == 1 and s["sites"]["SiteB"]["last_search_ok"] is None
     finally:
         g.update(saved)
 
