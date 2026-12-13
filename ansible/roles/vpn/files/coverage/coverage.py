@@ -20,6 +20,10 @@ PAGE = 100                   # Prowlarr page size
 BACKFILL_PAGES = 5           # per (show, site, term) per run
 RUN_CAP = 60                 # total search requests per run
 BACKOFF0, BACKOFF_MAX = 86400, 7 * 86400
+FILE_GAP = (30, 90)          # seconds between .torrent fetches for file lists, never parallel
+FILES_PER_RUN = 6            # .torrent fetches per run, all sites together
+FILES_SITE_DAY = 2           # .torrent fetches per site per 24 h
+FILE_RETRY = 7 * 86400       # a failed fetch is tried again after a week
 CONFIG = "/root/coverage/config.json"   # private: default sites, API bind/port/allow (Ansible writes it)
 
 def config():
@@ -103,6 +107,8 @@ def db(ro=False):
         created real, decided real, msg_id integer, note text, client text default 'main');
     create index if not exists grabs_created on grabs(created);
     create table if not exists kv(k text primary key, v text);
+    create table if not exists filelists(guid text, site_id integer, status text, names text, checked real,
+        primary key(guid, site_id));
     create table if not exists imports(
         id text primary key, plan text not null, file_count integer not null,
         status text not null, created real not null, decided real, msg_id integer, note text);
@@ -145,7 +151,7 @@ def _season(t):
 
 def _episodes(t):
     """(first, last) episode numbers in the title, or None."""
-    for rx in (r"\bS\d{1,2}E(\d{1,4})(?:-?E?(\d{1,4}))?\b",
+    for rx in (r"\bS\d{1,2}\s*E(\d{1,4})(?:(?:\s*-\s*(?:S\d{1,2}\s*)?E?|E)(\d{1,4}))?\b",
                r"第\s*(\d{1,4})\s*(?:-\s*(\d{1,4})\s*)?[集话話]",
                r"\bEP?(\d{1,4})(?:-(\d{1,4}))?\b",
                r"\s-\s(\d{1,4})(?:-(\d{1,4}))?(?=\s|\[|\(|$)",
@@ -191,6 +197,30 @@ def parse(title, lengths):
     if s and s in lengths:
         return set(range(start(s) + 1, start(s) + lengths[s] + 1))
     return None
+
+VIDEO = re.compile(r"\.(mkv|mp4|avi|ts|m2ts|webm|mov|flv|rmvb|wmv)$", re.I)
+EXTRA = re.compile(r"\b(?:NC)?(?:OP|ED)\d*\b|\b(?:PV|CM|Menu|Preview|Trailer|Sample)\d*\b", re.I)
+
+def files_eps(names, title, lengths):
+    """Episodes a torrent's video files hold, or None if any file is unclear (the title decides then).
+    File names often drop the season, so the title's season is borrowed; a bare '03.mp4' is episode 3."""
+    s, got = _season(title), set()
+    for n in names:
+        stem = n.rsplit(".", 1)[0].strip()
+        if SPECIAL.search(stem) or EXTRA.search(stem):
+            continue
+        bare = re.fullmatch(r"(\d{1,4})(?:v\d)?", stem)
+        if bare:
+            stem = f"E{bare[1]}"
+        if _episodes(stem) is None:
+            return None                                 # no episode number: never fall back to "whole season"
+        if s and _season(stem) is None:
+            stem = f"S{s:02} {stem}"
+        eps = parse(stem, lengths)
+        if eps is None:
+            return None
+        got |= eps
+    return got or None
 
 def relevant(title, terms):
     """Title contains a term, not as the start of a longer name ('Example Show's Romance')."""
@@ -291,6 +321,57 @@ def add_narrowed(c, sh):
                           (sh["id"], f["site_id"], f"{f['term']} S{tag}E{d}"))
     c.commit()
 
+PACKISH = re.compile(r"\d\s*-\s*(?:S\d{1,2}\s*)?E?P?\d|\bS\d{1,2}\b(?!\s*E\d)|全\s*\d+\s*[集话話]|complete|batch|合集", re.I)
+
+def probe_files(c, shows, dead):
+    """Read the file list of a few pack releases, so a pack counts the episodes it really holds.
+    The .torrent comes through Prowlarr's own download link, exactly as an *arr grab fetches it:
+    same client, same session, same indexer limits. Nothing is announced or downloaded.
+    Slow on purpose: FILES_PER_RUN per run, FILES_SITE_DAY per site per day, FILE_GAP apart;
+    a site that answers with an error is left alone for the rest of the run. -> fetches made.
+    ponytail: seeders decide the order, not which episodes Sonarr lacks; rank by gaps if the caps bite."""
+    if not shows:
+        return 0
+    now, made = time.time(), 0
+    ids = [s["id"] for s in shows]
+    rows = c.execute(f"""select r.guid, r.site_id, r.title, r.download_url, s.name site from releases r
+        join sites s on s.id=r.site_id left join filelists f on f.guid=r.guid and f.site_id=r.site_id
+        where r.show_id in ({",".join("?" * len(ids))}) and s.backoff_until < ? and coalesce(r.download_url, '') != ''
+          and (f.guid is null or (f.status='error' and f.checked < ?))
+        order by r.seeders desc""", (*ids, now, now - FILE_RETRY)).fetchall()
+    for r in rows:
+        if made >= FILES_PER_RUN:
+            break
+        if r["site_id"] in dead or not PACKISH.search(r["title"]):
+            continue
+        if c.execute("select count(*) from filelists where site_id=? and checked>? and status!='skipped'",
+                     (r["site_id"], now - 86400)).fetchone()[0] >= FILES_SITE_DAY:
+            continue
+        save = lambda status, names=None: c.execute("insert or replace into filelists values(?,?,?,?,?)",
+            (r["guid"], r["site_id"], status, None if names is None else json.dumps(names[:500], ensure_ascii=False), time.time()))
+        try:
+            url = check_download_url(r["download_url"])
+        except Refused:
+            save("skipped"); c.commit()
+            continue
+        if made:
+            time.sleep(random.uniform(*FILE_GAP))
+        made += 1
+        rc, code, body, loc = prowlarr_fetch(url)
+        if rc == 0 and code == "200" and body.startswith(b"d") and b"4:info" in body:
+            try:
+                save("ok", torrent_names(body))
+            except Exception:
+                save("bad")
+        elif code in ("301", "302", "303", "307", "308") and MAGNET_RX.match(loc):
+            save("magnet")                              # a magnet carries no file list
+        else:
+            save("error")
+            dead.add(r["site_id"])
+        c.commit()
+        print(f"  {r['site']}: read one file list ({c.execute('select status from filelists where guid=? and site_id=?', (r['guid'], r['site_id'])).fetchone()[0]})")
+    return made
+
 def show_terms(c, sh, site_id):
     base = json.loads(sh["terms"])
     extra = [r[0] for r in c.execute("select term from fetches where show_id=? and site_id=?", (sh["id"], site_id))
@@ -311,7 +392,7 @@ def cmd_refresh(a, c):
     for st in sites:
         if st["id"] in dead:
             print(f"  {st['name']}: Prowlarr has it disabled after failures; skipped this run")
-    first = True
+    first = not probe_files(c, shows, set(dead))
     for sh in shows:
         add_narrowed(c, sh)
         for st in sites:
@@ -410,8 +491,11 @@ def coverage(c, sh):
     aired = {i + 1 for i, e in enumerate(eps) if e.get("airDateUtc") and e["airDateUtc"] <= now}
     have = {i + 1 for i, e in enumerate(eps) if e["hasFile"]}
     cov, unclear = defaultdict(lambda: defaultdict(list)), defaultdict(list)
+    files = {(f["site_id"], f["guid"]): json.loads(f["names"])
+             for f in c.execute("select site_id, guid, names from filelists where status='ok'")}
     for r in c.execute("select r.*, s.name site from releases r join sites s on s.id=r.site_id where show_id=?", (sh["id"],)):
-        n = parse(r["title"], lengths)
+        names = files.get((r["site_id"], r["guid"]))
+        n = (files_eps(names, r["title"], lengths) if names else None) or parse(r["title"], lengths)
         if n is None:
             unclear[r["site"]].append(dict(r))
             continue
@@ -671,6 +755,22 @@ def torrent_bytes(body):
     info = _bdecode(body)[0][b"info"]
     return info[b"length"] if b"length" in info else sum(f[b"length"] for f in info[b"files"])
 
+def torrent_names(body):
+    """Video file names (no folders) a .torrent lists; a v2-only torrent yields none."""
+    info = _bdecode(body)[0][b"info"]
+    files = info.get(b"files") or [{b"path": [info[b"name"]]}]
+    names = [(f.get(b"path.utf-8") or f[b"path"])[-1].decode("utf-8", "replace") for f in files]
+    return [n for n in names if VIDEO.search(n)]
+
+def prowlarr_fetch(url):
+    """GET a stored download link through Prowlarr, the way an *arr grab does. -> (rc, code, body, redirect)."""
+    rc, out = docker_curl("prowlarr", ["-s", "-m", "60", "--max-redirs", "0", "--max-filesize", "5M", "-o", "-",
+                                       "-w", "\n%{http_code} %{redirect_url}",
+                                       url + ("&" if "?" in url else "?") + "apikey=" + _key("prowlarr")], timeout=90)
+    body, _, tail = out.rpartition(b"\n")
+    code, _, loc = tail.decode(errors="replace").partition(" ")
+    return rc, code, body, loc.strip()
+
 def docker_curl(ctr, args, stdin=None, timeout=90):
     """The only place a write goes through: `docker exec [-i] <ctr> curl <args>`. Returns (returncode, stdout)."""
     cmd = ["docker", "exec"] + (["-i"] if stdin is not None else []) + [ctr, "curl"] + list(args)
@@ -714,12 +814,7 @@ def dispatch(c, g):
         url = check_download_url(rel["download_url"])
     except Refused as e:
         return "failed", str(e)
-    key = _key("prowlarr")
-    rc, out = docker_curl("prowlarr", ["-s", "-m", "60", "--max-redirs", "0", "--max-filesize", "5M", "-o", "-",
-                                       "-w", "\n%{http_code} %{redirect_url}",
-                                       url + ("&" if "?" in url else "?") + "apikey=" + key], timeout=90)
-    body, _, tail = out.rpartition(b"\n")
-    code, _, loc = tail.decode(errors="replace").partition(" ")
+    rc, code, body, loc = prowlarr_fetch(url)
     if rc != 0:
         return "failed", "could not fetch the link from Prowlarr"
     port = qb_port(qb)
@@ -1376,6 +1471,39 @@ def _selftest_limits():
         g.update(saved)
         subprocess.run = real_run
 
+def _selftest_probe():
+    """File-list probe: only pack-like titles, per-site daily cap, magnet/error handling, no sleeping."""
+    import tempfile
+    g = globals()
+    saved = {k: g[k] for k in ("DB", "prowlarr_fetch", "FILE_GAP")}
+    try:
+        g["DB"], g["FILE_GAP"] = Path(tempfile.mkdtemp()) / "p.db", (0, 0)
+        c = db()
+        c.execute("insert into sites values(1,'SiteA',0,0)"); c.execute("insert into sites values(2,'SiteB',0,0)")
+        dl = lambda i: f"http://localhost:9696/{i}/download?link=x"
+        for guid, site, title, seed in (("a1", 1, "Show S01 E01-E03 2160p", 9), ("a2", 1, "Show S01E05 2160p", 8),
+                                        ("a3", 1, "Show S01E06-E08 2160p", 7), ("a4", 1, "Show S01E09-E10", 6),
+                                        ("b1", 2, "Show S01 2160p", 5), ("b2", 2, "Show S01E11-E12", 4)):
+            c.execute("insert into releases values(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (guid, site, 7, title, 1, seed, "[]", None, None, dl(site), 0, 0))
+        tor = b"d4:infod5:filesld6:lengthi1e4:pathl15:Show.S01E01.mkveee4:name1:pee"
+        calls = []
+        def fake(url):
+            calls.append(url)
+            return (0, "302", b"", "magnet:?xt=urn:btih:" + "a" * 40) if "/2/" in url else (0, "200", tor, "")
+        g["prowlarr_fetch"] = fake
+        assert probe_files(c, [{"id": 7}], set()) == 4          # SiteA a1, a3 (cap 2), SiteB b1, b2; a2 is no pack
+        st = dict(c.execute("select guid, status from filelists").fetchall())
+        assert st == {"a1": "ok", "a3": "ok", "b1": "magnet", "b2": "magnet"}, st
+        assert json.loads(c.execute("select names from filelists where guid='a1'").fetchone()[0]) == ["Show.S01E01.mkv"]
+        g["prowlarr_fetch"] = lambda url: (0, "429", b"", "")
+        c.execute("delete from filelists where guid='b1'")
+        dead = set()
+        assert probe_files(c, [{"id": 7}], dead) == 1 and dead == {2}   # SiteA capped today; SiteB errors once, then left alone
+        assert c.execute("select status from filelists where guid='b1'").fetchone()[0] == "error"
+    finally:
+        g.update(saved)
+
 def _selftest_grab_basics():
     """pick ids, grab config defaults and the grabs/kv tables."""
     import tempfile
@@ -1874,6 +2002,10 @@ def selftest():
         "[示例剧][番外][01][2160]": None,
         "Example Show S00E03 1080p": None,
         "[示例剧][2160][07]": {7},
+        "Example Show 2026 S01 E01-E03 2160p WEB-DL": {1, 2, 3},
+        "Example Show 2026 S01E01-S01E03 2160p WEB-DL": {1, 2, 3},
+        "Example Show 2026 S01E01-E06 2160p WEB-DL": set(range(1, 7)),
+        "Example Show S02 E04-E05 1080p": {30, 31},
     }
     assert "apikey" not in strip_key("http://p:9696/1/download?apikey=abc&link=x") and strip_key(None) == ""
     bad = [(t, parse(t, L), want) for t, want in cases.items() if parse(t, L) != want]
@@ -1884,6 +2016,19 @@ def selftest():
     assert not relevant("Example Show's Romance S01 2025 2160p", ["Example Show"])
     assert relevant("示例剧.Example.Show.S01E01.2023.1080p", ["Example Show"])
     assert rng({1, 2, 3, 5, 7, 8}) == "1-3,5,7-8"
+    assert files_eps(["Show.S01E01.2160p.mkv", "Show.S01E02.2160p.mkv", "NCOP.mkv"], "Show S01 E01-E06", L) == {1, 2}
+    assert files_eps(["01.mp4", "02v2.mp4"], "示例剧 第二季 [01-02]", L) == {27, 28}
+    assert files_eps(["[GrpB][示例剧][03][1080P].mp4"], "示例剧 第3季", L) == {65}
+    assert files_eps(["Show.2160p.mkv"], "Show S01", L) is None           # no number: title decides
+    benc = lambda v: (b"i%de" % v if isinstance(v, int) else b"%d:%s" % (len(v), v) if isinstance(v, bytes)
+                      else b"l" + b"".join(map(benc, v)) + b"e" if isinstance(v, list)
+                      else b"d" + b"".join(benc(k) + benc(v[k]) for k in sorted(v)) + b"e")
+    t = benc({b"info": {b"name": b"pack", b"files": [{b"length": 1, b"path": [b"d", b"Show.S01E01.mkv"]},
+                                                      {b"length": 1, b"path": [b"info.nfo"]}]}})
+    assert torrent_names(t) == ["Show.S01E01.mkv"]
+    assert torrent_names(benc({b"info": {b"name": b"Show.S01E05.mp4", b"length": 9}})) == ["Show.S01E05.mp4"]
+    assert PACKISH.search("Show 2026 S01 E01-E03 2160p") and PACKISH.search("Show S01 2160p")
+    assert not PACKISH.search("Show 2026 S01E05 2160p WEB-DL H265")
     real_config = globals()["config"]
     globals()["config"] = lambda: {"sub_groups": {"ALPHA": "hard-chs"}}   # never read the live config
     try:
@@ -1898,6 +2043,7 @@ def selftest():
     finally:
         globals()["config"] = real_config
     _selftest_limits()
+    _selftest_probe()
     _selftest_grab_basics()
     _selftest_grab_request()
     _selftest_grab_dispatch()
