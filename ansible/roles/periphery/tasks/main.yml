@@ -29,6 +29,7 @@
     url: "{{ periphery_url }}"
     dest: /usr/local/bin/periphery
     checksum: sha256:{{ periphery_sha256 }}
+    timeout: 120 # the default 10 s timed out on CT 122 (the binary took about 18 s)
     owner: root
     group: root
     mode: "0755"
@@ -39,6 +40,7 @@
     url: "{{ periphery_sops_url }}"
     dest: /usr/local/bin/sops
     checksum: sha256:{{ periphery_sops_sha256 }}
+    timeout: 120
     owner: root
     group: root
     mode: "0755"
