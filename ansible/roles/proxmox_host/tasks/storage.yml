@@ -91,3 +91,12 @@
   ansible.builtin.copy:
     src: storage.cfg
     dest: /etc/pve/storage.cfg
+
+# The weekly guest dump (Sundays 01:00, stop mode, keeps 6 weekly, to the WD My Passport drive),
+# adopted as set in the web UI. jobs.cfg holds every scheduled job of the node; it has only this one.
+# Which guests it covers is the `vmid` line: CTs 120, 121, 122 and VMs 107, 401 are not in it.
+# /etc/pve is Proxmox's cluster filesystem: it sets owners and modes itself.
+- name: Proxmox backup job # noqa: risky-file-permissions
+  ansible.builtin.copy:
+    src: jobs.cfg
+    dest: /etc/pve/jobs.cfg
