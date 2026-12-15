@@ -82,7 +82,7 @@ The media stack on `vpn` (CT 118: the `vpn` WireGuard container, qBittorrent and
 
 - **What Ansible delivers:** `/root/docker-compose.yml` from `ansible/roles/vpn/files/` (as it ran on 2026-10-24, byte for byte; outside `stacks/` because a files-on-server folder holds only `komodo.toml`), and `/root/wireguard/config/wg0.conf` (the container's `/config/wg0.conf`) from `templates/wg0.conf.j2`. The keys and the tunnel address are `vpn_wg_*` in `host_vars/vpn/secrets.sops.yml`; the routes and the kill-switch in `PostUp`/`PreDown` are plain in the template.
 - **Changing them:** edit the file in git, then `ansible-playbook site.yml --tags vpn` from the laptop (a merge doesn't apply it). Then redeploy `vpn` in Komodo for a compose change, or restart the `vpn` container for a tunnel change (that restarts everything in its network too). An edit made on the machine is overwritten by the next `--tags vpn` run.
-- **Not in git:** `/root/.env` (flaresolverr's log settings, read by Compose), the apps' own config under `/root/<app>`, and the rest of `/root/wireguard/config` (`myannonymous.sh` is one of `base`'s secret files).
+- **Not in git:** the apps' own config under `/root/<app>`, and the rest of `/root/wireguard/config` (`myannonymous.sh` is one of `base`'s secret files).
 
 ## Monitoring: the telemetry agent
 
