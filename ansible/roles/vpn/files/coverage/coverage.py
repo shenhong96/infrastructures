@@ -659,7 +659,7 @@ def grab_check(c, show, pick, ignore_id=None):
                 if pick_id(r) == pick:
                     found.setdefault((r["site_id"], r["guid"]), (r, set()))[1].add(ep)
     if not found:
-        raise Refused("stale pick: that release is gone or changed; run missing again")
+        raise Refused("stale pick: that release is gone, changed, or not mapped to episodes (an unclear title); run missing again")
     rel, got = next(iter(found.values()))
     fills = sorted(got & (aired - have))
     if not fills:
@@ -1328,6 +1328,28 @@ def api_read(path, q):
             last = c.execute("select max(last_ok) from fetches").fetchone()[0]
             return json.dumps({"show": sh["title"], "id": sh["id"], "last_search_any_show": iso(last),
                                "sites": sites}, ensure_ascii=False)
+        if path == "/coverage/releases":
+            # Raw stored rows, biggest first, so the caller judges packs from size and title itself
+            # instead of trusting the title parser. Database only; no download_url, ever.
+            if not q.get("show"):
+                raise Refused("need ?show=")
+            try:
+                sh = show_row(c, q["show"])
+                site = site_row(c, q["site"])["id"] if q.get("site") else None
+                min_gb, limit = float(q.get("min_gb") or 0), min(max(int(q.get("limit") or 100), 1), 500)
+            except SystemExit as e:
+                raise Refused(str(e.code))
+            except ValueError:
+                raise Refused("min_gb must be a number and limit an integer")
+            rows = c.execute("select r.*, s.name site from releases r join sites s on s.id=r.site_id "
+                             "where r.show_id=? and (? is null or r.site_id=?) and coalesce(r.size,0)>=? "
+                             "order by coalesce(r.size,0) desc limit ?",
+                             (sh["id"], site, site, min_gb * 2**30, limit)).fetchall()
+            return json.dumps([{"site": r["site"], "title": clean(r["title"]),
+                                "size_gb": round((r["size"] or 0) / 2**30, 1), "seeders": r["seeders"],
+                                "flags": json.loads(r["flags"] or "[]"), "published": r["published"],
+                                "last_seen_days": int((time.time() - (r["last_seen"] or 0)) / 86400),
+                                "info_url": r["info_url"], "pick": pick_id(r)} for r in rows], ensure_ascii=False)
         what = path.rsplit("/", 1)[-1]
         if what in ("missing", "site", "gaps", "unclear"):
             if not q.get("show") or (what in ("site", "gaps") and not q.get("site")):
@@ -1530,6 +1552,11 @@ def _selftest_probe():
         s = json.loads(api_read("/coverage/status", {"show": "Show"}))
         assert s["sites"]["SiteA"]["last_search_ok"] and s["sites"]["SiteA"]["filelists"]["ok"]["releases"] == 2, s
         assert s["sites"]["SiteB"]["filelists"]["error"]["releases"] == 1 and s["sites"]["SiteB"]["last_search_ok"] is None
+        c.execute("update releases set size=? where guid='b1'", (60 * 2**30,)); c.commit()
+        rel = json.loads(api_read("/coverage/releases", {"show": "Show", "min_gb": "50"}))
+        assert [r["title"] for r in rel] == ["Show S01 2160p"] and rel[0]["size_gb"] == 60.0, rel
+        assert "download_url" not in rel[0] and re.fullmatch(r"[0-9a-f]{10}", rel[0]["pick"])
+        assert len(json.loads(api_read("/coverage/releases", {"show": "Show", "site": "SiteA"}))) == 4
     finally:
         g.update(saved)
 
