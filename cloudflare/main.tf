@@ -290,8 +290,7 @@ resource "cloudflare_zero_trust_access_application" "f" {
   app_launcher_visible      = false
   auto_redirect_to_identity = false
 
-  # Independent MFA: a hardware key (WebAuthn) after the email OTP. Needs MFA turned on
-  # for the Zero Trust organization (dashboard; that resource isn't in code).
+  # Require a security key (YubiKey) after the email login.
   mfa_config = {
     allowed_authenticators = ["security_key"]
   }
@@ -321,8 +320,7 @@ resource "cloudflare_zero_trust_access_application" "git" {
   app_launcher_visible      = false
   auto_redirect_to_identity = false
 
-  # Independent MFA: a hardware key (WebAuthn) after the email OTP. Needs MFA turned on
-  # for the Zero Trust organization (dashboard; that resource isn't in code).
+  # Require a security key (YubiKey) after the email login.
   mfa_config = {
     allowed_authenticators = ["security_key"]
   }
@@ -351,3 +349,25 @@ output "tunnel_token_oracle_account_one" {
 }
 
 # kasm Access app: deliberately left out of code (live in the dashboard only).
+
+import {
+  to = cloudflare_zero_trust_organization.this
+  id = var.account_id
+}
+
+# Zero Trust organization: account-wide Access settings. Values match live except MFA.
+resource "cloudflare_zero_trust_organization" "this" {
+  account_id                                  = var.account_id
+  name                                        = "ahlooii.cloudflareaccess.com"
+  auth_domain                                 = "ahlooii.cloudflareaccess.com"
+  deny_unmatched_requests                     = false
+  deny_unmatched_requests_exempted_zone_names = []
+
+  # Lets apps require MFA (the apps opt in with mfa_config); not forced on every app.
+  mfa_configuration_allowed = true
+  mfa_required_for_all_apps = false
+  mfa_config = {
+    allowed_authenticators = ["security_key"]
+    session_duration       = "24h"
+  }
+}
