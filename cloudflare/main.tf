@@ -290,6 +290,12 @@ resource "cloudflare_zero_trust_access_application" "f" {
   app_launcher_visible      = false
   auto_redirect_to_identity = false
 
+  # Independent MFA: a hardware key (WebAuthn) after the email OTP. Needs MFA turned on
+  # for the Zero Trust organization (dashboard; that resource isn't in code).
+  mfa_config = {
+    allowed_authenticators = ["security_key"]
+  }
+
   policies = [{
     name       = "Email OTP auth"
     decision   = "allow"
@@ -314,6 +320,12 @@ resource "cloudflare_zero_trust_access_application" "git" {
   skip_interstitial         = true
   app_launcher_visible      = false
   auto_redirect_to_identity = false
+
+  # Independent MFA: a hardware key (WebAuthn) after the email OTP. Needs MFA turned on
+  # for the Zero Trust organization (dashboard; that resource isn't in code).
+  mfa_config = {
+    allowed_authenticators = ["security_key"]
+  }
 
   policies = [{
     name       = "Email OTP auth"
