@@ -44,7 +44,7 @@ services:
       options: {max-size: 10m, max-file: "3"}
 
   core:
-    image: ghcr.io/moghtech/komodo-core:2.2.0@sha256:7afbcfa99674bf3f51539ec3aa7235795e9b994af9b7099a6c4c654d5d8a5b6b
+    image: ghcr.io/moghtech/komodo-core:2.4.0@sha256:696ccc8a657c7ebb1020ef3adfd4c02e360f11bd9f58867b01adc36c6bd871aa
     container_name: komodo-core
     labels:
       komodo.skip: "true"
