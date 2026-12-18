@@ -1,8 +1,9 @@
 terraform {
+  required_version = ">= 1.8" # cross-type moved blocks
   required_providers {
     cloudflare = {
       source  = "cloudflare/cloudflare"
-      version = "4.13.0"
+      version = "5.30.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -13,7 +14,7 @@ terraform {
   backend "remote" {
     organization = "ahlooii"
     workspaces {
-      name = "cloudflare"
+      name = "infrastructure"
     }
   }
 }
