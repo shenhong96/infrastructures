@@ -101,7 +101,7 @@ resource "cloudflare_dns_record" "dns" {
   name     = each.value.name == "@" || each.value.name == var.zone ? var.zone : "${each.value.name}.${var.zone}"
   content  = each.value.value
   type     = each.value.type
-  ttl      = 300 # the module's default_ttl
+  ttl      = 1 # automatic; live value (the module passed ttl = null)
   proxied  = each.value.proxied
   priority = each.value.priority
 }
