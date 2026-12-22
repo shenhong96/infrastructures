@@ -113,6 +113,23 @@ services:
     command: -config.file=/etc/loki/loki-config.yaml
     labels: ["homelab.logs=false"] # Alloy on this CT would ship Loki's own errors back into Loki
 
+  # Hermes' read-only door to the journal in Loki, secrets scrubbed (logdoor/logdoor.py). Reached only
+  # through the host gateway's /logs/ route (stacks/host-monitoring/readonly-proxy). Holds no credentials.
+  logdoor:
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: logdoor
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["python3", "-I", "/app/logdoor.py"]
+    volumes:
+      - ./logdoor/logdoor.py:/app/logdoor.py:ro
+    ports:
+      - "192.168.9.162:3110:3110"
+    depends_on: [loki]
+
   # Scrutiny's web side and its InfluxDB, split out of the host's omnibus image (the collector stays on the
   # host, next to the disks). Data copied from the host's /opt/scrutiny at the move. The InfluxDB is the
   # omnibus's own 2.2 with its config.yaml, so the paths and the default token are unchanged.

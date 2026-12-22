@@ -1,4 +1,4 @@
-# Door for Hermes (Oracle VM): GET on six Prometheus query paths, an off-by-default route to
+# Door for Hermes (Oracle VM): GET on six Prometheus query paths, scrubbed journal lines (/logs/), an off-by-default route to
 # the homepage, the episode-coverage API (GET, plus POST on exactly five paths; its
 # limits live in the API itself) and the diag app API (GET only). Everything else is 403.
 # Written as JSON for Alloy.
@@ -16,6 +16,7 @@ map $uri $log_uri {
     "~^/api/v1/"               $uri;
     "~^/homepage/"             $uri;
     "~^/coverage/"             $uri;
+    "~^/logs/v1/(units|lines)$" $uri;
     "~^/diag/"                 "/diag/$diag_app/[path withheld]";
 }
 
@@ -74,6 +75,11 @@ server {
     location /coverage/ {
         proxy_read_timeout 120s;
         proxy_pass http://192.168.9.156:8795;
+    }
+
+    # Journal lines from Loki, secrets scrubbed (logdoor on CT 122). GET only ($method_ok).
+    location /logs/ {
+        proxy_pass http://192.168.9.162:3110;
     }
 
     # diag app API (CT 121, on demand). The host's wake socket starts the CT; the first request
