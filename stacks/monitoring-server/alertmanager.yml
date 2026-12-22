@@ -13,19 +13,9 @@ route:
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 5m
-    - matchers: ['tier="warn"']
-      receiver: hermes
-      group_wait: 2m
-    - matchers: ['severity="warning"']
-      receiver: hermes
-      group_wait: 2m
-    # The receiver persists and batches low-priority alerts for a daily digest.
-    - receiver: hermes
-      # Keep webhook groups small; the receiver builds the daily batch.
-      group_by: ['...']
-      group_wait: 30s
-      group_interval: 5m
-      repeat_interval: 24h
+    # Everything else goes to `digest` (no integration): nothing is pushed.
+    # Hermes pulls firing alerts on demand via ALERTS{} on the Prometheus door
+    # (owner, 2026-12-22).
 receivers:
   - name: digest
   - name: hermes
