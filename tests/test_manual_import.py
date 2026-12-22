@@ -75,6 +75,12 @@ class Mapping(unittest.TestCase):
             "Show S01 E05.mkv": "S01E05",
             "第05集.mp4": "S01E05",
             "Show.S01E01-E02.mkv": "S01E01+S01E02",
+            "Show.S01E01E02.mkv": "S01E01+S01E02",
+            "Show/Season 2/E01-E02.mkv": "S02E01+S02E02",
+            "Show.S02E05-1080p.mkv": "S02E05",
+            "Show.EP07.2160p.mkv": "S01E07",
+            "Specials/Show.S00E03.mkv": "S00E03",
+            "Trailer Town S01E05.mkv": "S01E05",
             "Show.S01E52--54.mkv": "S01E52+S02E01+S02E02",
             "Show.S00E02.OVA.mkv": "S00E02",
         }.items():
@@ -85,7 +91,10 @@ class Mapping(unittest.TestCase):
         two = {1: 52, 2: 26}
         for rel in ("Show.OVA1.mkv", "Show/Sample/Show.S01E05.mkv", "Show.S01E05.sample.mkv", "Show NCOP1.mkv",
                     "Show.Movie.2019.mkv", "Show.S01E99.mkv", "Show.S03E05.mkv", "Show.S02E30.mkv", "Show S01-S02/03.mkv",
-                    "Show/Specials/01.mkv", "Show.S01E50-E90.mkv", "Show.S01E05-E1800.mkv"):
+                    "Show/Specials/01.mkv", "Show.S01E50-E90.mkv", "Show.S01E05-E1800.mkv",
+                    "Show/Extras/Show.S01E01.mkv", "Show.S01E01.Trailer.mkv", "Show.S01E02-S02E03.mkv",
+                    "Show.S01.S02E03.mkv", "Show.S01E03-E01.mkv", "Show.S01E01E03.mkv", "Show.S01E05.5.mkv",
+                    "Show.S01E01.S01E02.mkv"):
             with self.subTest(rel=rel):
                 self.assertIsNone(self.one(rel, two, specials=3))
 
@@ -102,6 +111,26 @@ class Mapping(unittest.TestCase):
         eps[3]["absoluteEpisodeNumber"] = 9                       # TVDB and air order disagree
         eps[4]["absoluteEpisodeNumber"] = 4
         self.assertIsNone(self.map(["Show - 04.mkv"], {}, eps=eps)["Show - 04.mkv"])
+
+        eps = episodes_of({1: 5})
+        eps[3]["absoluteEpisodeNumber"] = 9                       # no reverse match for 4 is not agreement
+        self.assertIsNone(self.map(["Show - 04.mkv"], {}, eps=eps)["Show - 04.mkv"])
+
+    def review(self, rels, eps, *corrections, **items):
+        files = [("/data/downloads/" + r, r) for r in rels]
+        entries = manual_import.propose(files, {p: scan_item(p, **items.get(r, {})) for p, r in files}, eps, 124, NAMES)
+        return manual_import.summarize(manual_import.correct(entries, list(corrections), eps, 124), eps, 124)
+
+    def test_review_shows_exactly_what_the_command_holds(self):
+        eps = episodes_of({1: 5, 2: 5})
+        self.assertEqual(self.review(["Show.S01E01-E03.mkv"], eps, {"files": "0", "episodes": ["S01E01", "S02E04", "S01E03"]}),
+                         ["S01E01+S02E04+S01E03 ← Show.S01E01-E03.mkv (Hermes' correction)"])
+        self.assertEqual(self.review(["Other/01.mkv"], eps, {"files": "0", "start": "S01E01"},
+                                     **{"Other/01.mkv": {"series": {"id": 9, "title": "Wrong"}}}),
+                         ["S01E01 ← Other/01.mkv (Hermes' correction; Sonarr reads this as another show: Wrong)"])
+        rels = [f"Show.S02E0{n}.mkv" for n in (1, 3)] + ["Show.S02E02.Fan Cut.mkv"]
+        self.assertEqual(len(self.review(rels, eps)), 3)
+        self.assertEqual(self.review([f"[G] Show - 0{n} [{n}A{n}B3C4D].mkv" for n in (1, 2, 3)], eps)[0][:20], "S01E01–S01E03 ← 3 fi")
 
     def test_720_file_nested_pack_maps_completely_and_reviews_briefly(self):
         seasons = {i: 72 for i in range(1, 11)}
@@ -174,9 +203,10 @@ class Collect(unittest.TestCase):
                 self.collect(**kwargs)
 
     def test_paths_stay_inside_the_download_root(self):
-        for name in ("../../etc/x.mkv", "../media/Other/x.mkv"):
+        for name in ("../../etc/x.mkv", "../media/Other/x.mkv", "/downloads/other/S01E01.mkv", "a/./S01E01.mkv", "a//b.mkv"):
             with self.subTest(name=name), self.assertRaises((ValueError, coverage.Refused)):
                 self.collect([{"name": name}])
+            self.assertEqual(self.folders, [])              # refused before Sonarr is asked to look anywhere
         for path in ("/etc/passwd", "/data/downloads-evil/x.mkv", "/data/downloads", "relative.mkv", "/data/downloads/x\0.mkv",
                      "/data/downloads/../downloads/x.mkv"):
             with self.subTest(path=path), self.assertRaises(ValueError):
@@ -187,9 +217,10 @@ class Collect(unittest.TestCase):
             manual_import.check_path("/data/media/Show/x.mkv", "/data/media/Show", "/data")
 
     def test_size_probe_parses_odd_names_and_missing_files(self):
-        out = SimpleNamespace(stdout="12\t/data/a\nb.mkv\0" "7\t/data/c\td.mkv\0")
-        with patch.object(coverage.subprocess, "run", return_value=out) as run:
-            self.assertEqual(coverage.import_sizes(["/data/a\nb.mkv", "/data/c\td.mkv", "/gone"]),
+        out = [SimpleNamespace(stdout="/data/a\nb.mkv\0/data/c\td.mkv\0/outside/x.mkv\0"),
+               SimpleNamespace(stdout="12\t/data/a\nb.mkv\0" "7\t/data/c\td.mkv\0" "7\t/data/link/x.mkv\0")]
+        with patch.object(coverage.subprocess, "run", side_effect=out) as run:
+            self.assertEqual(coverage.import_sizes(["/data/a\nb.mkv", "/data/c\td.mkv", "/gone", "/data/link/x.mkv"]),
                              {"/data/a\nb.mkv": 12, "/data/c\td.mkv": 7})
         self.assertNotIn("shell", run.call_args.kwargs)
 
@@ -307,9 +338,9 @@ class ManualImportWorkflow(unittest.TestCase):
         self.assertLess(len(json.dumps(body)), 4096)        # the proxy's body limit
         gid = self.request(body)
         self.announce()
-        text = self.messages[0][1]["text"]
+        text = "\n".join(m["text"] for _, m in self.messages)
         self.assertIn("Skipped 1 — skipped on request: Bonus.mkv", text)
-        self.assertIn("S01E11 ← 01 Title.mkv (Hermes' correction)", text)
+        self.assertIn("S01E11 ← Pack/01 Title.mkv (Hermes' correction)", text)
         self.tap(gid)
         self.assertEqual([f["episodeIds"][0] for f in self.post_calls[0]["files"]], list(range(1011, 1071)))
 
@@ -358,6 +389,35 @@ class ManualImportWorkflow(unittest.TestCase):
         self.request(body)
         with self.assertRaisesRegex(coverage.Refused, "preview again"):
             self.request(body)
+
+    def test_one_preview_makes_one_request_and_a_failed_one_can_be_corrected(self):
+        body = self.body()
+        nested = []
+        def racing(paths):
+            with self.assertRaisesRegex(coverage.Refused, "used"):
+                coverage.api_write("/coverage/manual-import/request", body)
+            nested.append(1)
+            return {p: 1234 for p in paths}
+        with self.assertRaisesRegex(coverage.Refused, "bad file selection"):
+            self.request({**body, "corrections": [{"files": "99", "skip": True}]})
+        with patch.object(coverage, "import_sizes", racing):
+            self.request(body)
+        self.assertEqual((nested, self.rows()), ([1], 1))
+
+    def test_a_stale_scan_is_dropped(self):
+        body, self.sizes = self.body(), {}
+        with self.assertRaisesRegex(coverage.Refused, "preview again"):
+            self.request(body)
+        self.assertEqual(coverage.IMPORT_SCANS, {})
+
+    def test_scan_memory_is_bounded_and_a_failed_start_blocks_nothing(self):
+        for i in range(12):
+            self.preview(download_id=f"{i:040x}")
+        self.assertLessEqual(len(coverage.IMPORT_SCANS), coverage.IMPORT_KEEP + 1)
+        with patch.object(coverage.threading.Thread, "start", side_effect=RuntimeError("no threads")), \
+             self.assertRaisesRegex(coverage.Refused, "could not start"):
+            self.preview()
+        self.assertEqual(self.preview()["status"], "ready")
 
     def test_nothing_missing_is_refused_with_the_reason(self):
         for e in self.episodes:
@@ -444,8 +504,8 @@ class ManualImportWorkflow(unittest.TestCase):
             if len(calls) == 2:                             # a retry must not resend pages already delivered
                 raise RuntimeError("Telegram unavailable")
             return self.telegram(method, **params)
-        with patch.object(coverage, "tg", flaky), self.assertRaises(RuntimeError):
-            self.announce()
+        with patch.object(coverage, "tg", flaky):
+            self.announce()                                 # logged, not raised: taps must still be polled
         self.tap(gid)
         self.assertIsNone(self.row(gid)["msg_id"])
         self.announce()

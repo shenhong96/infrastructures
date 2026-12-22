@@ -10,10 +10,16 @@ from pathlib import Path
 
 HASH_RE = re.compile(r"[0-9a-fA-F]{40}")
 LABEL_RE = re.compile(r"S(\d{1,4})E(\d{1,4})", re.I)
+NO_NUMBER = "no episode number in the name"
 RELEASE_TYPES = {"unknown", "singleEpisode", "multiEpisode", "seasonPack"}
 VIDEO = re.compile(r"\.(mkv|mp4|m4v|avi|ts|m2ts|webm|mov|flv|rmvb|wmv|mpg|mpeg)$", re.I)
 SAMPLE = re.compile(r"(?:^|[\s._\[(-])sample(?:$|[\s._\])-])", re.I)
 SEASON_RANGE = re.compile(r"\bS\d{1,2}\s*[-+~]\s*S?\d{1,2}\b|\bSeasons?\s*\d{1,2}\s*[-+~&]\s*\d{1,2}|第\s*\S{1,3}\s*[-~至到]\s*\S{1,3}\s*季", re.I)
+
+EXTRAS_DIR = re.compile(r"(?:extras?|specials?|featurettes?|trailers?|bonus|menus?|sps?|ovas?|oads?|ncop|nced|samples?)", re.I)
+# One whole marker: "S01E05", "E05-07", "S01E01E02", "S01E01-S01E03". The groups are read again for numbers.
+MARKER = re.compile(r"(?<![A-Za-z0-9])(?:S\d{1,2})?EP?\d{1,4}(?:\s?-?\s?(?:S\d{1,2})?EP?\d{1,4})*(?:-\d{1,4}(?![\dpi]))?(?![A-Za-z\d])", re.I)
+SEASONS = re.compile(r"\bS(\d{1,2})(?=E|\b)|\bSeason\s*(\d{1,2})|第\s*(\d{1,2})\s*季", re.I)
 
 
 class SonarrRefused(Exception):
@@ -72,9 +78,25 @@ class Layout:
         """Air order and TVDB's own absolute number must agree when both exist."""
         air = self.regular[n - 1] if 0 < n <= len(self.regular) else None
         tvdb = self.absolute.get(n, [])
-        if len(tvdb) > 1 or (tvdb and air is not tvdb[0]):
+        if len(tvdb) > 1 or (tvdb and air is not tvdb[0]) or (air and air.get("absoluteEpisodeNumber") not in (None, n)):
             return None
         return air
+
+
+def _marker(stem):
+    """(first, last, end position) of the one episode marker, None if there is none, or a skip reason."""
+    found = list(MARKER.finditer(stem))
+    if not found:
+        return None
+    if len({m[0].lower() for m in found}) > 1:
+        return "more than one episode marker in the name"
+    m = found[0]
+    nums = [int(n) for n in re.findall(r"(?:EP?|-)(\d{1,4})", m[0], re.I)]
+    if nums != sorted(set(nums)) or ("-" not in m[0] and nums[-1] - nums[0] != len(nums) - 1):
+        return "episode range in the name is unclear"
+    if re.match(r"\.\d(?!\d)", stem[m.end():]):
+        return "half episode: needs a correction"
+    return nums[0], nums[-1], m.end()
 
 
 def read_name(rel, names):
@@ -82,24 +104,32 @@ def read_name(rel, names):
     parts = rel.split("/")
     def tidy(t):
         t = re.sub(r"-{2,}", "-", t.replace("_", " "))
-        t = re.sub(r"\b(S\d{1,2})[\s.]*-?[\s.]*(E\d)", r"\1\2", t, flags=re.I)      # "S01.E05", "S01 - E05"
+        t = re.sub(r"\b(S\d{1,2})[\s.]*-?[\s.]*(EP?\d)", r"\1\2", t, flags=re.I)   # "S01.E05", "S01 - E05"
         t = re.sub(r"\b(\d{1,2})x(\d{2,3})\b", r"S\1E\2", t)                        # "1x05"
         return re.sub(r"(\d)v\d\b", r"\1", t)                                       # "05v2"
-    stem = tidy(parts[-1].rsplit(".", 1)[0]).strip()
-    if any(SAMPLE.search(p) for p in (parts[-1].rsplit(".", 1)[0], *parts[:-1])):
+    raw, folders = parts[-1].rsplit(".", 1)[0], parts[:-1]
+    stem = tidy(raw).strip()
+    if any(SAMPLE.search(p) for p in (raw, *folders)):
         return "sample"
-    explicit = re.search(r"\bS\d{1,2}E\d", stem, re.I)
-    if names.special.search(stem) and not re.search(r"\bS00E\d", stem, re.I):
+    mark = _marker(stem)
+    if isinstance(mark, str):
+        return mark
+    special = bool(re.search(r"\bS00E", stem, re.I))
+    if names.special.search(stem) and not special:
         return "special: needs a correction"
-    if not explicit and names.extra.search(stem):
+    if not special and any(EXTRAS_DIR.fullmatch(tidy(f).strip()) for f in folders):
+        return "inside a specials/extras folder: needs a correction"
+    if names.extra.search(stem[mark[2]:] if mark else stem):
         return "looks like an extra (opening, ending, preview)"
-    ep = names.episodes(stem)
+    if len({int(next(filter(None, m))) for m in SEASONS.findall(stem)}) > 1:
+        return "more than one season in the name"
+    ep = mark[:2] if mark else names.episodes(stem)
     if ep is None and re.fullmatch(r"\d{1,4}", stem):
         ep = (int(stem), int(stem))
     if ep is None:
-        return "no episode number in the name"
+        return NO_NUMBER
     season = names.season(stem)
-    for folder in reversed(parts[:-1]) if season is None else ():
+    for folder in reversed(folders) if season is None else ():
         folder = tidy(folder)
         if SEASON_RANGE.search(folder):
             return (*ep, None, True)
@@ -145,7 +175,7 @@ def propose(files, scanned, episodes, series_id, names):
     layout, entries = Layout(episodes, series_id), []
     for path, rel in sorted(dict(files).items(), key=lambda f: natural(f[1])):
         item = scanned.get(path)
-        e = {"path": path, "rel": rel, "ids": [], "num": None, "skip": None, "fixed": False, "item": item}
+        e = {"path": path, "rel": rel, "ids": [], "num": None, "skip": None, "fixed": False, "doubt": None, "item": item}
         entries.append(e)
         if item is None or _blocker(item):
             e["item"], e["skip"] = None, _blocker(item) if item else "Sonarr does not list this file"
@@ -159,11 +189,11 @@ def propose(files, scanned, episodes, series_id, names):
         theirs = [] if other else [x.get("id") for x in item.get("episodes") or [] if isinstance(x, dict)]
         theirs = [layout.id[i] for i in theirs if i in layout.id]
         if other:
-            got = f"Sonarr reads this as another show: {suggested.get('title')}"
-        elif read == "no episode number in the name" and theirs:
+            got = e["doubt"] = f"Sonarr reads this as another show: {suggested.get('title')}"
+        elif read == NO_NUMBER and theirs:
             got = theirs
         elif not isinstance(got, str) and theirs and {x["id"] for x in theirs} != {x["id"] for x in got}:
-            got = f"name reads {'+'.join(map(label, got))}, Sonarr reads {'+'.join(map(label, theirs))}"
+            got = e["doubt"] = f"name reads {'+'.join(map(label, got))}, Sonarr reads {'+'.join(map(label, theirs))}"
         if not isinstance(got, str) and any(x.get("hasFile") is not False for x in got):
             got = f"{'+'.join(map(label, got))} already has a file"
         if isinstance(got, str):
@@ -246,32 +276,39 @@ def correct(entries, corrections, episodes, series_id):
     return entries
 
 
+def _follows(a, b):
+    """Two paths are the same but for the episode number (and a CRC tag), so one line may stand for both."""
+    ta, tb = (re.split(r"(\d+)", re.sub(r"\[[0-9A-Fa-f]{8}\]", "", e["rel"])) for e in (a, b))
+    pairs = set(zip(a["num"], b["num"]))
+    return len(ta) == len(tb) and all(x == y or (i % 2 and (int(x), int(y)) in pairs) for i, (x, y) in enumerate(zip(ta, tb)))
+
+
 def summarize(entries, episodes, series_id):
-    """Review lines. A run of files collapses only while name, season and numbering all advance together."""
+    """Review lines. Files share a line only when path, season and numbering all advance together."""
     layout, runs = Layout(episodes, series_id), []
-    lead = lambda t: re.split(r"\d", t)[0]
     for e in sorted((e for e in entries if e["ids"]), key=lambda e: min(natural(label(layout.id[i])) for i in e["ids"])):
         eps = [layout.id[i] for i in e["ids"]]
-        a, b = eps[0], eps[-1]
-        plain = (e["num"] and b["episodeNumber"] - a["episodeNumber"] == e["num"][1] - e["num"][0] == len(eps) - 1
-                 and a["seasonNumber"] == b["seasonNumber"])
-        key = (a["seasonNumber"], a["episodeNumber"] - e["num"][0], e["fixed"],
-               lead(posixpath.basename(e["rel"])), lead(posixpath.dirname(e["rel"]))) if plain else None
-        if key and runs and runs[-1]["key"] == key and runs[-1]["b"]["episodeNumber"] + 1 == a["episodeNumber"]:
-            runs[-1]["b"] = b
-            runs[-1]["files"].append(e)
+        a = eps[0]
+        straight = all((x["seasonNumber"], x["episodeNumber"]) == (a["seasonNumber"], a["episodeNumber"] + n) for n, x in enumerate(eps))
+        plain = straight and e["num"] and e["num"][1] - e["num"][0] == len(eps) - 1
+        key = (a["seasonNumber"], a["episodeNumber"] - e["num"][0], e["fixed"], e["doubt"]) if plain else None
+        last = runs[-1] if runs else None
+        if key and last and last["key"] == key and last["b"]["episodeNumber"] + 1 == a["episodeNumber"] and _follows(last["files"][-1], e):
+            last["b"] = eps[-1]
+            last["files"].append(e)
         else:
-            runs.append({"key": key, "a": a, "b": b, "files": [e], "eps": eps})
+            runs.append({"key": key, "a": a, "b": eps[-1], "files": [e], "eps": eps, "straight": straight})
     lines = []
     for r in runs:
-        files, first = r["files"], posixpath.basename(r["files"][0]["rel"])
-        by = " (Hermes' correction)" if files[0]["fixed"] else ""
+        files, span = r["files"], f"{label(r['a'])}–{label(r['b'])}"
+        name = lambda e: e["rel"] if e["fixed"] else posixpath.basename(e["rel"])
+        note = " (Hermes' correction" + (f"; {files[0]['doubt']}" if files[0]["doubt"] else "") + ")" if files[0]["fixed"] else ""
         if len(files) == 1:
-            to = "+".join(map(label, r["eps"])) if r["key"] is None or r["a"] is r["b"] else f"{label(r['a'])}–{label(r['b'])}"
-            lines.append(f"{to} ← {first}{by}")
+            to = span if r["straight"] and len(r["eps"]) > 1 else "+".join(map(label, r["eps"]))
+            lines.append(f"{to} ← {name(files[0])}{note}")
         else:
-            lines.append(f"{label(r['a'])}–{label(r['b'])} ← {len(files)} files numbered {files[0]['num'][0]}–{files[-1]['num'][1]}{by}: "
-                         f"{first} … {posixpath.basename(files[-1]['rel'])}")
+            lines.append(f"{span} ← {len(files)} files numbered {files[0]['num'][0]}–{files[-1]['num'][1]}{note}: "
+                         f"{name(files[0])} … {name(files[-1])}")
     return lines
 
 

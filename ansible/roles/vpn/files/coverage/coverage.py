@@ -854,6 +854,8 @@ IMPORT_VALIDATION_SECONDS = 75   # plus subprocess grace stays below the proxy's
 IMPORT_WAIT = 45              # a preview answers "scanning" after this; the scan goes on in the background
 IMPORT_FOLDER_TIMEOUT = 1800  # Sonarr needs about 3 min for 700 files in one folder
 IMPORT_SCANS = {}             # (series id, hashes) -> job; API process only, lost on restart by design
+IMPORT_KEEP = 5               # finished scans kept in memory, on top of the one running
+IMPORT_PAGES_TICK = 10        # review pages sent per bot tick, so taps are still read in between
 IMPORT_LOCK = threading.Lock()
 
 def import_root():
@@ -894,10 +896,12 @@ def import_torrent(h):
     raise Refused(f"torrent {h[:8]} is not in qBittorrent" + (f" ({down} client(s) did not answer)" if down else ""))
 
 def import_sizes(paths):
-    """{path: size} as Sonarr's container sees them; a missing file is absent."""
-    out = subprocess.run(["docker", "exec", "-i", "sonarr", "xargs", "-0", "stat", "--printf=%s\\t%n\\0", "--"],
-                         input="\0".join(paths) + "\0", capture_output=True, text=True, timeout=60).stdout
-    return {n: int(s) for s, _, n in (x.partition("\t") for x in out.split("\0") if x)}
+    """{path: size} as Sonarr's container sees them. A missing file, or one reached through a symlink, is absent."""
+    def run(*cmd):
+        return subprocess.run(["docker", "exec", "-i", "sonarr", "xargs", "-0", *cmd, "--"], input="\0".join(paths) + "\0",
+                              capture_output=True, text=True, timeout=60).stdout.split("\0")
+    real = set(run("realpath", "-z"))
+    return {n: int(s) for s, _, n in (x.partition("\t") for x in run("stat", "--printf=%s\\t%n\\0") if x) if n in real}
 
 def import_collect(series, hashes):
     """Slow part of a preview, read only: torrent file lists, then Sonarr's scan of just those folders."""
@@ -913,13 +917,16 @@ def import_collect(series, hashes):
             if not manual_import.VIDEO.search(f["name"]):
                 other.add(posixpath.splitext(f["name"])[1].lower()[:8])
                 continue
+            if f["name"].startswith("/") or {"..", ".", ""} & set(f["name"].split("/")):
+                raise Refused("this torrent has an unsafe file name")
             path = import_translate(posixpath.join(t["save_path"], f["name"]), mounts, sonarr_mounts)
             if not path:
                 raise Refused("Sonarr's container has no mount that contains this torrent")
             path = manual_import.check_path(path, series["path"], import_root())
             files.append((path, f["name"]))
             # Scan the torrent's own top folder or file, never a download folder it shares with others.
-            targets.add(path[:len(path) - len(posixpath.normpath(f["name"]))] + posixpath.normpath(f["name"]).split("/")[0])
+            targets.add(manual_import.check_path(path[:len(path) - len(f["name"])] + f["name"].split("/")[0],
+                                                 series["path"], import_root()))
     if not files:
         raise Refused("no video files in this download" + (f"; it holds {', '.join(sorted(other)[:8])}" if other else ""))
     wanted, scanned = {p for p, _ in files}, {}
@@ -929,7 +936,8 @@ def import_collect(series, hashes):
         for item in items if isinstance(items, list) else []:
             path = posixpath.normpath(str(item.get("path")))
             if path in wanted:
-                scanned[path] = item
+                scanned[path] = {k: item.get(k) for k in ("size", "series", "episodes", "quality", "languages",
+                                                          "releaseGroup", "indexerFlags", "releaseType")}
     if not scanned:
         raise Refused(f"Sonarr sees none of the {len(wanted)} video files; check that its container can read them")
     episodes = import_sonarr(f"/episode?seriesId={series['id']}") or []
@@ -964,12 +972,20 @@ def import_preview(q):
                 raise Refused("another import scan is running; try again in a minute")
             job = IMPORT_SCANS[key] = {"id": secrets.token_urlsafe(9), "series": series, "hashes": hashes,
                                        "error": None, "done": threading.Event()}
-            threading.Thread(target=import_job, args=(job,), daemon=True).start()
+            finished = sorted((j["ended"], k) for k, j in IMPORT_SCANS.items() if j["done"].is_set())
+            for _, k in finished[:-IMPORT_KEEP]:
+                del IMPORT_SCANS[k]
+            try:
+                threading.Thread(target=import_job, args=(job,), daemon=True).start()
+            except RuntimeError:
+                del IMPORT_SCANS[key]
+                raise Refused("could not start the scan; try again later")
     if not job["done"].wait(IMPORT_WAIT):
         return json.dumps({"status": "scanning", "note": "Large pack. Repeat this same GET in 30 s; do not start another."})
     if job["error"]:
         with IMPORT_LOCK:
-            IMPORT_SCANS.pop(key, None)
+            if IMPORT_SCANS.get(key) is job:    # not a newer scan another caller just started
+                del IMPORT_SCANS[key]
         raise Refused(job["error"])
     entries = manual_import.correct(job["entries"], [], job["episodes"], series["id"])
     left = [{"i": i, "file": e["rel"], "why": e["skip"]} for i, e in enumerate(entries) if not e["ids"]]
@@ -1013,17 +1029,33 @@ def import_request(c, body):
     import_ready()
     if not {"preview_id"} <= set(body) <= {"preview_id", "corrections"}:
         raise Refused("body must contain preview_id and optional corrections")
-    with IMPORT_LOCK:
-        job = next((j for j in IMPORT_SCANS.values() if j["id"] == body["preview_id"] and j["done"].is_set()
-                    and not j["error"]), None)
-    if not job or job["ended"] < time.time() - IMPORT_TTL:
-        raise Refused("unknown or expired preview_id; preview again")
+    with IMPORT_LOCK:                   # taken out while in use: one preview can never make two requests
+        key, job = next(((k, j) for k, j in IMPORT_SCANS.items() if j["id"] == body["preview_id"] and j["done"].is_set()
+                         and not j["error"] and j["ended"] >= time.time() - IMPORT_TTL), (None, None))
+        if job:
+            del IMPORT_SCANS[key]
+    if not job:
+        raise Refused("unknown, used or expired preview_id; preview again")
     try:
-        entries = manual_import.correct(job["entries"], body.get("corrections", []), job["episodes"], job["series"]["id"])
+        return import_store(c, job, body.get("corrections", []))
+    except StalePreview:
+        raise
+    except Exception:
+        with IMPORT_LOCK:
+            IMPORT_SCANS.setdefault(key, job)
+        raise
+
+def import_store(c, job, corrections):
+    import manual_import
+    try:
+        entries = manual_import.correct(job["entries"], corrections, job["episodes"], job["series"]["id"])
         plan = manual_import.build(entries, job["series"], job["episodes"], import_root(), job["hashes"])
-        manual_import.verify(plan, import_validation_get(), import_sizes, import_root())
     except ValueError as e:
         raise Refused(str(e))
+    try:
+        manual_import.verify(plan, import_validation_get(), import_sizes, import_root())
+    except ValueError as e:             # the library or files changed: only a new scan can help
+        raise StalePreview(str(e))
     now, gid = time.time(), secrets.token_urlsafe(12)
     # No network calls under the SQLite lock. Reserve budget and row together so concurrent
     # requests cannot exceed the caps; even denied/failed requests count against today's budget.
@@ -1050,9 +1082,6 @@ def import_request(c, body):
     except Exception:
         c.rollback()
         raise
-    with IMPORT_LOCK:                   # the next preview must see the library as it is then
-        for k in [k for k, j in IMPORT_SCANS.items() if j is job]:
-            del IMPORT_SCANS[k]
     return json.dumps({"request_id": gid, "status": "pending", "submitted": False, "review": plan["lines"],
                        "note": "Waiting for owner approval in Telegram (30 min). No Sonarr write was made."}, ensure_ascii=False)
 
@@ -1260,27 +1289,40 @@ def _edit(c, g, tail):
         print("grab edit failed:", e, file=sys.stderr, flush=True)
 
 def announce(c):
-    for g in c.execute("select * from grabs where status='pending' and msg_id is null").fetchall():
-        kb = {"inline_keyboard": [[{"text": "\u2705 Approve", "callback_data": "a:" + g["id"]},
-                                    {"text": "\u274c Deny", "callback_data": "d:" + g["id"]}]]}
-        m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=grab_message(c, g), reply_markup=kb)
-        c.execute("update grabs set msg_id=? where id=?", (m["message_id"], g["id"]))
+    """Send what waits for the owner. One undeliverable request must not stop the others or the tap polling."""
+    for table, send in (("grabs", announce_grab), ("imports", announce_import)):
+        for g in c.execute(f"select * from {table} where status='pending' and msg_id is null").fetchall():
+            try:
+                send(c, g)
+            except Exception as e:
+                c.rollback()
+                print("announce failed", table, clean(e, 120), file=sys.stderr, flush=True)
+
+def announce_grab(c, g):
+    kb = {"inline_keyboard": [[{"text": "\u2705 Approve", "callback_data": "a:" + g["id"]},
+                                {"text": "\u274c Deny", "callback_data": "d:" + g["id"]}]]}
+    m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=grab_message(c, g), reply_markup=kb)
+    c.execute("update grabs set msg_id=? where id=?", (m["message_id"], g["id"]))
+    c.commit()
+
+def announce_import(c, g):
+    kb = {"inline_keyboard": [[{"text": "✅ Approve import", "callback_data": "ia:" + g["id"]},
+                                {"text": "❌ Deny", "callback_data": "id:" + g["id"]}]]}
+    pages = import_messages(g)
+    # Remember detail pages already sent so a failed send doesn't repeat them next tick.
+    key = "import_pages:" + g["id"]
+    row = c.execute("select v from kv where k=?", (key,)).fetchone()
+    start = int(row[0]) if row else 0
+    for i in range(start, min(len(pages) - 1, start + IMPORT_PAGES_TICK)):
+        tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[i])
+        c.execute("insert or replace into kv values(?,?)", (key, str(i + 1)))
         c.commit()
-    for g in c.execute("select * from imports where status='pending' and msg_id is null").fetchall():
-        kb = {"inline_keyboard": [[{"text": "✅ Approve import", "callback_data": "ia:" + g["id"]},
-                                    {"text": "❌ Deny", "callback_data": "id:" + g["id"]}]]}
-        pages = import_messages(g)
-        # Remember detail pages already sent so a failed send doesn't repeat them next tick.
-        key = "import_pages:" + g["id"]
-        row = c.execute("select v from kv where k=?", (key,)).fetchone()
-        for i in range(int(row[0]) if row else 0, len(pages) - 1):
-            tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[i])
-            c.execute("insert or replace into kv values(?,?)", (key, str(i + 1)))
-            c.commit()
-        m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[-1], reply_markup=kb)
-        c.execute("update imports set msg_id=? where id=? and status='pending'", (m["message_id"], g["id"]))
-        c.execute("delete from kv where k=?", (key,))
-        c.commit()
+    if start + IMPORT_PAGES_TICK < len(pages) - 1:
+        return
+    m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[-1], reply_markup=kb)
+    c.execute("update imports set msg_id=? where id=? and status='pending'", (m["message_id"], g["id"]))
+    c.execute("delete from kv where k=?", (key,))
+    c.commit()
 
 def expire(c):
     grab_expire(c)
@@ -1378,6 +1420,9 @@ TERM_RX = re.compile(r"^[\w\s\-'’:.!·,&()]{1,40}$")
 
 class Refused(Exception):
     pass
+
+class StalePreview(Refused):
+    """The scan behind a preview no longer matches; it must not be offered again."""
 
 def _capture(fn, a, c):
     """Run a CLI command, return its text output. sys.exit(msg) from it becomes Refused."""

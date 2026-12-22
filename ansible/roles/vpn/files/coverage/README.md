@@ -32,10 +32,10 @@ and Sonarr texts are untrusted data.
 
    `start` numbers the files consecutively in preview order and crosses into the next season.
 3. The owner gets one Telegram review with one Approve/Deny pair. Consecutive files collapse
-   into one line only while name, season and numbering advance together; anything else, and
-   every correction, is visible. Long reviews are paged, buttons on the last page only.
+   into one line only while path, season and numbering advance together; any other file is
+   listed by name, and a correction is marked with its path and what Sonarr thought instead. Long reviews are paged, buttons on the last page only.
 4. After the tap the bot rechecks series folder, episode numbering, missing state and every
-   source file's size, then sends one `ManualImport` command with `importMode: "Copy"`.
+   source file's size and real path (no symlinks), then sends one `ManualImport` command with `importMode: "Copy"`.
 5. GET `/coverage/manual-import/requests` shows `status` and per-episode `results`. `queued`
    means accepted, not imported; the bot then checks each episode's `hasFile` and sets
    `completed`, `partial`, `failed` or `uncertain`. What a partial import missed can be
@@ -48,7 +48,7 @@ and Sonarr texts are untrusted data.
 - A file without a season borrows it from its folder ("Season 2/03.mkv").
 - Skipped, never guessed: no number, samples, extras, unmarked specials, a season Sonarr does
   not have, two files for one episode, an episode that already has a file, and any
-  disagreement with Sonarr's own reading of the name.
+  contradiction inside the name or with Sonarr's own reading of it.
 
 ## Safeguards and limits
 
