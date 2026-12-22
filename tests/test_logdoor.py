@@ -4,6 +4,7 @@ Run from the repo root: python3 -m unittest tests.test_logdoor"""
 import importlib.util
 import json
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -61,6 +62,7 @@ CLEAN = [
     "pulled image sha256:" + "a1b2c3d4" * 8,
     "HEAD is now at commit " + "0f1e2d3c" * 5,
     "listening on http://0.0.0.0:3110",
+    "to=<a@b.c>, relay=none, delay=126, delays=126/0.03/30/0, dsn=4.4.1, status=deferred",
 ]
 
 
@@ -69,7 +71,7 @@ def counts():
 
 
 def loki_reply(texts):
-    return {"data": {"result": [{"stream": {"level": "err"}, "values": [[str(1766361600 * 10**9 + i), t] for i, t in enumerate(texts)]}]}}
+    return {"data": {"result": [{"stream": {"level": "err"}, "values": [[str(time.time_ns() - 60 * 10**9 - i), t] for i, t in enumerate(texts)]}]}}
 
 
 class Scrub(unittest.TestCase):
@@ -135,14 +137,52 @@ class Requests(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_limits(self):
-        for q in ("since=25h", "since=forever", "limit=501", "limit=0", "level=loud"):
+        for q in ("since=25h", "since=forever", "limit=501", "limit=0", "level=loud", "app_level=info"):
             with self.subTest(q):
                 self.assertEqual(self.get("/logs/v1/lines?host=proxmox&unit=u.service&" + q)[0], 400)
 
     def test_units_route(self):
-        with mock.patch.object(logdoor, "loki", lambda p, q: {"data": {"result": [{"metric": {"unit": "a.service"}, "value": [0, "3"]}]}}):
-            status, body = self.get("/logs/v1/units?host=proxmox")
-        self.assertEqual((status, body["units"]), (200, {"a.service": 3}))
+        reply = {"data": {"result": [{"metric": {"host": "proxmox", "unit": "a.service"}, "value": [0, "3"]}]}}
+        sent = []
+        with mock.patch.object(logdoor, "loki", lambda p, q: sent.append(q["query"]) or reply):
+            status, body = self.get("/logs/v1/units")
+        self.assertEqual((status, body["hosts"]), (200, {"proxmox": {"a.service": {"lines": 3, "err": 3, "app_err": 3}}}))
+        self.assertEqual(len(sent), 3)
+        self.assertTrue(all("sum by (host, unit)" in q for q in sent))
+
+    def test_full_limit_says_incomplete_and_pages_back(self):
+        status, body = self.get("/logs/v1/lines?host=proxmox&unit=u.service&limit=5")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["complete"])
+        before = body["next_before"]
+        self.assertEqual(self.get(f"/logs/v1/lines?host=proxmox&unit=u.service&before={before}")[0], 200)
+        for bad in ("1", "abc", str(10**19)):
+            with self.subTest(bad):
+                self.assertEqual(self.get(f"/logs/v1/lines?host=proxmox&unit=u.service&before={bad}")[0], 400)
+
+    def test_room_left_means_complete(self):
+        self.assertTrue(self.get("/logs/v1/lines?host=proxmox&unit=u.service&limit=500")[1]["complete"])
+
+    def test_app_level_is_a_fixed_filter(self):
+        self.get("/logs/v1/lines?host=proxmox&unit=u.service&app_level=err")
+        self.assertIn("|~ `", self.sent[0])
+        self.assertEqual(self.get("/logs/v1/lines?host=proxmox&unit=u.service&app_level=x")[0], 400)
+        import re
+        rx = re.compile(logdoor.APP_LEVELS["err"])
+        self.assertTrue(rx.search('level=error msg="[resolver] failed"'))
+        self.assertTrue(rx.search('{"level":"error","msg":"x"}'))
+        self.assertFalse(rx.search("level=info msg=error-free"))
+
+    def test_patterns_group_and_carry_no_canary(self):
+        with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(LEAKY + DROPPED + CLEAN + [
+                f"dns timeout to 10.0.0.{i}:53 after {i}ms" for i in range(30)])):
+            status, body = self.get("/logs/v1/patterns?host=proxmox")
+        self.assertEqual(status, 200)
+        top = body["untrusted_data"][0]
+        self.assertEqual((top["count"], top["pattern"]), (30, "dns timeout to # after #ms"))
+        raw = json.dumps(body)
+        for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD"):
+            self.assertNotIn(canary, raw)
 
     def test_long_lines_are_cut_before_regexes(self):
         self.assertLessEqual(len(logdoor.scrub("a " * 50000, counts())), logdoor.MAX_LINE)
