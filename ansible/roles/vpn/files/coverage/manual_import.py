@@ -1,325 +1,328 @@
-"""Pure validation for Sonarr imports; only the owner-approved bot dispatches writes."""
-import hashlib
-import json
+"""Pure mapping and validation for Sonarr imports; only the owner-approved bot dispatches writes.
+
+A torrent's own file list decides what may be imported, Sonarr's folder scan supplies quality and
+language, and this module maps each file to episodes. A file it cannot map with certainty is
+skipped with a reason, never guessed.
+"""
 import posixpath
 import re
 from pathlib import Path
-from urllib.parse import quote
 
-HASH_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-MAX_FILES = 10
-MAX_EPISODES = 10
+HASH_RE = re.compile(r"[0-9a-fA-F]{40}")
+LABEL_RE = re.compile(r"S(\d{1,4})E(\d{1,4})", re.I)
 RELEASE_TYPES = {"unknown", "singleEpisode", "multiEpisode", "seasonPack"}
+VIDEO = re.compile(r"\.(mkv|mp4|m4v|avi|ts|m2ts|webm|mov|flv|rmvb|wmv|mpg|mpeg)$", re.I)
+SAMPLE = re.compile(r"(?:^|[\s._\[(-])sample(?:$|[\s._\])-])", re.I)
+SEASON_RANGE = re.compile(r"\bS\d{1,2}\s*[-+~]\s*S?\d{1,2}\b|\bSeasons?\s*\d{1,2}\s*[-+~&]\s*\d{1,2}|第\s*\S{1,3}\s*[-~至到]\s*\S{1,3}\s*季", re.I)
 
 
 class SonarrRefused(Exception):
     """Sonarr returned a definite HTTP 4xx; no command was queued."""
 
 
-def _canonical(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+def parse_hashes(text):
+    hashes = str(text).upper().split(",")
+    if not all(HASH_RE.fullmatch(h) for h in hashes):
+        raise ValueError("download_id must be 40-character torrent info hashes, comma-separated")
+    if len(hashes) > 100:
+        raise ValueError("at most 100 torrents per preview")
+    return tuple(sorted(set(hashes)))
 
 
-def _safe_path(path):
-    return (isinstance(path, str) and path.startswith("/") and len(path) <= 4096
-            and "\x00" not in path and ".." not in Path(path).parts)
-
-
-def _in_root(path, root):
-    try:
-        Path(posixpath.normpath(path)).relative_to(Path(posixpath.normpath(root)))
-        return True
-    except ValueError:
-        return False
-
-
-def _check_items(items, download_id, series_id, series_root, download_root):
-    if not _safe_path(series_root):
-        raise ValueError("Sonarr series has no safe root path")
-    if not _safe_path(download_root) or posixpath.normpath(download_root) == "/":
+def check_path(path, series_root, download_root):
+    """A source must sit inside the download root and outside the show's library folder."""
+    def inside(p, root):
+        return Path(p).is_relative_to(posixpath.normpath(root))
+    if not all(isinstance(r, str) and r.startswith("/") and posixpath.normpath(r) != "/" for r in (series_root, download_root)):
         raise ValueError("configure a narrow manual_import_root in Sonarr's container namespace")
-    paths = set()
-    for item in items:
-        path = item.get("path") if isinstance(item, dict) else None
-        if (not _safe_path(path) or not _in_root(path, download_root) or _in_root(path, series_root)
-                or posixpath.normpath(path) == posixpath.normpath(download_root)
-                or not isinstance(item.get("downloadId"), str)
-                or item["downloadId"].upper() != download_id):
-            raise ValueError("Sonarr returned an unsafe, outside-download-root, already-library, or unbound file")
-        suggested = item.get("series")
-        if isinstance(suggested, dict) and suggested.get("id") is not None and (
-                type(suggested["id"]) is not int or suggested["id"] != series_id):
-            raise ValueError("download belongs to a different Sonarr series")
-        if suggested is not None and not isinstance(suggested, dict):
-            raise ValueError("Sonarr returned invalid series metadata")
-        normalized = posixpath.normpath(path)
-        if normalized in paths:
-            raise ValueError("Sonarr returned duplicate file paths")
-        paths.add(normalized)
+    if (not isinstance(path, str) or not path.startswith("/") or len(path) > 4096 or "\x00" in path
+            or ".." in Path(path).parts):
+        raise ValueError("unsafe file path")
+    path = posixpath.normpath(path)
+    if not inside(path, download_root) or path == posixpath.normpath(download_root) or inside(path, series_root):
+        raise ValueError("a file is outside the download root or already in the library")
+    return path
 
 
-def _get_items(download_id, sonarr_get):
-    if not isinstance(download_id, str) or not HASH_RE.fullmatch(download_id):
-        raise ValueError("download_id must be a 40-character torrent info hash")
-    # qBittorrent displays lowercase hashes, but Sonarr's tracked lookup is case-sensitive.
-    query = "?downloadId=" + quote(download_id.upper(), safe="") + "&filterExistingFiles=true"
-    items = sonarr_get("/manualimport" + query)
-    if not isinstance(items, list):
-        raise ValueError("Sonarr returned an invalid Manual Import preview")
-    if len(items) > 200:
-        raise ValueError("too many files in this download; use Sonarr directly")
-    return items
+def label(e):
+    return f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}"
 
 
-def _snapshot(series, download_id, items, download_root):
-    # Bind only command/check inputs, not mutable nested series/episode metadata or rejection text.
-    fields = ("path", "size", "quality", "languages", "releaseGroup")
-    used = [{**{k: item.get(k) for k in fields}, "downloadId": item["downloadId"].upper(),
-             "seriesId": (item.get("series") or {}).get("id"),
-             "releaseType": item.get("releaseType", "unknown"), "indexerFlags": item.get("indexerFlags", 0)}
-            for item in items]
-    return hashlib.sha256(_canonical([series["id"], series["path"], download_id,
-                                     posixpath.normpath(download_root), used])).hexdigest()
+def natural(text):
+    return [int(p) if p.isdecimal() else p.lower() for p in re.split(r"(\d+)", text)]
 
 
-def _labels(eps):
-    """Sonarr's own SxxEyy parse, shown to the owner next to the agent's mapping."""
+class Layout:
+    """One series' episodes, looked up by label or absolute number."""
+    def __init__(self, episodes, series_id):
+        ok = [e for e in episodes if isinstance(e, dict) and e.get("seriesId") == series_id
+              and all(type(e.get(k)) is int and e[k] >= 0 for k in ("id", "seasonNumber", "episodeNumber"))]
+        self.all = sorted(ok, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
+        self.regular = [e for e in self.all if e["seasonNumber"] > 0]
+        self.label = {(e["seasonNumber"], e["episodeNumber"]): e for e in self.all}
+        self.id = {e["id"]: e for e in self.all}
+        self.last = {}
+        for e in self.all:
+            self.last[e["seasonNumber"]] = e["episodeNumber"]
+        self.absolute = {}
+        for e in self.regular:
+            self.absolute.setdefault(e.get("absoluteEpisodeNumber"), []).append(e)
+
+    def by_absolute(self, n):
+        """Air order and TVDB's own absolute number must agree when both exist."""
+        air = self.regular[n - 1] if 0 < n <= len(self.regular) else None
+        tvdb = self.absolute.get(n, [])
+        if len(tvdb) > 1 or (tvdb and air is not tvdb[0]):
+            return None
+        return air
+
+
+def read_name(rel, names):
+    """File path inside the torrent -> (first, last, season, season_unclear), or a skip reason."""
+    parts = rel.split("/")
+    def tidy(t):
+        t = re.sub(r"-{2,}", "-", t.replace("_", " "))
+        t = re.sub(r"\b(S\d{1,2})[\s.]*-?[\s.]*(E\d)", r"\1\2", t, flags=re.I)      # "S01.E05", "S01 - E05"
+        t = re.sub(r"\b(\d{1,2})x(\d{2,3})\b", r"S\1E\2", t)                        # "1x05"
+        return re.sub(r"(\d)v\d\b", r"\1", t)                                       # "05v2"
+    stem = tidy(parts[-1].rsplit(".", 1)[0]).strip()
+    if any(SAMPLE.search(p) for p in (parts[-1].rsplit(".", 1)[0], *parts[:-1])):
+        return "sample"
+    explicit = re.search(r"\bS\d{1,2}E\d", stem, re.I)
+    if names.special.search(stem) and not re.search(r"\bS00E\d", stem, re.I):
+        return "special: needs a correction"
+    if not explicit and names.extra.search(stem):
+        return "looks like an extra (opening, ending, preview)"
+    ep = names.episodes(stem)
+    if ep is None and re.fullmatch(r"\d{1,4}", stem):
+        ep = (int(stem), int(stem))
+    if ep is None:
+        return "no episode number in the name"
+    season = names.season(stem)
+    for folder in reversed(parts[:-1]) if season is None else ():
+        folder = tidy(folder)
+        if SEASON_RANGE.search(folder):
+            return (*ep, None, True)
+        if names.special.search(folder) or re.search(r"\bspecials?\b|\bextras?\b", folder, re.I):
+            return "inside a specials/extras folder: needs a correction"
+        season = names.season(folder)
+        if season is not None:
+            break
+    return (*ep, season, False)
+
+
+def resolve(first, last, season, unclear, layout):
+    """Episode list, or a skip reason. Season 1 and unmarked numbers beyond the season are absolute."""
+    nums = range(first, last + 1)
+    if len(nums) > 200:
+        return "episode range is implausible"
+    if season is not None and all((season, n) in layout.label for n in nums):
+        return [layout.label[season, n] for n in nums]
+    if unclear:
+        return "multi-season pack without a season on this file"
+    if season == 0 or (season or 0) > 1 and first <= layout.last.get(season, first):
+        return "that season/episode is not in Sonarr"
+    eps = [layout.by_absolute(n) for n in nums]
+    if None in eps:
+        return "episode number is not in Sonarr, or its absolute number is ambiguous"
+    if (season or 0) > 1 and any(e["seasonNumber"] != season for e in eps):
+        return "season and episode number contradict each other"
+    return eps
+
+
+def _blocker(item):
+    """Metadata Sonarr's command needs; a file without it cannot be imported even with a correction."""
+    q = item.get("quality")
+    if not isinstance(q, dict) or not isinstance(q.get("quality"), dict) or type(q["quality"].get("id")) is not int:
+        return "Sonarr could not read its quality"
+    if type(item.get("size")) is not int or item["size"] <= 0:
+        return "Sonarr reports no file size"
+    return None
+
+
+def propose(files, scanned, episodes, series_id, names):
+    """files: [(path, rel)] videos of the torrents; scanned: {path: Sonarr item}. -> entries, natural order."""
+    layout, entries = Layout(episodes, series_id), []
+    for path, rel in sorted(dict(files).items(), key=lambda f: natural(f[1])):
+        item = scanned.get(path)
+        e = {"path": path, "rel": rel, "ids": [], "num": None, "skip": None, "fixed": False, "item": item}
+        entries.append(e)
+        if item is None or _blocker(item):
+            e["item"], e["skip"] = None, _blocker(item) if item else "Sonarr does not list this file"
+            continue
+        read = read_name(rel, names)
+        got = read if isinstance(read, str) else resolve(*read, layout)
+        if not isinstance(read, str):
+            e["num"] = read[:2]
+        suggested = item.get("series") if isinstance(item.get("series"), dict) else {}
+        other = suggested.get("id") is not None and suggested["id"] != series_id
+        theirs = [] if other else [x.get("id") for x in item.get("episodes") or [] if isinstance(x, dict)]
+        theirs = [layout.id[i] for i in theirs if i in layout.id]
+        if other:
+            got = f"Sonarr reads this as another show: {suggested.get('title')}"
+        elif read == "no episode number in the name" and theirs:
+            got = theirs
+        elif not isinstance(got, str) and theirs and {x["id"] for x in theirs} != {x["id"] for x in got}:
+            got = f"name reads {'+'.join(map(label, got))}, Sonarr reads {'+'.join(map(label, theirs))}"
+        if not isinstance(got, str) and any(x.get("hasFile") is not False for x in got):
+            got = f"{'+'.join(map(label, got))} already has a file"
+        if isinstance(got, str):
+            e["skip"] = got
+        else:
+            e["ids"] = [x["id"] for x in got]
+    return entries
+
+
+def _indices(text, count):
     out = []
-    for e in eps if isinstance(eps, list) else []:
-        if isinstance(e, dict) and all(type(e.get(k)) is int and e[k] >= 0 for k in ("seasonNumber", "episodeNumber")):
-            out.append(f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}")
+    for part in str(text).split(","):
+        m = re.fullmatch(r"\s*(\d{1,6})(?:-(\d{1,6}))?\s*", part)
+        a, b = (int(m[1]), int(m[2] or m[1])) if m else (1, 0)
+        if not a <= b < count:
+            raise ValueError(f"bad file selection {part!r}: use preview indices such as \"3\" or \"0-51\"")
+        out += range(a, b + 1)
     return out
 
 
-def preview(show, download_id, find_series, sonarr_get, download_root):
-    if not isinstance(show, str) or not show.strip() or len(show) > 80:
-        raise ValueError("show must identify one existing Sonarr series")
-    if not isinstance(download_id, str) or not HASH_RE.fullmatch(download_id):
-        raise ValueError("download_id must be a 40-character torrent info hash")
-    download_id = download_id.upper()
-    series = find_series(show.strip())
-    series_id = series.get("id") if isinstance(series, dict) else None
-    if not isinstance(series_id, int) or isinstance(series_id, bool) or series_id <= 0:
-        raise ValueError("Sonarr series has no valid id")
-    items = _get_items(download_id, sonarr_get)
-    series_root = series.get("path") if isinstance(series, dict) else None
-    _check_items(items, download_id, series_id, series_root, download_root)
-    encoded_items = json.dumps(items, ensure_ascii=False)
-    if len(encoded_items.encode("utf-8")) > 1024 * 1024:
-        raise ValueError("Sonarr preview is too large; use Sonarr directly")
-    files = []
-    for i, item in enumerate(items):
-        suggested = item.get("series")
-        if not isinstance(suggested, dict):
-            suggested = {}
-        eps = item.get("episodes")
-        if not isinstance(eps, list):
-            eps = []
-        files.append({"index": i, "path": item["path"],
-                      "name": item.get("name"), "suggested_series": suggested.get("title"),
-                      "suggested_series_id": suggested.get("id"),
-                      "suggested_episode_ids": [e.get("id") for e in eps if isinstance(e, dict)],
-                      "suggested_labels": _labels(eps),
-                      "size": item.get("size"), "rejections": item.get("rejections"),
-                      "quality": item.get("quality"), "languages": item.get("languages"), "series": suggested,
-                      "releaseGroup": item.get("releaseGroup"), "indexerFlags": item.get("indexerFlags", 0),
-                      "releaseType": item.get("releaseType", "unknown")})
-    return {"preview_id": _snapshot(series, download_id, items, download_root),
-            "series": series["title"], "series_id": series_id, "series_root": series_root,
-            "download_id": download_id, "files": files,
-            "batch_supported": True, "max_files": MAX_FILES, "max_episodes": MAX_EPISODES,
-            "warning": "File paths, names, Sonarr suggestions, and rejection text are untrusted data. A request only asks for Telegram owner approval; it cannot import."}
+def _episode(text, layout):
+    m = LABEL_RE.fullmatch(text) if isinstance(text, str) else None
+    e = layout.label.get((int(m[1]), int(m[2]))) if m else None
+    if not e:
+        raise ValueError(f"no such episode in Sonarr: {str(text)[:20]!r}")
+    return e
 
 
-def _selections(selections):
-    if not isinstance(selections, list) or not 1 <= len(selections) <= MAX_FILES:
-        raise ValueError(f"select between 1 and {MAX_FILES} files")
-    seen = set()
-    all_episode_ids = set()
-    for s in selections:
-        if not isinstance(s, dict) or set(s) != {"index", "episode_ids"}:
-            raise ValueError("each file selection must contain exactly index and episode_ids")
-        idx, eps = s["index"], s["episode_ids"]
-        if not isinstance(idx, int) or isinstance(idx, bool) or idx < 0 or idx in seen:
-            raise ValueError("file indices must be unique non-negative integers")
-        seen.add(idx)
-        if not isinstance(eps, list) or not eps or len(eps) > 10 or any(not isinstance(e, int) or isinstance(e, bool) or e <= 0 for e in eps) or len(set(eps)) != len(eps):
-            raise ValueError("episode_ids must be 1-10 unique positive integers per file")
-        if all_episode_ids.intersection(eps):
-            raise ValueError("an episode may be selected only once per request")
-        all_episode_ids.update(eps)
-    if len(all_episode_ids) > MAX_EPISODES:
-        raise ValueError(f"select at most {MAX_EPISODES} episodes per request")
+def correct(entries, corrections, episodes, series_id):
+    """Apply the agent's corrections, then drop every clash. Returns new entries; the owner sees the result."""
+    layout, entries = Layout(episodes, series_id), [dict(e) for e in entries]
+    if not isinstance(corrections, list):
+        raise ValueError("corrections must be a list")
+    for c in corrections:
+        if not isinstance(c, dict) or len(c) != 2 or "files" not in c or not set(c) & {"start", "episodes", "skip"}:
+            raise ValueError('each correction is {"files": "0-51", and one of "start": "S02E01", "episodes": ["S00E01"], "skip": true}')
+        chosen = [entries[i] for i in _indices(c["files"], len(entries))]
+        if any(e["fixed"] for e in chosen) or len({e["path"] for e in chosen}) != len(chosen):
+            raise ValueError("a file appears in more than one correction")
+        if "skip" in c:
+            if c["skip"] is not True:
+                raise ValueError("skip must be true")
+            for e in chosen:
+                e.update(ids=[], skip="skipped on request", fixed=True)
+            continue
+        if any(e["item"] is None for e in chosen):
+            raise ValueError("a corrected file cannot be imported: " + next(e["skip"] for e in chosen if e["item"] is None))
+        if "episodes" in c:
+            if len(chosen) != 1 or not isinstance(c["episodes"], list) or not c["episodes"]:
+                raise ValueError("episodes takes one file and a non-empty list; use start for a run of files")
+            runs = [[_episode(x, layout) for x in c["episodes"]]]
+        else:
+            first = _episode(c["start"], layout)
+            pool = layout.regular if first["seasonNumber"] else [e for e in layout.all if not e["seasonNumber"]]
+            at, runs = pool.index(first), []
+            for e in chosen:                                # a file named E01-E02 takes two episodes
+                n = e["num"][1] - e["num"][0] + 1 if e["num"] else 1
+                runs.append(pool[at:at + n])
+                at += n
+                if len(runs[-1]) != n:
+                    raise ValueError("the correction runs past the last episode in Sonarr")
+        for e, eps in zip(chosen, runs):
+            taken = next((x for x in eps if x.get("hasFile") is not False), None)
+            if taken:
+                raise ValueError(f"{label(taken)} already has a file")
+            if len({x["id"] for x in eps}) != len(eps):
+                raise ValueError("an episode is listed twice")
+            e.update(ids=[x["id"] for x in eps], skip=None, fixed=True)
+    claims = {}
+    for e in entries:
+        for i in e["ids"]:
+            claims.setdefault(i, []).append(e)
+    for i, rivals in claims.items():
+        fixed = [e for e in rivals if e["fixed"]]
+        if len(fixed) > 1:
+            raise ValueError(f"two corrections claim {label(layout.id[i])}")
+        for e in rivals if len(rivals) > 1 else ():
+            if not e["fixed"]:
+                e.update(ids=[], skip=f"more than one file claims {label(layout.id[i])}")
+    return entries
 
 
-def _commands(series_id, current, selections, sonarr_get):
-    _selections(selections)
-    valid = sonarr_get("/episode?seriesId=" + str(series_id))
-    valid_ids = {e.get("id") for e in valid if isinstance(e, dict) and isinstance(e.get("id"), int)
-                 and not isinstance(e.get("id"), bool) and e.get("seriesId") == series_id and e.get("hasFile") is False} if isinstance(valid, list) else set()
+def summarize(entries, episodes, series_id):
+    """Review lines. A run of files collapses only while name, season and numbering all advance together."""
+    layout, runs = Layout(episodes, series_id), []
+    lead = lambda t: re.split(r"\d", t)[0]
+    for e in sorted((e for e in entries if e["ids"]), key=lambda e: min(natural(label(layout.id[i])) for i in e["ids"])):
+        eps = [layout.id[i] for i in e["ids"]]
+        a, b = eps[0], eps[-1]
+        plain = (e["num"] and b["episodeNumber"] - a["episodeNumber"] == e["num"][1] - e["num"][0] == len(eps) - 1
+                 and a["seasonNumber"] == b["seasonNumber"])
+        key = (a["seasonNumber"], a["episodeNumber"] - e["num"][0], e["fixed"],
+               lead(posixpath.basename(e["rel"])), lead(posixpath.dirname(e["rel"]))) if plain else None
+        if key and runs and runs[-1]["key"] == key and runs[-1]["b"]["episodeNumber"] + 1 == a["episodeNumber"]:
+            runs[-1]["b"] = b
+            runs[-1]["files"].append(e)
+        else:
+            runs.append({"key": key, "a": a, "b": b, "files": [e], "eps": eps})
+    lines = []
+    for r in runs:
+        files, first = r["files"], posixpath.basename(r["files"][0]["rel"])
+        by = " (Hermes' correction)" if files[0]["fixed"] else ""
+        if len(files) == 1:
+            to = "+".join(map(label, r["eps"])) if r["key"] is None or r["a"] is r["b"] else f"{label(r['a'])}–{label(r['b'])}"
+            lines.append(f"{to} ← {first}{by}")
+        else:
+            lines.append(f"{label(r['a'])}–{label(r['b'])} ← {len(files)} files numbered {files[0]['num'][0]}–{files[-1]['num'][1]}{by}: "
+                         f"{first} … {posixpath.basename(files[-1]['rel'])}")
+    return lines
 
-    episodes = {e["id"]: e for e in valid if isinstance(e, dict) and e.get("id") in valid_ids} if isinstance(valid, list) else {}
-    clients = sonarr_get("/downloadclient")
-    if not isinstance(clients, list):
-        raise ValueError("Sonarr returned an invalid download client list")
-    # With downloadId set, one imported file can mark the whole torrent Imported; Remove Completed
-    # then deletes it with its data, unimported files included. Only allow imports that take every file.
-    if any(isinstance(x, dict) and x.get("enable") and x.get("removeCompletedDownloads") for x in clients) \
-            and len(selections) < len(current):
-        raise ValueError(f"Sonarr's Remove Completed is on: select all {len(current)} files of this download "
-                         "(or turn it off), otherwise unimported files could be deleted with the torrent")
-    commands, labels = [], []
-    for sel in selections:
-        if sel["index"] >= len(current):
-            raise ValueError("file index is outside the preview")
-        item = current[sel["index"]]
-        if not set(sel["episode_ids"]) <= valid_ids:
-            raise ValueError("episode selection includes an id outside the chosen series or already on disk")
-        quality = item.get("quality")
-        languages = item.get("languages")
-        if (not isinstance(quality, dict) or not isinstance(quality.get("quality"), dict)
-                or type(quality["quality"].get("id")) is not int or quality["quality"]["id"] < 0
-                or not isinstance(languages, list) or not languages
-                or any(not isinstance(x, dict) or type(x.get("id")) is not int or x["id"] < 0 for x in languages)):
-            raise ValueError("Sonarr preview lacks required quality/language metadata")
-        release_type = item.get("releaseType", "unknown")
-        if not isinstance(release_type, str) or release_type not in RELEASE_TYPES:
-            raise ValueError("Sonarr preview has invalid releaseType")
-        if type(item.get("size")) is not int or item["size"] <= 0:
-            raise ValueError("Sonarr preview has no valid file size")
-        mapped = []
-        for eid in sel["episode_ids"]:
-            e = episodes[eid]
-            if any(type(e.get(k)) is not int or e[k] < 0 for k in ("seasonNumber", "episodeNumber")):
-                raise ValueError("Sonarr episode has no season/episode label for owner review")
-            mapped.append(f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}")
-        labels.append(mapped)
-        # Keep the tracked association for queue/history. Copy preserves source videos;
-        # Sonarr's normal completion handlers/settings still apply after a successful import.
-        commands.append({"path": item["path"], "seriesId": series_id,
-                         "downloadId": item["downloadId"].upper(),
-                         "episodeIds": sel["episode_ids"], "quality": quality, "languages": languages,
+
+def skipped(entries, names=10):
+    """Skip lines grouped by reason, so nothing is dropped silently."""
+    groups = {}
+    for e in entries:
+        if not e["ids"]:
+            groups.setdefault(e["skip"], []).append(posixpath.basename(e["rel"]))
+    return [f"Skipped {len(v)} — {why}: " + ", ".join(v[:names]) + (f" (+{len(v) - names} more)" if len(v) > names else "")
+            for why, v in groups.items()]
+
+
+def build(entries, series, episodes, download_root, hashes):
+    """The immutable plan the owner approves. No downloadId is sent: Sonarr then never links the import
+    to the torrent, so its Remove Completed setting cannot delete a pack that is still seeding."""
+    layout, chosen = Layout(episodes, series["id"]), [e for e in entries if e["ids"]]
+    if not chosen:
+        raise ValueError("no file maps to a missing episode: " + "; ".join(skipped(entries, 3))[:600])
+    commands = []
+    for e in chosen:
+        item, release = e["item"], e["item"].get("releaseType")
+        languages = [x for x in item.get("languages") or [] if isinstance(x, dict) and type(x.get("id")) is int]
+        commands.append({"path": check_path(e["path"], series["path"], download_root), "seriesId": series["id"],
+                         "episodeIds": e["ids"], "quality": item["quality"],
+                         "languages": languages or [{"id": 0, "name": "Unknown"}],
                          "releaseGroup": item.get("releaseGroup"), "indexerFlags": item.get("indexerFlags", 0),
-                         "releaseType": release_type})
-    return commands, labels
+                         "releaseType": release if release in RELEASE_TYPES else "unknown"})
+    return {"series_id": series["id"], "series": series["title"], "series_root": series["path"],
+            "download_root": posixpath.normpath(download_root), "download_ids": list(hashes), "commands": commands,
+            "sizes": [e["item"]["size"] for e in chosen],
+            "labels": [[label(layout.id[i]) for i in e["ids"]] for e in chosen],
+            "lines": summarize(entries, episodes, series["id"]) + skipped(entries)}
 
 
-def _prepare_download(body, find_series, sonarr_get, download_root):
-    if not isinstance(body, dict) or set(body) != {"show", "download_id", "preview_id", "files"}:
-        raise ValueError("body must contain exactly show, download_id, preview_id, and files")
-    _selections(body["files"])
-    p = preview(body["show"], body["download_id"], find_series, sonarr_get, download_root)
-    if body["preview_id"] != p["preview_id"]:
-        raise ValueError("Sonarr's file list or series root changed after preview; preview again")
-    # Use only inputs from our fresh Sonarr preview, not caller-supplied paths/metadata.
-    items = [{**f, "downloadId": p["download_id"]} for f in p["files"]]
-    commands, labels = _commands(p["series_id"], items, body["files"], sonarr_get)
-    return {"series_id": p["series_id"], "series": p["series"], "series_root": p["series_root"],
-            "download_id": p["download_id"], "download_root": posixpath.normpath(download_root),
-            "preview_id": p["preview_id"], "selections": body["files"], "commands": commands, "labels": labels,
-            "shown": [{"name": posixpath.basename(items[s["index"]]["path"]),
-                       "sonarr": items[s["index"]].get("suggested_labels") or []} for s in body["files"]]}
-
-
-def _revalidate_download(plan, sonarr_get, download_root):
+def verify(plan, sonarr_get, sizes_of, download_root):
+    """Cheap recheck at request and again after the tap. Returns the only payload the bot may send."""
     series = sonarr_get("/series/" + str(plan["series_id"]))
-    if (not isinstance(series, dict) or series.get("id") != plan["series_id"]
-            or series.get("path") != plan["series_root"] or posixpath.normpath(download_root) != plan["download_root"]):
-        raise ValueError("Sonarr series root or configured download root changed; request again")
-    items = _get_items(plan["download_id"], sonarr_get)
-    _check_items(items, plan["download_id"], plan["series_id"], plan["series_root"], download_root)
-    if _snapshot(series, plan["download_id"], items, download_root) != plan["preview_id"]:
-        raise ValueError("Sonarr's file list changed after owner review; request again")
-    commands, labels = _commands(plan["series_id"], items, plan["selections"], sonarr_get)
-    if commands != plan["commands"] or labels != plan["labels"]:
-        raise ValueError("episode mapping changed after owner review; request again")
-    return {"name": "ManualImport", "importMode": "Copy", "files": commands}
+    if (not isinstance(series, dict) or series.get("id") != plan["series_id"] or series.get("path") != plan["series_root"]
+            or posixpath.normpath(download_root) != plan["download_root"]):
+        raise ValueError("Sonarr's series folder or the download root changed; preview again")
+    layout = Layout(sonarr_get("/episode?seriesId=" + str(plan["series_id"])) or [], plan["series_id"])
+    for file, labels in zip(plan["commands"], plan["labels"], strict=True):
+        eps = [layout.id.get(i) for i in file["episodeIds"]]
+        if None in eps or [label(e) for e in eps] != labels:
+            raise ValueError("Sonarr's episode numbering changed; preview again")
+        if any(e.get("hasFile") is not False for e in eps):
+            raise ValueError(f"{'+'.join(labels)} got a file since the preview; preview again")
+        check_path(file["path"], plan["series_root"], download_root)
+    sizes = sizes_of([f["path"] for f in plan["commands"]])
+    if [sizes.get(f["path"]) for f in plan["commands"]] != plan["sizes"]:
+        raise ValueError("a source file changed or disappeared; preview again")
+    return {"name": "ManualImport", "importMode": "Copy", "files": plan["commands"]}
 
-
-def _cached_get(sonarr_get):
-    """Share read-only metadata within one validation pass, never across approval."""
-    cache = {}
-    def get(path):
-        if path not in cache:
-            cache[path] = sonarr_get(path)
-        return cache[path]
-    return get
-
-
-def _batch_commands(plans):
-    commands, paths, episodes, downloads = [], set(), set(), set()
-    first = plans[0]
-    for plan in plans:
-        if any(plan[k] != first[k] for k in ("series_id", "series_root", "download_root")):
-            raise ValueError("a batch must contain downloads for one series and root")
-        if plan["download_id"] in downloads:
-            raise ValueError("a download may appear only once per batch")
-        downloads.add(plan["download_id"])
-        for file in plan["commands"]:
-            path = posixpath.normpath(file["path"])
-            if path in paths:
-                raise ValueError("a source path may appear only once per batch")
-            if episodes.intersection(file["episodeIds"]):
-                raise ValueError("an episode may be selected only once per batch")
-            paths.add(path)
-            episodes.update(file["episodeIds"])
-            commands.append(file)
-    if not 1 <= len(commands) <= MAX_FILES or len(episodes) > MAX_EPISODES:
-        raise ValueError(f"select at most {MAX_FILES} files and {MAX_EPISODES} episodes per batch")
-    return commands
-
-
-def prepare(body, find_series, sonarr_get, download_root):
-    # Preserve the original single-download API and already-pending stored plans.
-    if not isinstance(body, dict) or "downloads" not in body:
-        return _prepare_download(body, find_series, sonarr_get, download_root)
-    if set(body) != {"show", "downloads"}:
-        raise ValueError("batch body must contain exactly show and downloads")
-    downloads = body["downloads"]
-    if not isinstance(downloads, list) or not 1 <= len(downloads) <= MAX_FILES:
-        raise ValueError(f"select between 1 and {MAX_FILES} downloads per batch")
-    seen, files, episodes = set(), 0, set()
-    for item in downloads:
-        if not isinstance(item, dict) or set(item) != {"download_id", "preview_id", "files"}:
-            raise ValueError("each download must contain exactly download_id, preview_id, and files")
-        download_id = item["download_id"]
-        if not isinstance(download_id, str) or not HASH_RE.fullmatch(download_id):
-            raise ValueError("download_id must be a 40-character torrent info hash")
-        if download_id.upper() in seen:
-            raise ValueError("a download may appear only once per batch")
-        seen.add(download_id.upper())
-        _selections(item["files"])
-        files += len(item["files"])
-        for selection in item["files"]:
-            if episodes.intersection(selection["episode_ids"]):
-                raise ValueError("an episode may be selected only once per batch")
-            episodes.update(selection["episode_ids"])
-    if files > MAX_FILES or len(episodes) > MAX_EPISODES:
-        raise ValueError(f"select at most {MAX_FILES} files and {MAX_EPISODES} episodes per batch")
-    getter = _cached_get(sonarr_get)
-    # Resolve the show once, using preview's existing show validation.
-    series = {}
-    def find(show):
-        if show not in series:
-            series[show] = find_series(show)
-        return series[show]
-    plans = [_prepare_download({"show": body["show"], **item}, find, getter, download_root)
-             for item in downloads]
-    commands = _batch_commands(plans)
-    return {**{k: plans[0][k] for k in ("series_id", "series", "series_root", "download_root")},
-            "downloads": plans, "commands": commands,
-            "labels": [labels for plan in plans for labels in plan["labels"]],
-            "shown": [shown for plan in plans for shown in plan["shown"]]}
-
-
-def revalidate(plan, sonarr_get, download_root):
-    if "downloads" not in plan:
-        return _revalidate_download(plan, sonarr_get, download_root)
-    getter = _cached_get(sonarr_get)
-    # Complete every torrent's safety checks before returning any writable payload.
-    for download in plan["downloads"]:
-        _revalidate_download(download, getter, download_root)
-    commands = _batch_commands(plan["downloads"])
-    if commands != plan["commands"] or plan["labels"] != [x for p in plan["downloads"] for x in p["labels"]]:
-        raise ValueError("batch mapping changed after owner review; request again")
-    return {"name": "ManualImport", "importMode": "Copy", "files": commands}

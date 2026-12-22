@@ -1,102 +1,75 @@
 # Owner-approved Sonarr manual import
 
-The coverage API can request an import of already-downloaded videos. Only the configured
-owner's Telegram approval can submit Sonarr's `ManualImport` command. There is no HTTP
-confirmation route. All paths, filenames, suggestions and rejection text are untrusted data.
+The coverage API can request an import of any finished torrent into Sonarr: any category, any
+folder layout, any number of files. Only the configured owner's Telegram approval can submit
+Sonarr's `ManualImport` command. There is no HTTP confirmation route. All paths, file names
+and Sonarr texts are untrusted data.
 
-## One confirmation for a batch
+## Flow
 
-1. GET `/coverage/manual-import/preview?show=<series id>&download_id=<torrent info hash>`
-   for each download. A server supporting batches advertises `batch_supported: true`,
-   `max_files: 10` and `max_episodes: 10` in the preview. Do not infer deployment from a merge.
-2. POST `/coverage/manual-import/request` with exactly `show` and `downloads`. Each member
-   of `downloads` has exactly `download_id`, `preview_id` and `files`. For example (replace
-   the placeholders with real preview values; episode IDs below are illustrative):
+1. GET `/coverage/manual-import/preview?show=<series id>&download_id=<hash>[,<hash>...]`
+   (up to 100 torrents, one show). The server
+   - finds each torrent in either qBittorrent client and takes *its own* file list, so a
+     torrent without a root folder never pulls in its neighbours;
+   - translates paths through the containers' mounts and lets Sonarr scan those folders for
+     quality and language;
+   - maps every video file to episodes.
+
+   The scan runs in the background. After 45 s the answer is `status: scanning`; repeat the
+   same GET. `status: ready` carries `preview_id`, `mapping` (runs such as
+   `S01E01–S01E60 ← 60 files numbered 1–60: ...`) and `skipped` with a reason and index `i`
+   per file. `files=all` lists every file. A preview that finds nothing is an error that says why.
+2. POST `/coverage/manual-import/request` with `preview_id` and optional `corrections`. Indices
+   are the preview's `i`; ranges keep the body under the proxy's 4 KB limit:
 
    ```json
-   {
-     "show": "124",
-     "downloads": [
-       {
-         "download_id": "<first torrent info hash>",
-         "preview_id": "<first preview token>",
-         "files": [{"index": 0, "episode_ids": [901]}]
-       },
-       {
-         "download_id": "<second torrent info hash>",
-         "preview_id": "<second preview token>",
-         "files": [{"index": 0, "episode_ids": [902]}]
-       }
-     ]
-   }
+   {"preview_id": "...", "corrections": [
+     {"files": "0-51", "start": "S02E01"},
+     {"files": "52", "episodes": ["S00E01", "S00E02"]},
+     {"files": "53-60", "skip": true}
+   ]}
    ```
 
-3. Review the fixed filename → episode mappings in Telegram, including Sonarr's own parse.
-   Up to **10 distinct episodes and 10 files total**, from one show and at most 10 torrents,
-   share **one Approve/Deny pair**. Short reviews fit in one message; longer reviews have
-   numbered detail pages, with buttons only on the final page. Filenames and mappings are
-   preserved, not truncated to fit. Approval is bound to that final message and the stored
-   batch; subsequent requests cannot join an existing approval.
-4. On approval, every download is freshly revalidated before **one** `ManualImport` command
-   is submitted with `importMode: "Copy"`. A changed file, root, mapping, existing episode or
-   unsafe partial-torrent selection aborts the entire submission. Sonarr processes files
-   individually: one command is **not an all-or-nothing filesystem transaction**.
-5. GET `/coverage/manual-import/requests` to inspect `command_id`, `status`, `note` and
-   `results` (one `{episode_id, label, status}` per target episode after verification).
-   `queued` means accepted, not imported. The bot observes one queued batch per iteration,
-   rotating between batches, and checks episode `hasFile` after the command ends:
-   - `completed`: all target episodes now have files in Sonarr.
-   - `partial`: some have files, others are still missing.
-   - `failed`: no targets have files, or validation/submission was definitely refused.
-   - `uncertain`: submission outcome is unknown, or required episode metadata is unavailable.
-   - Each result is `imported`, `missing` or `unknown`. This verifies library registration,
-     not which operation created the file or whether a hardlink was used.
+   `start` numbers the files consecutively in preview order and crosses into the next season.
+3. The owner gets one Telegram review with one Approve/Deny pair. Consecutive files collapse
+   into one line only while name, season and numbering advance together; anything else, and
+   every correction, is visible. Long reviews are paged, buttons on the last page only.
+4. After the tap the bot rechecks series folder, episode numbering, missing state and every
+   source file's size, then sends one `ManualImport` command with `importMode: "Copy"`.
+5. GET `/coverage/manual-import/requests` shows `status` and per-episode `results`. `queued`
+   means accepted, not imported; the bot then checks each episode's `hasFile` and sets
+   `completed`, `partial`, `failed` or `uncertain`. What a partial import missed can be
+   previewed and requested again at once.
 
-The original `{show, download_id, preview_id, files}` request format and pre-existing
-single-download pending plans remain supported. A successful preview is read-only.
+## How a file is mapped
+
+- `SxxEyy` that exists in Sonarr is taken as is. A number beyond season 1, or without any
+  season, is absolute; air order and TVDB's absolute number must agree.
+- A file without a season borrows it from its folder ("Season 2/03.mkv").
+- Skipped, never guessed: no number, samples, extras, unmarked specials, a season Sonarr does
+  not have, two files for one episode, an episode that already has a file, and any
+  disagreement with Sonarr's own reading of the name.
 
 ## Safeguards and limits
 
-- Batch caps count distinct episodes **and** files; a multi-episode file does not bypass the
-  episode cap. Repeated torrents (including case variants), normalized source paths or
-  episode IDs are rejected. Overlap protection covers both legacy and batch requests.
-- A request expires after 30 minutes, with at most five approvals pending. The existing
-  **30 files per rolling 24 hours** budget is unchanged; denied/failed reservations count too.
-- If an enabled Sonarr download client has *Remove Completed* on, every previewed file in
-  each participating torrent must be selected. A pack that exceeds the batch caps cannot
-  be split to evade this check; use Sonarr directly or review the cleanup setting instead.
-- Preview tokens bind import inputs, and approval checks them again. Shared metadata is
-  cached only within a validation pass, never between request and approval. Validation
-  has a 75-second read budget with bounded per-read timeouts, below the proxy timeout
-  including subprocess grace. No Sonarr submission occurs if validation times out.
-- Repeat/concurrent taps cannot dispatch twice. A crash after claiming approval or an
-  ambiguous POST does not trigger a resend. Read failures leave an accepted command queued;
-  they are not evidence of a failed import. Automatic result polling covers the first 24
-  hours; older or pre-upgrade queued requests require direct Sonarr inspection.
-- `Copy` retains the downloaded source during transfer. Sonarr may hardlink, reflink or
-  fully copy it according to its configuration and filesystem. Completed-download cleanup
-  is separate and still applies. This feature does not enforce hardlink-only imports.
-- No proxy method/path, request-body limit, download root, bot identity or daily budget is
-  widened by batching. Check the live preview capability flag before sending the batch shape.
+- There is no file or episode cap: the owner's tap is the gate. Requests stay limited to 30
+  per 24 h, 5 pending, 30 minutes to answer. One scan runs at a time.
+- No `downloadId` is sent. Sonarr does not link the import to the torrent, so *Remove
+  Completed* cannot delete a pack that is still seeding. A torrent in Sonarr's own category
+  may therefore stay in its Activity queue after a successful import.
+- Sources must sit under `manual_import_root` and outside the show's library folder.
+- Repeat or concurrent taps cannot dispatch twice, and an ambiguous POST is never resent.
+- `Copy` keeps the source. Sonarr hardlinks when it can and otherwise copies in full.
+- Previews live in the API process; a restart forgets them and the request asks for a new one.
 
 ## Verification and rollout
-
-Run from the repository root:
 
 ```sh
 python3 -m unittest discover -s tests -p test_manual_import.py -v
 python3 ansible/roles/vpn/files/coverage/coverage.py selftest
-python3 -m unittest discover -v tests
 ```
 
-Tests use a real local HTTP server and temporary SQLite databases; Sonarr and Telegram are
-stubbed so tests never import real episodes or send real confirmation messages.
-
-Ansible already copies both Python files and notifies the coverage API and bot handlers.
-The additional `import_commands` table is created idempotently; old import plans are not
-rewritten, and read-only listing works before the bot creates that table.
-
-Rollback: deny or let pending **batch** requests expire before restoring the previous two
-Python files through the normal deployment process; the old bot cannot interpret batch
-plans. Keep the database/audit rows. The additive table can remain unused. Neither upgrading
-nor rolling back should replay approved/uncertain imports or remove library/source files.
+Ansible copies both Python files and restarts the API and the bot. A request still pending from
+the previous version cannot run; the bot says so and it can be denied. The previous request
+shape (`show`, `files`, `downloads`) is gone, so update the Hermes `homelab-import` skill together
+with this service. Rolling back is safe once no request is pending.
