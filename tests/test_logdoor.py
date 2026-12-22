@@ -1,0 +1,157 @@
+"""logdoor (stacks/monitoring-server/logdoor): fake canary secrets in every common shape never leave,
+ordinary journal lines pass, and nothing Hermes sends can widen the Loki selector.
+Run from the repo root: python3 -m unittest tests.test_logdoor"""
+import importlib.util
+import json
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("logdoor", ROOT / "stacks/monitoring-server/logdoor/logdoor.py")
+logdoor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(logdoor)
+
+C = "Zq7Xw2Lp9Rt4Kv8M"  # random-looking
+SHORT = "hunter22"  # short, low entropy: only the shape layers catch it
+SPLIT_A, SPLIT_B = "Qm4Rz8Tw", "Lx2Vp7Ky"  # one secret logged across two lines
+
+LEAKY = [
+    f"password={SHORT}",
+    f'{{"password": "{SHORT}"}}',
+    f"login ok passwd: {SHORT} user=bob",
+    f"Authorization: Bearer {C}",
+    f"api_key={C}&page=2",
+    f"GET /api/v3/series?apikey={C} 200",
+    f"https://tracker.example/announce/{C}",
+    f"connecting to postgres://app:{SHORT}@db:5432/app",
+    f"notify generic://10.0.96.1:18864/scrutiny?@Authorization=Bearer+{C}",
+    f"export TOKEN {C}",
+    f"base64 {C}{C}==",
+    f'password="my {SHORT} & more"',
+    f"Authorization: Token {C}",
+    f"Authorization: PVEAPIToken=root@pam!mon={C}",
+    f"Cookie: theme=dark; sid={SHORT}",
+    f"run --password {SHORT} --verbose",
+    f"access_key={SHORT}",
+    f"GET /hook?x-sig={SHORT}",
+    f"url-safe {C[:8]}_{C[8:]}-{C[:6]}",
+    "webhook secret " + "b" * 20 + "c1d2e3f4" * 5 + "a" * 4,
+]
+DROPPED = [
+    "token ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+    "aws AKIA" + "ABCDEFGHIJKLMNOP",
+    "bot 123456789:" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ",
+    "-----BEGIN OPENSSH PRIVATE KEY-----",
+    "key " + "0123456789abcdef0123456789abcdef",
+    "KEY " + "0123456789ABCDEF0123456789ABCDEF",
+    "aws ASIA" + "ABCDEFGHIJKLMNOP",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    "AGE-SECRET-KEY-1" + "Q" * 58,
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+]
+CLEAN = [
+    "Started sanoid-prune.service - Prune ZFS snapshots.",
+    "cannot destroy snapshot tank/media@autosnap_2026-12-21_00:00:01_daily: dataset is busy",
+    "sanoid-prune.service: Main process exited, code=exited, status=1/FAILURE",
+    "pulled image sha256:" + "a1b2c3d4" * 8,
+    "HEAD is now at commit " + "0f1e2d3c" * 5,
+    "listening on http://0.0.0.0:3110",
+]
+
+
+def counts():
+    return {"shape": 0, "url": 0, "entropy": 0, "tripwire": 0}
+
+
+def loki_reply(texts):
+    return {"data": {"result": [{"stream": {"level": "err"}, "values": [[str(1766361600 * 10**9 + i), t] for i, t in enumerate(texts)]}]}}
+
+
+class Scrub(unittest.TestCase):
+    def test_canaries_never_leave(self):
+        for line in LEAKY:
+            with self.subTest(line):
+                out = logdoor.scrub(line, counts())
+                for canary in (C, SHORT):
+                    self.assertNotIn(canary, out or "")
+
+    def test_tripwires_drop_the_line(self):
+        for line in DROPPED:
+            with self.subTest(line):
+                self.assertIsNone(logdoor.scrub(line, counts()))
+
+    def test_ordinary_lines_pass_unchanged(self):
+        for line in CLEAN:
+            with self.subTest(line):
+                self.assertEqual(logdoor.scrub(line, counts()), line)
+
+    def test_split_secret_is_a_known_gap(self):
+        # 8+8 characters per line slip under the 16-character entropy mask. The Alloy scrub and the
+        # shape layers are the only answer; documented, not fixed.
+        self.assertEqual(logdoor.scrub(SPLIT_A, counts()), SPLIT_A)
+
+
+class Requests(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), logdoor.Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.sent = []
+
+        def fake_loki(path, query):
+            self.sent.append(query["query"])
+            return loki_reply(LEAKY + DROPPED + CLEAN)
+        patcher = mock.patch.object(logdoor, "loki", fake_loki)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.server.shutdown)
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    def test_whole_reply_carries_no_canary(self):
+        status, body = self.get("/logs/v1/lines?host=proxmox&unit=sanoid-prune.service&since=1d")
+        self.assertEqual(status, 200)
+        raw = json.dumps(body)
+        for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD", "AAHdqTcv"):
+            self.assertNotIn(canary, raw)
+        self.assertEqual(body["redacted"]["tripwire"], len(DROPPED))
+        self.assertEqual(self.sent, ['{job="integrations/journal",host="proxmox",unit="sanoid-prune.service"}'])
+
+    def test_selector_cannot_be_widened(self):
+        for bad in ('proxmox"}|="x', "prox mox", "a\\b", "", "x" * 129, "{", "a,b=c"):
+            with self.subTest(bad):
+                q = urllib.parse.urlencode({"host": bad, "unit": "u.service"})
+                self.assertEqual(self.get("/logs/v1/lines?" + q)[0], 400)
+        self.assertEqual(self.sent, [])
+
+    def test_limits(self):
+        for q in ("since=25h", "since=forever", "limit=501", "limit=0", "level=loud"):
+            with self.subTest(q):
+                self.assertEqual(self.get("/logs/v1/lines?host=proxmox&unit=u.service&" + q)[0], 400)
+
+    def test_units_route(self):
+        with mock.patch.object(logdoor, "loki", lambda p, q: {"data": {"result": [{"metric": {"unit": "a.service"}, "value": [0, "3"]}]}}):
+            status, body = self.get("/logs/v1/units?host=proxmox")
+        self.assertEqual((status, body["units"]), (200, {"a.service": 3}))
+
+    def test_long_lines_are_cut_before_regexes(self):
+        self.assertLessEqual(len(logdoor.scrub("a " * 50000, counts())), logdoor.MAX_LINE)
+
+    def test_unknown_route_is_404(self):
+        self.assertEqual(self.get("/loki/api/v1/query_range")[0], 404)
+
+
+import urllib.parse  # noqa: E402  (used in tests above)
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,229 @@
+"""logdoor: Hermes' read-only door to journal lines in Loki, secrets scrubbed.
+
+GET /logs/v1/units?host=H[&since=6h]
+GET /logs/v1/lines?host=H&unit=U[&since=6h][&limit=200][&level=err]
+
+No LogQL from the caller: a free-text filter is a yes/no oracle over hidden text.
+"""
+import json
+import math
+import os
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOKI = os.environ.get('LOKI_URL', 'http://loki:3100')
+MAX_RESPONSE = 262144
+MAX_UPSTREAM = 16 * 1024 * 1024
+MAX_LINE = 4096  # longer lines are cut before any regex runs
+MAX_INFLIGHT = 4  # concurrent Loki queries; more get 503
+MAX_SINCE = 24 * 3600
+MAX_LIMIT = 500
+NAME = re.compile(r'[A-Za-z0-9@._:-]{1,128}')  # no quote, backslash or brace: nothing can escape the selector
+LEVELS = ('emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug')
+SINCE = re.compile(r'(\d{1,5})([smhd])')
+UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
+
+R = '[REDACTED]'
+KEYS = (r'pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|'
+        r'private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id')
+SHAPES = [re.compile(p) for p in (
+    # Whole header value: any auth scheme (Bearer, Token, PVEAPIToken...) and every cookie.
+    r'''(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$''',
+    r'''(?i)\b(?:bearer|basic|token|digest|negotiate|pveapitoken)[\s=+]+["']?([A-Za-z0-9._~+/=!@:-]{8,})''',
+    r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*"([^"]*)"''',  # quoted: up to the closing quote, spaces included
+    r"(?i)(?:" + KEYS + r")[\"']?\s*[:=]\s*'([^']*)'",
+    r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*([^\s"'&,;}]+)''',
+    r'(?i)--(?:' + KEYS + r')(?:[\s=]+)(\S+)',  # CLI flags: --password x, --token=x
+    r'://[^/\s:@]+:([^/\s@]+)@',
+    r'''(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)''',
+)]
+URL = re.compile(r'''\b([a-z][a-z0-9+.-]*://)([^/\s?#"'<>]+)([^\s"'<>]*)''', re.I)
+TOKEN = re.compile(r'[A-Za-z0-9+=/_-]{20,}')  # diag's TOKEN_RE plus base64 and URL-safe characters
+# Hex is exempt only after a digest or commit marker: a bare 40/64-hex string may be a key.
+HASH_CONTEXT = re.compile(r'(?i)(?:sha(?:1|256|512)?[:=]|digest[:= ]|commit |@)$')
+TRIPWIRES = [(name, re.compile(p)) for name, p in (
+    ('github', r'gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{22,}'),
+    ('telegram', r'\b\d{8,10}:[A-Za-z0-9_-]{35}\b'),
+    ('jwt', r'eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}'),
+    ('private-key', r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----'),
+    ('pem-body', r'^\s*[A-Za-z0-9+/]{32,}={0,2}\s*$'),  # a bare base64 line, e.g. inside a key block
+    ('aws', r'(?:AKIA|ASIA)[0-9A-Z]{16}'),
+    ('age', r'AGE-SECRET-KEY-1[A-Z0-9]{58}'),
+    ('slack', r'xox[baprs]-[A-Za-z0-9-]{10,}'),
+    ('hex-key', r'(?i)\b[a-f0-9]{32}\b'),
+)]
+
+
+def looks_random(token, before=''):
+    """diag's shape check: letters and digits and >= 3.3 bits/char. Hex after a digest marker exempt.
+    ponytail: heuristic; a long random-looking file or image name is masked too."""
+    if re.fullmatch(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}', token) and HASH_CONTEXT.search(before):
+        return False
+    if re.search(r'\d{4}-\d{2}-\d{2}', token):  # snapshot and file names carry dates; keys don't
+        return False
+    if not (re.search(r'[0-9]', token) and re.search(r'[A-Za-z]', token)):
+        return False
+    counts = [token.count(c) for c in set(token)]
+    return -sum(n / len(token) * math.log2(n / len(token)) for n in counts) >= 3.3
+
+
+def scrub(line, counts):
+    """The line with secrets masked, or None when a tripwire fires on the raw or the masked line
+    (the whole line is dropped: a known token shape means the line is not worth the risk)."""
+    line = line[:MAX_LINE]
+    if any(regex.search(line) for _, regex in TRIPWIRES):
+        counts['tripwire'] += 1
+        return None
+    for shape in SHAPES:
+        def mask(m):
+            counts['shape'] += 1
+            return m.group(0)[:m.start(1) - m.start(0)] + R + m.group(0)[m.end(1) - m.start(0):]
+        line = shape.sub(mask, line)
+
+    def url(m):
+        host = m.group(2).rsplit('@', 1)[-1]
+        if m.group(3) in ('', '/') and '@' not in m.group(2):
+            return m.group(0)
+        counts['url'] += 1
+        return m.group(1) + host + '/[path removed]'
+    line = URL.sub(url, line)
+
+    def entropy(m):
+        if not looks_random(m.group(0), m.string[max(0, m.start() - 8):m.start()]):
+            return m.group(0)
+        counts['entropy'] += 1
+        return '[REDACTED:entropy]'
+    line = TOKEN.sub(entropy, line)
+
+    for name, regex in TRIPWIRES:
+        if regex.search(line):
+            counts['tripwire'] += 1
+            return None
+    return line
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def name(params, key, required=True):
+    value = params.get(key, [''])[0]
+    if not value and not required:
+        return None
+    if not NAME.fullmatch(value):
+        raise BadRequest(f'{key}: 1-128 of [A-Za-z0-9@._:-]')
+    return value
+
+
+def since(params):
+    m = SINCE.fullmatch(params.get('since', ['6h'])[0])
+    seconds = m and int(m.group(1)) * UNITS[m.group(2)]
+    if not seconds or seconds > MAX_SINCE:
+        raise BadRequest('since: like 30m, 6h or 1d, at most 24h')
+    return seconds
+
+
+def loki(path, query):
+    with urllib.request.urlopen(LOKI + path + '?' + urllib.parse.urlencode(query), timeout=20) as r:
+        data = r.read(MAX_UPSTREAM + 1)
+    if len(data) > MAX_UPSTREAM:
+        raise BadRequest('too much: narrow since or limit')
+    return json.loads(data)
+
+
+def units(params):
+    host, window = name(params, 'host'), since(params)
+    data = loki('/loki/api/v1/query', {
+        'query': f'sum by (unit) (count_over_time({{job="integrations/journal",host="{host}",unit=~".+"}}[{window}s]))',
+        'time': str(time.time())})
+    rows = {r['metric'].get('unit', ''): int(float(r['value'][1])) for r in data['data']['result']}
+    return {'host': host, 'since_seconds': window, 'units': dict(sorted(rows.items()))}
+
+
+def lines(params):
+    host, unit, window = name(params, 'host'), name(params, 'unit'), since(params)
+    level = params.get('level', [''])[0]
+    if level and level not in LEVELS:
+        raise BadRequest('level: one of ' + ', '.join(LEVELS))
+    try:
+        limit = int(params.get('limit', ['200'])[0])
+    except ValueError:
+        raise BadRequest('limit: a number') from None
+    if not 1 <= limit <= MAX_LIMIT:
+        raise BadRequest(f'limit: 1-{MAX_LIMIT}')
+    selector = f'job="integrations/journal",host="{host}",unit="{unit}"' + (f',level="{level}"' if level else '')
+    now = time.time()
+    data = loki('/loki/api/v1/query_range', {
+        'query': '{' + selector + '}', 'start': str(int((now - window) * 1e9)), 'end': str(int(now * 1e9)),
+        'limit': str(limit), 'direction': 'backward'})
+    counts = {'shape': 0, 'url': 0, 'entropy': 0, 'tripwire': 0}
+    out = []
+    for stream in data['data']['result']:
+        lvl = stream['stream'].get('level', '')
+        for ts, text in stream['values']:
+            clean = scrub(text, counts)
+            if clean is not None:
+                out.append({'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(ts) / 1e9)), 'level': lvl, 'line': clean})
+    out.sort(key=lambda r: r['ts'])
+    return {'host': host, 'unit': unit, 'redacted': counts, 'untrusted_data': out}
+
+
+ROUTES = {'/logs/v1/units': units, '/logs/v1/lines': lines}
+
+
+def render(body):
+    """JSON under the reply cap: oldest lines go first, so the newest (the failure) survive."""
+    data = json.dumps(body).encode()
+    rows = body.get('untrusted_data')
+    while len(data) > MAX_RESPONSE and rows:
+        del rows[:max(1, len(rows) // 4)]
+        body['truncated'] = True
+        data = json.dumps(body).encode()
+    if len(data) > MAX_RESPONSE:
+        return json.dumps({'error': 'reply too large: narrow since'}).encode()
+    return data
+
+
+SLOTS = threading.BoundedSemaphore(MAX_INFLIGHT)
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # a slow client can't hold a thread
+
+    def log_message(self, *args):  # paths and queries are never logged
+        pass
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        route = ROUTES.get(url.path.rstrip('/'))
+        if url.path == '/healthz':
+            status, body = 200, {'ok': True}
+        elif route is None:
+            status, body = 404, {'error': 'routes: ' + ', '.join(ROUTES)}
+        elif not SLOTS.acquire(blocking=False):
+            status, body = 503, {'error': 'busy', 'retry_after': 5}
+        else:
+            try:
+                status, body = 200, route(urllib.parse.parse_qs(url.query))
+            except BadRequest as e:
+                status, body = 400, {'error': str(e)}
+            except Exception:
+                status, body = 502, {'error': 'loki unavailable'}
+            finally:
+                SLOTS.release()
+        data = render(body)
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+if __name__ == '__main__':
+    server = ThreadingHTTPServer(('0.0.0.0', 3110), Handler)
+    server.daemon_threads = True
+    server.serve_forever()

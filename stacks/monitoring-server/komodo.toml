@@ -29,4 +29,5 @@ config_files = [
   { path = "grafana-dashboards-provider/homelab.yaml", services = ["grafana"], requires = "Restart" },
   { path = "grafana-dashboards/homelab-hosts.json", services = ["grafana"], requires = "Restart" },
   { path = "loki-rules/homelab-proxy.yaml", services = ["loki"], requires = "Restart" },
+  { path = "logdoor/logdoor.py", services = ["logdoor"], requires = "Restart" },
 ]
