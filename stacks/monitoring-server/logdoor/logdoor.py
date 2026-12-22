@@ -2,7 +2,7 @@
 
 GET /logs/v1/units[?host=H][&since=6h]                 per unit: lines, journal err, app-level err
 GET /logs/v1/lines?host=H&unit=U[&since][&limit=200][&level=err][&app_level=err][&before=NS]
-GET /logs/v1/patterns?host=H[&unit=U][&since][&level][&app_level]   repeated lines grouped
+GET /logs/v1/patterns?host=H[&unit=U][&since][&level][&app_level][&group=shape][&before=C]   events grouped
 
 No LogQL or text search from the caller: a free-text filter is a yes/no oracle over hidden text.
 """
@@ -157,7 +157,13 @@ def units(params):
             m = r['metric']
             row = out.setdefault(m.get('host', ''), {}).setdefault(m.get('unit', ''), {'lines': 0, 'err': 0, 'app_err': 0})
             row[key] = int(float(r['value'][1]))
-    return {'since_seconds': window, 'hosts': {h: dict(sorted(u.items())) for h, u in sorted(out.items())}}
+    # Freshness: a host that logged in the window but not in the last 30 min may have lost its collector.
+    recent = loki('/loki/api/v1/query', {'query': 'sum by (host) (count_over_time({job="integrations/journal"%s}[30m]))'
+                                         % (f',host="{host}"' if host else ''), 'time': str(time.time())})
+    fresh = {r['metric'].get('host', ''): int(float(r['value'][1])) for r in recent['data']['result']}
+    return {'since_seconds': window, 'lines_last_30m': {h: fresh.get(h, 0) for h in sorted(out)},
+            'silent_30m': sorted(h for h in out if not fresh.get(h)),
+            'hosts': {h: dict(sorted(u.items())) for h, u in sorted(out.items())}}
 
 
 def query(params, unit_required=True):
@@ -174,13 +180,17 @@ def query(params, unit_required=True):
 
 
 def window_ns(params):
-    """(start, end) in ns. end is `before` (a reply's next_before) for paging back, else now."""
+    """(start, end, clamped) in ns. `before` is a reply's next_before, START.END: paging keeps the first
+    page's start, so a slow walk doesn't lose the window's oldest part. clamped: that start aged past 24 h."""
     now = time.time_ns()
-    start = now - since(params) * 10**9
     before = params.get('before', [''])[0]
-    if before and not (re.fullmatch(r'\d{1,19}', before) and start < int(before) <= now):
-        raise BadRequest('before: a next_before value from a reply, inside since')
-    return start, int(before) if before else now
+    if not before:
+        return now - since(params) * 10**9, now, False
+    m = re.fullmatch(r'(\d{1,19})\.(\d{1,19})', before)
+    floor = now - MAX_SINCE * 10**9
+    if not m or not int(m.group(1)) < int(m.group(2)) <= now or int(m.group(2)) <= floor:
+        raise BadRequest('before: a next_before value from a reply, under 24 h old')
+    return max(int(m.group(1)), floor), int(m.group(2)), int(m.group(1)) < floor
 
 
 def fetch(q, start, end, limit):
@@ -204,7 +214,7 @@ def lines(params):
         raise BadRequest('limit: a number') from None
     if not 1 <= limit <= MAX_LIMIT:
         raise BadRequest(f'limit: 1-{MAX_LIMIT}')
-    start, end = window_ns(params)
+    start, end, clamped = window_ns(params)
     rows = fetch(q, start, end, limit)
     counts = {'shape': 0, 'url': 0, 'entropy': 0, 'tripwire': 0}
     out, size, oldest = [], 0, None
@@ -226,9 +236,11 @@ def lines(params):
             'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': out}
     if more and oldest:
         # Older lines exist in the window: nothing before `oldest` was read.
-        body.update(complete=False, covers_from=iso(oldest), next_before=str(oldest))
+        body.update(complete=False, covers_from=iso(oldest), next_before=f'{start}.{oldest}')
     else:
         body['complete'] = True
+    if clamped:
+        body['window_clamped'] = True  # the first page's oldest part is past 24 h and gone
     return body
 
 
@@ -238,9 +250,22 @@ def shape_of(line):
     return re.sub(r'#(?:[#.:/-]+#)*', '#', line)[:300]
 
 
+# Structured message: JSON "msg"/"message", or logfmt msg="..." / msg=word.
+EVENT = re.compile(r'''(?:^|[\s{,])"?(?:msg|message)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"|(?:^|\s)msg=([^\s"]+)''')
+MAX_GROUPS = 40
+
+
+def event_of(line):
+    m = EVENT.search(line)
+    return shape_of(m.group(1) if m.group(1) is not None else m.group(2)) if m else None
+
+
 def patterns(params):
     host, unit, q = query(params, unit_required=False)
-    start, end = window_ns(params)
+    mode = params.get('group', ['event'])[0]
+    if mode not in ('event', 'shape'):
+        raise BadRequest('group: event or shape')
+    start, end, clamped = window_ns(params)
     rows = fetch(q, start, end, MAX_SCAN)
     counts = {'shape': 0, 'url': 0, 'entropy': 0, 'tripwire': 0}
     groups = {}
@@ -248,18 +273,39 @@ def patterns(params):
         clean = scrub(text, counts)
         if clean is None:
             continue
-        g = groups.setdefault((u, shape_of(clean)), {'unit': u, 'count': 0, 'last': iso(ns), 'level': lvl, 'sample': clean[:300]})
+        shape = shape_of(clean)
+        key = (mode == 'event' and event_of(clean)) or shape
+        g = groups.setdefault((u, key), {'unit': u, 'event': key, 'count': 0, 'last': iso(ns), 'level': lvl,
+                                         'sample': clean[:300], 'shapes': set()})
         g['count'] += 1
         g['first'] = iso(ns)
-    top = sorted(groups.values(), key=lambda g: -g['count'])[:40]
+        if len(g['shapes']) < 1000:
+            g['shapes'].add(shape)
+    # One slot per unit first (its biggest group), so a rare unit isn't buried under a noisy one; then by count.
+    ranked = sorted(groups.values(), key=lambda g: -g['count'])
+    top, seen = [], set()
+    for g in ranked:
+        if g['unit'] not in seen and len(top) < MAX_GROUPS:
+            seen.add(g['unit'])
+            top.append(g)
+    top += [g for g in ranked if g not in top][:MAX_GROUPS - len(top)]
+    top.sort(key=lambda g: -g['count'])
     for g in top:
-        g['pattern'] = shape_of(g['sample'])
-    body = {'host': host, 'unit': unit, 'scanned': len(rows), 'groups': len(groups),
+        g['variants'] = len(g.pop('shapes'))
+    units_all = {g['unit'] for g in ranked}
+    shown = sum(g['count'] for g in top)
+    body = {'host': host, 'unit': unit, 'group': mode, 'scanned': len(rows),
+            'groups_total': len(groups), 'groups_returned': len(top),
+            'lines_omitted': sum(g['count'] for g in ranked) - shown,
+            'omitted_units': sorted(units_all - {g['unit'] for g in top}),
+            'results_complete': len(top) == len(groups),
             'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': top}
     if len(rows) >= MAX_SCAN:
-        body.update(complete=False, covers_from=iso(rows[-1][0]), next_before=str(rows[-1][0]))
+        body.update(scan_complete=False, covers_from=iso(rows[-1][0]), next_before=f'{start}.{rows[-1][0]}')
     else:
-        body['complete'] = True
+        body['scan_complete'] = True
+    if clamped:
+        body['window_clamped'] = True
     return body
 
 
