@@ -1293,7 +1293,8 @@ def announce(c):
     for table, send in (("grabs", announce_grab), ("imports", announce_import)):
         for g in c.execute(f"select * from {table} where status='pending' and msg_id is null").fetchall():
             try:
-                send(c, g)
+                if send(c, g):          # a long review used this tick's pages; the next one waits
+                    break
             except Exception as e:
                 c.rollback()
                 print("announce failed", table, clean(e, 120), file=sys.stderr, flush=True)
@@ -1318,11 +1319,12 @@ def announce_import(c, g):
         c.execute("insert or replace into kv values(?,?)", (key, str(i + 1)))
         c.commit()
     if start + IMPORT_PAGES_TICK < len(pages) - 1:
-        return
+        return True
     m = tg("sendMessage", chat_id=owner_id("owner_chat_id"), text=pages[-1], reply_markup=kb)
     c.execute("update imports set msg_id=? where id=? and status='pending'", (m["message_id"], g["id"]))
     c.execute("delete from kv where k=?", (key,))
     c.commit()
+    return len(pages) > 1
 
 def expire(c):
     grab_expire(c)

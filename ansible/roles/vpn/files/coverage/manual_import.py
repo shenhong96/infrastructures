@@ -84,7 +84,7 @@ class Layout:
 
 
 def _marker(stem):
-    """(first, last, end position) of the one episode marker, None if there is none, or a skip reason."""
+    """(first, last, season or None, text after it) of the one episode marker, None if there is none, or a skip reason."""
     found = list(MARKER.finditer(stem))
     if not found:
         return None
@@ -94,9 +94,15 @@ def _marker(stem):
     nums = [int(n) for n in re.findall(r"(?:EP?|-)(\d{1,4})", m[0], re.I)]
     if nums != sorted(set(nums)) or ("-" not in m[0] and nums[-1] - nums[0] != len(nums) - 1):
         return "episode range in the name is unclear"
-    if re.match(r"\.\d(?!\d)", stem[m.end():]):
+    rest = stem[m.end():]
+    if re.match(r"\.\d(?!\d)", rest):
         return "half episode: needs a correction"
-    return nums[0], nums[-1], m.end()
+    if re.match(r"\s*-\s*\d{1,3}(?![\dA-Za-z])", rest):                # "S01E01 - 03": a range or a title?
+        return "episode range in the name is unclear"
+    seasons = {int(n) for n in re.findall(r"S(\d{1,2})E", m[0], re.I)}
+    if len(seasons) > 1:
+        return "more than one season in the name"
+    return nums[0], nums[-1], min(seasons, default=None), rest
 
 
 def read_name(rel, names):
@@ -114,21 +120,22 @@ def read_name(rel, names):
     mark = _marker(stem)
     if isinstance(mark, str):
         return mark
-    special = bool(re.search(r"\bS00E", stem, re.I))
+    own = mark[2] if mark else None                 # the marker's season counts even right after CJK text
+    special = own == 0
     if names.special.search(stem) and not special:
         return "special: needs a correction"
     if not special and any(EXTRAS_DIR.fullmatch(tidy(f).strip()) for f in folders):
         return "inside a specials/extras folder: needs a correction"
-    if names.extra.search(stem[mark[2]:] if mark else stem):
+    if names.extra.search(mark[3] if own is not None else stem):
         return "looks like an extra (opening, ending, preview)"
-    if len({int(next(filter(None, m))) for m in SEASONS.findall(stem)}) > 1:
+    if len({int(next(filter(None, m))) for m in SEASONS.findall(stem)} | ({own} if mark and own is not None else set())) > 1:
         return "more than one season in the name"
     ep = mark[:2] if mark else names.episodes(stem)
     if ep is None and re.fullmatch(r"\d{1,4}", stem):
         ep = (int(stem), int(stem))
     if ep is None:
         return NO_NUMBER
-    season = names.season(stem)
+    season = names.season(stem) if own is None else own
     for folder in reversed(folders) if season is None else ():
         folder = tidy(folder)
         if SEASON_RANGE.search(folder):
@@ -211,7 +218,7 @@ def _indices(text, count):
         if not a <= b < count:
             raise ValueError(f"bad file selection {part!r}: use preview indices such as \"3\" or \"0-51\"")
         out += range(a, b + 1)
-    return out
+    return sorted(out)
 
 
 def _episode(text, layout):
@@ -301,7 +308,7 @@ def summarize(entries, episodes, series_id):
     lines = []
     for r in runs:
         files, span = r["files"], f"{label(r['a'])}–{label(r['b'])}"
-        name = lambda e: e["rel"] if e["fixed"] else posixpath.basename(e["rel"])
+        name = lambda e: e["path"] if e["fixed"] else posixpath.basename(e["rel"])
         note = " (Hermes' correction" + (f"; {files[0]['doubt']}" if files[0]["doubt"] else "") + ")" if files[0]["fixed"] else ""
         if len(files) == 1:
             to = span if r["straight"] and len(r["eps"]) > 1 else "+".join(map(label, r["eps"]))
@@ -335,7 +342,7 @@ def build(entries, series, episodes, download_root, hashes):
         commands.append({"path": check_path(e["path"], series["path"], download_root), "seriesId": series["id"],
                          "episodeIds": e["ids"], "quality": item["quality"],
                          "languages": languages or [{"id": 0, "name": "Unknown"}],
-                         "releaseGroup": item.get("releaseGroup"), "indexerFlags": item.get("indexerFlags", 0),
+                         "releaseGroup": item.get("releaseGroup"), "indexerFlags": item.get("indexerFlags") or 0,
                          "releaseType": release if release in RELEASE_TYPES else "unknown"})
     return {"series_id": series["id"], "series": series["title"], "series_root": series["path"],
             "download_root": posixpath.normpath(download_root), "download_ids": list(hashes), "commands": commands,

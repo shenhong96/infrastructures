@@ -81,6 +81,7 @@ class Mapping(unittest.TestCase):
             "Show.EP07.2160p.mkv": "S01E07",
             "Specials/Show.S00E03.mkv": "S00E03",
             "Trailer Town S01E05.mkv": "S01E05",
+            "示例S02E03.mkv": "S02E03",
             "Show.S01E52--54.mkv": "S01E52+S02E01+S02E02",
             "Show.S00E02.OVA.mkv": "S00E02",
         }.items():
@@ -94,7 +95,7 @@ class Mapping(unittest.TestCase):
                     "Show/Specials/01.mkv", "Show.S01E50-E90.mkv", "Show.S01E05-E1800.mkv",
                     "Show/Extras/Show.S01E01.mkv", "Show.S01E01.Trailer.mkv", "Show.S01E02-S02E03.mkv",
                     "Show.S01.S02E03.mkv", "Show.S01E03-E01.mkv", "Show.S01E01E03.mkv", "Show.S01E05.5.mkv",
-                    "Show.S01E01.S01E02.mkv"):
+                    "Show.S01E01.S01E02.mkv", "Show.S01E01 - 03.mkv", "Show.Trailer.E01.mkv"):
             with self.subTest(rel=rel):
                 self.assertIsNone(self.one(rel, two, specials=3))
 
@@ -124,10 +125,10 @@ class Mapping(unittest.TestCase):
     def test_review_shows_exactly_what_the_command_holds(self):
         eps = episodes_of({1: 5, 2: 5})
         self.assertEqual(self.review(["Show.S01E01-E03.mkv"], eps, {"files": "0", "episodes": ["S01E01", "S02E04", "S01E03"]}),
-                         ["S01E01+S02E04+S01E03 ← Show.S01E01-E03.mkv (Hermes' correction)"])
+                         ["S01E01+S02E04+S01E03 ← /data/downloads/Show.S01E01-E03.mkv (Hermes' correction)"])
         self.assertEqual(self.review(["Other/01.mkv"], eps, {"files": "0", "start": "S01E01"},
                                      **{"Other/01.mkv": {"series": {"id": 9, "title": "Wrong"}}}),
-                         ["S01E01 ← Other/01.mkv (Hermes' correction; Sonarr reads this as another show: Wrong)"])
+                         ["S01E01 ← /data/downloads/Other/01.mkv (Hermes' correction; Sonarr reads this as another show: Wrong)"])
         rels = [f"Show.S02E0{n}.mkv" for n in (1, 3)] + ["Show.S02E02.Fan Cut.mkv"]
         self.assertEqual(len(self.review(rels, eps)), 3)
         self.assertEqual(self.review([f"[G] Show - 0{n} [{n}A{n}B3C4D].mkv" for n in (1, 2, 3)], eps)[0][:20], "S01E01–S01E03 ← 3 fi")
@@ -340,7 +341,7 @@ class ManualImportWorkflow(unittest.TestCase):
         self.announce()
         text = "\n".join(m["text"] for _, m in self.messages)
         self.assertIn("Skipped 1 — skipped on request: Bonus.mkv", text)
-        self.assertIn("S01E11 ← Pack/01 Title.mkv (Hermes' correction)", text)
+        self.assertIn("S01E11 ← /data/downloads/Pack/01 Title.mkv (Hermes' correction)", text)
         self.tap(gid)
         self.assertEqual([f["episodeIds"][0] for f in self.post_calls[0]["files"]], list(range(1011, 1071)))
 
@@ -532,6 +533,26 @@ class ManualImportWorkflow(unittest.TestCase):
         self.assertEqual([b["callback_data"] for b in message["reply_markup"]["inline_keyboard"][0]], ["ia:" + gid, "id:" + gid])
         self.tap(gid)
         self.assertEqual(self.post_calls[0]["files"][0]["path"], "/data/downloads/" + self.rels[0])
+
+    def test_two_long_reviews_do_not_share_one_tick(self):
+        self.rels = [f"Pack/{'x' * 900}{chr(0x4e00 + n)}.S01E{n:02}.mkv" for n in range(1, 41)]
+        first = self.request()
+        with closing(coverage.db()) as c:
+            c.execute("insert into imports select 'second',plan,file_count,status,created+1,null,null,note from imports where id=?", (first,))
+            c.commit()
+        self.announce()
+        self.assertEqual(len(self.messages), coverage.IMPORT_PAGES_TICK)
+        for _ in range(6):
+            self.announce()
+        self.assertTrue(self.row(first)["msg_id"] and self.row("second")["msg_id"])
+
+    def test_start_follows_preview_order_and_missing_flags_become_zero(self):
+        with patch(__name__ + ".scan_item", lambda p, _real=scan_item: _real(p, indexerFlags=None)):
+            gid = self.request(self.body({"files": "5,2,3", "start": "S01E61"}))
+        commands = json.loads(self.row(gid)["plan"])["commands"]
+        self.assertEqual([c["episodeIds"][0] for c in commands if c["episodeIds"][0] > 1060], [1061, 1062, 1063])
+        self.assertTrue(commands[0]["path"].endswith("E01.mkv") and commands[2]["path"].endswith("E03.mkv"))
+        self.assertEqual({c["indexerFlags"] for c in commands}, {0})
 
     def progress(self):
         with closing(coverage.db()) as c:
