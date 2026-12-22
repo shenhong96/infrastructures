@@ -147,8 +147,9 @@ class Requests(unittest.TestCase):
         with mock.patch.object(logdoor, "loki", lambda p, q: sent.append(q["query"]) or reply):
             status, body = self.get("/logs/v1/units")
         self.assertEqual((status, body["hosts"]), (200, {"proxmox": {"a.service": {"lines": 3, "err": 3, "app_err": 3}}}))
-        self.assertEqual(len(sent), 3)
-        self.assertTrue(all("sum by (host, unit)" in q for q in sent))
+        self.assertEqual(len(sent), 4)
+        self.assertTrue(all("sum by (host, unit)" in q for q in sent[:3]))
+        self.assertEqual((body["lines_last_30m"], body["silent_30m"]), ({"proxmox": 3}, []))
 
     def test_full_limit_says_incomplete_and_pages_back(self):
         status, body = self.get("/logs/v1/lines?host=proxmox&unit=u.service&limit=5")
@@ -156,7 +157,10 @@ class Requests(unittest.TestCase):
         self.assertFalse(body["complete"])
         before = body["next_before"]
         self.assertEqual(self.get(f"/logs/v1/lines?host=proxmox&unit=u.service&before={before}")[0], 200)
-        for bad in ("1", "abc", str(10**19)):
+        start, end = map(int, before.split("."))
+        self.assertLess(start, end)
+        self.assertTrue(self.get(f"/logs/v1/lines?host=proxmox&unit=u.service&before=1.{end}")[1]["window_clamped"])
+        for bad in ("1", "abc", str(10**19), f"{end}.{start}", f"{start}.{10**19}"):
             with self.subTest(bad):
                 self.assertEqual(self.get(f"/logs/v1/lines?host=proxmox&unit=u.service&before={bad}")[0], 400)
 
@@ -176,13 +180,36 @@ class Requests(unittest.TestCase):
     def test_patterns_group_and_carry_no_canary(self):
         with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(LEAKY + DROPPED + CLEAN + [
                 f"dns timeout to 10.0.0.{i}:53 after {i}ms" for i in range(30)])):
-            status, body = self.get("/logs/v1/patterns?host=proxmox")
+            status, body = self.get("/logs/v1/patterns?host=proxmox&group=shape")
         self.assertEqual(status, 200)
         top = body["untrusted_data"][0]
-        self.assertEqual((top["count"], top["pattern"]), (30, "dns timeout to # after #ms"))
+        self.assertEqual((top["count"], top["event"]), (30, "dns timeout to # after #ms"))
         raw = json.dumps(body)
         for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD"):
             self.assertNotIn(canary, raw)
+        self.assertEqual(self.get("/logs/v1/patterns?host=proxmox&group=x")[0], 400)
+
+    def test_events_fold_one_message_with_many_shapes(self):
+        lines = [f'level=error msg="[resolver] failed to query external DNS server" question="{chr(97 + i % 26)}{chr(97 + i // 26)}.example. IN A"'
+                 for i in range(50)]
+        with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(lines)):
+            body = self.get("/logs/v1/patterns?host=vpn")[1]
+        self.assertEqual(body["groups_total"], 1)
+        g = body["untrusted_data"][0]
+        self.assertEqual((g["event"], g["count"], g["variants"]), ("[resolver] failed to query external DNS server", 50, 50))
+
+    def test_rare_unit_keeps_a_slot_and_omissions_are_counted(self):
+        values = [[str(time.time_ns() - 60 * 10**9 - i), f"noise kind {chr(65 + i % 26)}{chr(65 + i // 26)}"] for i in range(600)]
+        reply = {"data": {"result": [{"stream": {"unit": "docker.service"}, "values": values},
+                                     {"stream": {"unit": "containerd.service"}, "values": [[str(time.time_ns() - 10**9), "broken pipe"]]}]}}
+        with mock.patch.object(logdoor, "loki", lambda p, q: reply):
+            body = self.get("/logs/v1/patterns?host=apps")[1]
+        self.assertIn("containerd.service", {g["unit"] for g in body["untrusted_data"]})
+        self.assertEqual(body["groups_returned"], logdoor.MAX_GROUPS)
+        self.assertFalse(body["results_complete"])
+        self.assertTrue(body["scan_complete"])
+        self.assertEqual(body["omitted_units"], [])
+        self.assertEqual(body["lines_omitted"], 601 - sum(g["count"] for g in body["untrusted_data"]))
 
     def test_long_lines_are_cut_before_regexes(self):
         self.assertLessEqual(len(logdoor.scrub("a " * 50000, counts())), logdoor.MAX_LINE)
