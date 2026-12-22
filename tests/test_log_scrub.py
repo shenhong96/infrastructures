@@ -1,0 +1,89 @@
+"""The secret scrub every Alloy runs before Loki (loki.process "scrub"): the guests' and the host's
+copies match, and canary secrets in common shapes don't survive it. Python's re stands in for RE2;
+the expressions use only syntax both share. Run from the repo root: python3 -m unittest tests.test_log_scrub"""
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIGS = [ROOT / "stacks/monitoring/config.alloy", ROOT / "ansible/roles/proxmox_host/files/alloy/config.alloy"]
+BLOCK = re.compile(r'^loki\.process "scrub" \{.*?^\}', re.M | re.S)
+
+C = "Zq7Xw2Lp9Rt4Kv8M"  # canary: random-looking
+SHORT = "hunter22"  # canary: short and low-entropy
+
+LEAKY = [
+    f"password={SHORT}",
+    f'{{"password": "{SHORT}"}}',
+    f"login ok passwd: {SHORT} user=bob",
+    f"Authorization: Bearer {C}",
+    f"authorization=Basic {C}",
+    f"api_key={C}&page=2",
+    f"GET /api/v3/series?apikey={C} 200",
+    f"https://tracker.example/announce?passkey={C}",
+    f"connecting to postgres://app:{SHORT}@db:5432/app",
+    f"notify generic://10.0.96.1:18864/scrutiny?@Authorization=Bearer+{C}",
+    "token ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+    "aws AKIA" + "ABCDEFGHIJKLMNOP",
+    "bot 123456789:" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ",
+    "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3In0.c2lnbmF0dXJlLXZhbHVl",  # gitleaks:allow (fake canary)
+    "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjE",
+]
+CANARIES = [C, SHORT, "ghp_a1B2", "AKIAABCD", "AAHdqTcv", "eyJhbGci", "b3BlbnNz"]
+
+CLEAN = [
+    "Started sanoid-prune.service - Prune ZFS snapshots.",
+    "cannot destroy snapshot tank/media@autosnap_2026-12-21_00:00:01_daily: dataset is busy",
+    "sanoid-prune.service: Main process exited, code=exited, status=1/FAILURE",
+    "GET /api/v1/query?query=up 200 tokens=5",
+]
+
+
+def expressions(text):
+    return re.findall(r"expression = `([^`]*)`", BLOCK.search(text).group(0))
+
+
+def scrub(line, exprs):
+    for expr in exprs:
+        out, last = [], 0
+        for m in re.finditer(expr, line):
+            for g in range(1, (m.lastindex or 0) + 1):
+                if m.start(g) >= last:
+                    out += [line[last:m.start(g)], "[REDACTED]"]
+                    last = m.end(g)
+        line = "".join(out) + line[last:]
+    return line
+
+
+class Scrub(unittest.TestCase):
+    def setUp(self):
+        self.texts = [p.read_text() for p in CONFIGS]
+        self.exprs = expressions(self.texts[0])
+
+    def test_guest_and_host_blocks_match(self):
+        a, b = (BLOCK.search(t).group(0) for t in self.texts)
+        self.assertEqual(a, b)
+
+    def test_every_log_source_goes_through_scrub(self):
+        for path, text in zip(CONFIGS, self.texts):
+            with self.subTest(path.name):
+                outside = BLOCK.sub("", text)
+                self.assertNotIn("forward_to    = [loki.write.default.receiver]", outside)
+                self.assertNotIn("forward_to = [loki.write.default.receiver]", outside)
+                self.assertIn("loki.process.scrub.receiver", outside)
+
+    def test_canaries_do_not_survive(self):
+        for line in LEAKY:
+            with self.subTest(line):
+                out = scrub(line, self.exprs)
+                for canary in CANARIES:
+                    self.assertNotIn(canary, out)
+
+    def test_ordinary_lines_pass_unchanged(self):
+        for line in CLEAN:
+            with self.subTest(line):
+                self.assertEqual(scrub(line, self.exprs), line)
+
+
+if __name__ == "__main__":
+    unittest.main()
