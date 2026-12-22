@@ -21,8 +21,9 @@ prometheus.remote_write "default" {
 }
 
 // Secrets out of every log line before it reaches Loki (owner, 2026-12-22; Scrutiny once shipped a
-// bearer, incident scrutiny-bearer-in-loki). Each stage replaces its capture group only. Bearer
-// runs first: the key=value stage would otherwise eat the word "Bearer" and leave the token.
+// bearer, incident scrutiny-bearer-in-loki). Each stage replaces its capture group only. Header and
+// scheme stages run first: the key=value stage would otherwise eat "Bearer" and leave the token.
+// Same shapes as logdoor (stacks/monitoring-server/logdoor/logdoor.py), minus its entropy mask.
 // The same block is in ansible/roles/proxmox_host/files/alloy/config.alloy and
 // stacks/monitoring/config.alloy; tests/test_log_scrub.py checks they match and runs canaries.
 // ponytail: shape regexes, not a guarantee; a secret in an unknown shape still gets through.
@@ -30,12 +31,32 @@ loki.process "scrub" {
 	forward_to = [loki.write.default.receiver]
 
 	stage.replace {
-		expression = `(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})`
+		expression = `(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$`
 		replace    = "[REDACTED]"
 	}
 
 	stage.replace {
-		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|token|api[_-]?key|auth(?:orization)?|credentials?|cookie|session[_-]?id)["']?\s*[:=]\s*["']?([^\s"'&,;}]+)`
+		expression = `(?i)\b(?:bearer|basic|token|digest|negotiate|pveapitoken)[\s=+]+["']?([A-Za-z0-9._~+/=!@:-]{8,})`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)["']?\s*[:=]\s*"([^"]*)"`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)["']?\s*[:=]\s*'([^']*)\'`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)["']?\s*[:=]\s*([^\s"'&,;}]+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+(\S+)`
 		replace    = "[REDACTED]"
 	}
 
@@ -45,17 +66,22 @@ loki.process "scrub" {
 	}
 
 	stage.replace {
-		expression = `(?i)[?&][a-z_]*(?:key|token|sig|signature|secret|pass)[a-z_]*=([^&\s"']+)`
+		expression = `(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)`
 		replace    = "[REDACTED]"
 	}
 
 	stage.replace {
-		expression = `(gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{22,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|\b\d{8,10}:[A-Za-z0-9_-]{35}\b)`
+		expression = `(gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AGE-SECRET-KEY-1[A-Z0-9]{58}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|\b\d{8,10}:[A-Za-z0-9_-]{35}\b)`
 		replace    = "[REDACTED]"
 	}
 
 	stage.replace {
-		expression = `(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*)`
+		expression = `(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `^\s*([A-Za-z0-9+/]{32,}={0,2})\s*$`
 		replace    = "[REDACTED]"
 	}
 }

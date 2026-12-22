@@ -28,8 +28,18 @@ LEAKY = [
     "bot 123456789:" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ",
     "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3In0.c2lnbmF0dXJlLXZhbHVl",  # gitleaks:allow (fake canary)
     "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjE",
+    f'password="my {SHORT} & more"',
+    f"Authorization: Token {C}",
+    f"Authorization: PVEAPIToken=root@pam!mon={C}",
+    f"Cookie: theme=dark; sid={SHORT}",
+    f"run --password {SHORT} --verbose",
+    f"access_key={SHORT}",
+    f"GET /hook?x-sig={SHORT}",
+    "aws ASIA" + "ABCDEFGHIJKLMNOP",
+    "AGE-SECRET-KEY-1" + "Q" * 58,
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
 ]
-CANARIES = [C, SHORT, "ghp_a1B2", "AKIAABCD", "AAHdqTcv", "eyJhbGci", "b3BlbnNz"]
+CANARIES = [C, SHORT, "ghp_a1B2", "AKIAABCD", "ASIAABCD", "AAHdqTcv", "eyJhbGci", "b3BlbnNz", "QQQQQQQQ", "MIIEvQIB"]
 
 CLEAN = [
     "Started sanoid-prune.service - Prune ZFS snapshots.",
