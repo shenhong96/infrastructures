@@ -78,9 +78,8 @@ server {
     }
 
     # Journal lines from Loki, secrets scrubbed (logdoor on CT 122). GET only ($method_ok).
-    location /logs/ {
-        proxy_pass http://192.168.9.162:3110;
-    }
+    location = /logs/v1/units { proxy_pass http://192.168.9.162:3110; }
+    location = /logs/v1/lines { proxy_pass http://192.168.9.162:3110; }
 
     # diag app API (CT 121, on demand). The host's wake socket starts the CT; the first request
     # can wait out a cold start. GET only ($method_ok). Spec 2026-11-25 §6.3.

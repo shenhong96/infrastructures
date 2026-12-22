@@ -32,6 +32,15 @@ LEAKY = [
     f"notify generic://10.0.96.1:18864/scrutiny?@Authorization=Bearer+{C}",
     f"export TOKEN {C}",
     f"base64 {C}{C}==",
+    f'password="my {SHORT} & more"',
+    f"Authorization: Token {C}",
+    f"Authorization: PVEAPIToken=root@pam!mon={C}",
+    f"Cookie: theme=dark; sid={SHORT}",
+    f"run --password {SHORT} --verbose",
+    f"access_key={SHORT}",
+    f"GET /hook?x-sig={SHORT}",
+    f"url-safe {C[:8]}_{C[8:]}-{C[:6]}",
+    "webhook secret " + "b" * 20 + "c1d2e3f4" * 5 + "a" * 4,
 ]
 DROPPED = [
     "token ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
@@ -39,12 +48,18 @@ DROPPED = [
     "bot 123456789:" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ",
     "-----BEGIN OPENSSH PRIVATE KEY-----",
     "key " + "0123456789abcdef0123456789abcdef",
+    "KEY " + "0123456789ABCDEF0123456789ABCDEF",
+    "aws ASIA" + "ABCDEFGHIJKLMNOP",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    "AGE-SECRET-KEY-1" + "Q" * 58,
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
 ]
 CLEAN = [
     "Started sanoid-prune.service - Prune ZFS snapshots.",
     "cannot destroy snapshot tank/media@autosnap_2026-12-21_00:00:01_daily: dataset is busy",
     "sanoid-prune.service: Main process exited, code=exited, status=1/FAILURE",
-    "pulled image sha256:" + "a" * 64,
+    "pulled image sha256:" + "a1b2c3d4" * 8,
+    "HEAD is now at commit " + "0f1e2d3c" * 5,
     "listening on http://0.0.0.0:3110",
 ]
 
@@ -123,6 +138,14 @@ class Requests(unittest.TestCase):
         for q in ("since=25h", "since=forever", "limit=501", "limit=0", "level=loud"):
             with self.subTest(q):
                 self.assertEqual(self.get("/logs/v1/lines?host=proxmox&unit=u.service&" + q)[0], 400)
+
+    def test_units_route(self):
+        with mock.patch.object(logdoor, "loki", lambda p, q: {"data": {"result": [{"metric": {"unit": "a.service"}, "value": [0, "3"]}]}}):
+            status, body = self.get("/logs/v1/units?host=proxmox")
+        self.assertEqual((status, body["units"]), (200, {"a.service": 3}))
+
+    def test_long_lines_are_cut_before_regexes(self):
+        self.assertLessEqual(len(logdoor.scrub("a " * 50000, counts())), logdoor.MAX_LINE)
 
     def test_unknown_route_is_404(self):
         self.assertEqual(self.get("/loki/api/v1/query_range")[0], 404)

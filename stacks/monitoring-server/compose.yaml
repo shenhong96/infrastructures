@@ -128,6 +128,9 @@ services:
       - ./logdoor/logdoor.py:/app/logdoor.py:ro
     ports:
       - "192.168.9.162:3110:3110"
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
     depends_on: [loki]
 
   # Scrutiny's web side and its InfluxDB, split out of the host's omnibus image (the collector stays on the
