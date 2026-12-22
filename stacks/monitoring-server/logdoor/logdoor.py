@@ -1,9 +1,10 @@
 """logdoor: Hermes' read-only door to journal lines in Loki, secrets scrubbed.
 
-GET /logs/v1/units?host=H[&since=6h]
-GET /logs/v1/lines?host=H&unit=U[&since=6h][&limit=200][&level=err]
+GET /logs/v1/units[?host=H][&since=6h]                 per unit: lines, journal err, app-level err
+GET /logs/v1/lines?host=H&unit=U[&since][&limit=200][&level=err][&app_level=err][&before=NS]
+GET /logs/v1/patterns?host=H[&unit=U][&since][&level][&app_level]   repeated lines grouped
 
-No LogQL from the caller: a free-text filter is a yes/no oracle over hidden text.
+No LogQL or text search from the caller: a free-text filter is a yes/no oracle over hidden text.
 """
 import json
 import math
@@ -24,6 +25,14 @@ MAX_SINCE = 24 * 3600
 MAX_LIMIT = 500
 NAME = re.compile(r'[A-Za-z0-9@._:-]{1,128}')  # no quote, backslash or brace: nothing can escape the selector
 LEVELS = ('emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug')
+# Fixed server-side filters for levels that apps write into the text (logfmt, JSON) while journald says info.
+APP_LEVELS = {
+    'err': r'(?i)\b(?:level|lvl|severity)"?\s*[=:]\s*"?(?:emerg|alert|crit|critical|fatal|panic|err|error)\b',
+    'warning': r'(?i)\b(?:level|lvl|severity)"?\s*[=:]\s*"?(?:emerg|alert|crit|critical|fatal|panic|err|error|warn|warning)\b',
+}
+JOURNAL_ERR = 'emerg|alert|crit|err'
+MAX_SCAN = 5000  # lines a patterns call reads (Loki's default per-query cap)
+LINES_BUDGET = MAX_RESPONSE - 16384  # lines fills up to this, newest first, so render never cuts
 SINCE = re.compile(r'(\d{1,5})([smhd])')
 UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 
@@ -65,7 +74,8 @@ def looks_random(token, before=''):
         return False
     if re.search(r'\d{4}-\d{2}-\d{2}', token):  # snapshot and file names carry dates; keys don't
         return False
-    if not (re.search(r'[0-9]', token) and re.search(r'[A-Za-z]', token)):
+    value = re.sub(r'^[A-Za-z_]+=', '', token)  # delays=0.1/0/30/0: the letters are only the key
+    if not (re.search(r'[0-9]', value) and re.search(r'[A-Za-z]', value)):
         return False
     counts = [token.count(c) for c in set(token)]
     return -sum(n / len(token) * math.log2(n / len(token)) for n in counts) >= 3.3
@@ -136,43 +146,124 @@ def loki(path, query):
 
 
 def units(params):
-    host, window = name(params, 'host'), since(params)
-    data = loki('/loki/api/v1/query', {
-        'query': f'sum by (unit) (count_over_time({{job="integrations/journal",host="{host}",unit=~".+"}}[{window}s]))',
-        'time': str(time.time())})
-    rows = {r['metric'].get('unit', ''): int(float(r['value'][1])) for r in data['data']['result']}
-    return {'host': host, 'since_seconds': window, 'units': dict(sorted(rows.items()))}
+    host, window = name(params, 'host', required=False), since(params)
+    sel = 'job="integrations/journal",unit=~".+"' + (f',host="{host}"' if host else '')
+    out = {}
+    for key, query in (('lines', '{%s}' % sel), ('err', '{%s,level=~"%s"}' % (sel, JOURNAL_ERR)),
+                       ('app_err', '{%s} |~ `%s`' % (sel, APP_LEVELS['err']))):
+        data = loki('/loki/api/v1/query', {
+            'query': f'sum by (host, unit) (count_over_time({query}[{window}s]))', 'time': str(time.time())})
+        for r in data['data']['result']:
+            m = r['metric']
+            row = out.setdefault(m.get('host', ''), {}).setdefault(m.get('unit', ''), {'lines': 0, 'err': 0, 'app_err': 0})
+            row[key] = int(float(r['value'][1]))
+    return {'since_seconds': window, 'hosts': {h: dict(sorted(u.items())) for h, u in sorted(out.items())}}
+
+
+def query(params, unit_required=True):
+    """The LogQL for lines and patterns, built only from validated names and fixed filters."""
+    host, unit = name(params, 'host'), name(params, 'unit', required=unit_required)
+    level, app = params.get('level', [''])[0], params.get('app_level', [''])[0]
+    if level and level not in LEVELS:
+        raise BadRequest('level: one of ' + ', '.join(LEVELS))
+    if app and app not in APP_LEVELS:
+        raise BadRequest('app_level: one of ' + ', '.join(APP_LEVELS))
+    selector = f'job="integrations/journal",host="{host}",' + (f'unit="{unit}"' if unit else 'unit=~".+"')
+    q = '{' + selector + (f',level="{level}"' if level else '') + '}' + (f' |~ `{APP_LEVELS[app]}`' if app else '')
+    return host, unit, q
+
+
+def window_ns(params):
+    """(start, end) in ns. end is `before` (a reply's next_before) for paging back, else now."""
+    now = time.time_ns()
+    start = now - since(params) * 10**9
+    before = params.get('before', [''])[0]
+    if before and not (re.fullmatch(r'\d{1,19}', before) and start < int(before) <= now):
+        raise BadRequest('before: a next_before value from a reply, inside since')
+    return start, int(before) if before else now
+
+
+def fetch(q, start, end, limit):
+    data = loki('/loki/api/v1/query_range', {
+        'query': q, 'start': str(start), 'end': str(end), 'limit': str(limit), 'direction': 'backward'})
+    rows = [(int(ts), s['stream'].get('level', ''), s['stream'].get('unit', ''), text)
+            for s in data['data']['result'] for ts, text in s['values']]
+    rows.sort(reverse=True)  # newest first
+    return rows
+
+
+def iso(ns):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ns / 1e9))
 
 
 def lines(params):
-    host, unit, window = name(params, 'host'), name(params, 'unit'), since(params)
-    level = params.get('level', [''])[0]
-    if level and level not in LEVELS:
-        raise BadRequest('level: one of ' + ', '.join(LEVELS))
+    host, unit, q = query(params)
     try:
         limit = int(params.get('limit', ['200'])[0])
     except ValueError:
         raise BadRequest('limit: a number') from None
     if not 1 <= limit <= MAX_LIMIT:
         raise BadRequest(f'limit: 1-{MAX_LIMIT}')
-    selector = f'job="integrations/journal",host="{host}",unit="{unit}"' + (f',level="{level}"' if level else '')
-    now = time.time()
-    data = loki('/loki/api/v1/query_range', {
-        'query': '{' + selector + '}', 'start': str(int((now - window) * 1e9)), 'end': str(int(now * 1e9)),
-        'limit': str(limit), 'direction': 'backward'})
+    start, end = window_ns(params)
+    rows = fetch(q, start, end, limit)
     counts = {'shape': 0, 'url': 0, 'entropy': 0, 'tripwire': 0}
-    out = []
-    for stream in data['data']['result']:
-        lvl = stream['stream'].get('level', '')
-        for ts, text in stream['values']:
-            clean = scrub(text, counts)
-            if clean is not None:
-                out.append({'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(ts) / 1e9)), 'level': lvl, 'line': clean})
-    out.sort(key=lambda r: r['ts'])
-    return {'host': host, 'unit': unit, 'redacted': counts, 'untrusted_data': out}
+    out, size, oldest = [], 0, None
+    more = len(rows) >= limit
+    for ns, lvl, _, text in rows:
+        clean = scrub(text, counts)
+        if clean is None:
+            oldest = ns
+            continue
+        row = {'ts': iso(ns), 'level': lvl, 'line': clean}
+        size += len(json.dumps(row)) + 2
+        if size > LINES_BUDGET:
+            more = True
+            break
+        out.append(row)
+        oldest = ns
+    out.reverse()
+    body = {'host': host, 'unit': unit, 'returned': len(out),
+            'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': out}
+    if more and oldest:
+        # Older lines exist in the window: nothing before `oldest` was read.
+        body.update(complete=False, covers_from=iso(oldest), next_before=str(oldest))
+    else:
+        body['complete'] = True
+    return body
 
 
-ROUTES = {'/logs/v1/units': units, '/logs/v1/lines': lines}
+def shape_of(line):
+    """A line with its volatile parts (numbers, hex, ids) folded, so repeats group together."""
+    line = re.sub(r'\b[0-9a-fA-F]{8,}\b|\d+', '#', line)
+    return re.sub(r'#(?:[#.:/-]+#)*', '#', line)[:300]
+
+
+def patterns(params):
+    host, unit, q = query(params, unit_required=False)
+    start, end = window_ns(params)
+    rows = fetch(q, start, end, MAX_SCAN)
+    counts = {'shape': 0, 'url': 0, 'entropy': 0, 'tripwire': 0}
+    groups = {}
+    for ns, lvl, u, text in rows:
+        clean = scrub(text, counts)
+        if clean is None:
+            continue
+        g = groups.setdefault((u, shape_of(clean)), {'unit': u, 'count': 0, 'last': iso(ns), 'level': lvl, 'sample': clean[:300]})
+        g['count'] += 1
+        g['first'] = iso(ns)
+    top = sorted(groups.values(), key=lambda g: -g['count'])[:40]
+    for g in top:
+        g['pattern'] = shape_of(g['sample'])
+    body = {'host': host, 'unit': unit, 'scanned': len(rows), 'groups': len(groups),
+            'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': top}
+    if len(rows) >= MAX_SCAN:
+        body.update(complete=False, covers_from=iso(rows[-1][0]), next_before=str(rows[-1][0]))
+    else:
+        body['complete'] = True
+    return body
+
+
+ROUTES = {'/logs/v1/units': units, '/logs/v1/lines': lines, '/logs/v1/patterns': patterns}
 
 
 def render(body):

@@ -146,7 +146,7 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertEqual(sorted(paths), sorted(["/", "/api/v1/query", "/api/v1/query_range", "/api/v1/series",
                                                 "/api/v1/labels", "/api/v1/metadata",
                                                 "^/api/v1/label/[^/]+/values$", "/homepage/", "/coverage/",
-                                                "/diag/", "/logs/v1/lines", "/logs/v1/units"]))
+                                                "/diag/", "/logs/v1/lines", "/logs/v1/patterns", "/logs/v1/units"]))
 
     def test_diag_logs_never_carry_the_path(self):
         conf = (HOST / "readonly-proxy/default.conf.template").read_text()
