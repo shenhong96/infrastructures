@@ -20,6 +20,67 @@ prometheus.remote_write "default" {
 	}
 }
 
+// Masks secrets before Loki. Order matters: header/scheme stages run before key=value, which would
+// otherwise eat "Bearer" and leave the token. Copy kept identical in both Alloy configs (tests/test_log_scrub.py).
+loki.process "scrub" {
+	forward_to = [loki.write.default.receiver]
+
+	stage.replace {
+		expression = `(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:bearer|basic|token|digest|negotiate|pveapitoken)[\s=+]+["']?([A-Za-z0-9._~+/=!@:-]{8,})`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)["']?\s*[:=]\s*"([^"]*)"`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)["']?\s*[:=]\s*'([^']*)\'`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)["']?\s*[:=]\s*([^\s"'&,;}]+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+(\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `://[^/\s:@]+:([^/\s@]+)@`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AGE-SECRET-KEY-1[A-Z0-9]{58}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|\b\d{8,10}:[A-Za-z0-9_-]{35}\b)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `^\s*([A-Za-z0-9+/]{32,}={0,2})\s*$`
+		replace    = "[REDACTED]"
+	}
+}
+
 loki.write "default" {
 	endpoint {
 		url = "http://192.168.9.162:3100/loki/api/v1/push"
@@ -41,7 +102,7 @@ homelab.docker_metrics "default" {
 }
 
 homelab.docker_logs "default" {
-	forward_to = [loki.write.default.receiver]
+	forward_to = [loki.process.scrub.receiver]
 }
 
 homelab.agent_metrics "default" {
@@ -49,7 +110,7 @@ homelab.agent_metrics "default" {
 }
 
 homelab.journal_logs "default" {
-	forward_to = [loki.write.default.receiver]
+	forward_to = [loki.process.scrub.receiver]
 }
 
 homelab.systemd_metrics "default" {
