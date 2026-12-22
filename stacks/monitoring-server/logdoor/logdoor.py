@@ -1,16 +1,9 @@
-"""logdoor: Hermes' read-only door to the systemd journal in Loki, with secrets scrubbed.
+"""logdoor: Hermes' read-only door to journal lines in Loki, secrets scrubbed.
 
-GET /logs/v1/units?host=H[&since=6h]                   units that logged on H, with line counts
+GET /logs/v1/units?host=H[&since=6h]
 GET /logs/v1/lines?host=H&unit=U[&since=6h][&limit=200][&level=err]
 
-Hermes never sends LogQL: a free-text line filter is a yes/no oracle over hidden text, so the door
-builds the query from checked values only. Every line passes four layers before it leaves:
-known secret shapes (the same as Alloy's loki.process "scrub", in case a line predates it),
-URL cleanup, diag's entropy mask, then a tripwire that drops the whole line. Not a guarantee:
-the bar is diag's (owner, 2026-12-22), tested with canaries in tests/test_logdoor.py.
-Journal only to start (the most useful source: failed units, sanoid, SnapRAID, PVE daemons).
-ponytail: containers are the next source, add job="integrations/docker" when wanted.
-Stdlib only. Holds no credentials (Loki needs none inside the stack).
+No LogQL from the caller: a free-text filter is a yes/no oracle over hidden text.
 """
 import json
 import math
