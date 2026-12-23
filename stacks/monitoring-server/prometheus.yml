@@ -36,6 +36,9 @@ scrape_configs:
       - targets: ["192.168.9.152:9101"]
 
   - job_name: "node-exporter"
+    # The host's textfile metrics name the machine they are about in `host`. Without this the target's own
+    # host label wins and theirs is renamed exported_host.
+    honor_labels: true
     static_configs:
       - targets: ["192.168.9.152:9100"]
         labels: {host: proxmox}
@@ -79,6 +82,39 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
+  # The app ports published on the VPN CT (118). A container left in the old network namespace after `vpn`
+  # restarts still runs, so cAdvisor reports nothing; only its port stops answering.
+  - job_name: "vpn-ports"
+    metrics_path: /probe
+    params: {module: [tcp_connect]}
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["192.168.9.156:8080"]
+        labels: {service: qbittorrent}
+      - targets: ["192.168.9.156:8081"]
+        labels: {service: qui}
+      - targets: ["192.168.9.156:8989"]
+        labels: {service: sonarr}
+      - targets: ["192.168.9.156:7878"]
+        labels: {service: radarr}
+      - targets: ["192.168.9.156:9696"]
+        labels: {service: prowlarr}
+      - targets: ["192.168.9.156:6767"]
+        labels: {service: bazarr}
+      - targets: ["192.168.9.156:5055"]
+        labels: {service: seerr}
+      - targets: ["192.168.9.156:9117"]
+        labels: {service: jackett}
+      - targets: ["192.168.9.156:8191"]
+        labels: {service: flaresolverr}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
   # Internal service readiness is independent of LAN publication and writer delivery.
   - job_name: monitoring-ready
     metrics_path: /probe
@@ -100,6 +136,12 @@ scrape_configs:
   - job_name: "blackbox"
     static_configs:
       - targets: ["blackbox:9115"]
+
+  # Komodo's deploys, stacks and servers, from komodo-exporter on this stack's network.
+  - job_name: "komodo"
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["komodo-exporter:9105"]
 
   # The Proxmox API, through pve-exporter on this stack's network.
   - job_name: "pve"

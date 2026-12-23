@@ -41,6 +41,8 @@ The authoritative wiring is
 | diag loopback 7878 | CT118 .156:17878 | CT118 127.0.0.1:7878 (Radarr) |
 | diag loopback 9696 | CT118 .156:19696 | CT118 127.0.0.1:9696 (Prowlarr) |
 | diag loopback 8096 | CT110 .154:18096 | CT110 127.0.0.1:8096 (Jellyfin) |
+| diag loopback 5055 | CT118 .156:15055 | CT118 127.0.0.1:5055 (Seerr) |
+| diag loopback 6767 | CT118 .156:16767 | CT118 127.0.0.1:6767 (Bazarr) |
 
 On CT118 the backend ports are published on that CT by its existing Docker stack;
 the TLS terminator never connects to `.156` over vmbr0. Validate those loopback
@@ -271,10 +273,10 @@ setting, then the selected guest operation if needed. Leave transport secure.
    and unprivileged systemd/stunnel sandbox. Review installed package versions.
 2. Verify `ss -ltnp` shows only loopback plaintext on CT121; capture **TLS handshake
    metadata only** on vmbr0, never HTTP headers/payloads. Direct `.158:8796` must
-   fail. The eight TLS endpoint mappings must all be correct.
+   fail. The ten TLS endpoint mappings must all be correct.
 3. With disposable canaries, require missing/wrong/unpinned/expired client and
    server certificates to fail before the backend sees any canary header. Test
-   all seven upstream reads, real request caps, redaction, denial routes,
+   all nine upstream reads, real request caps, redaction, denial routes,
    harvested readiness and the existing protected live-acceptance script. Do not
    run the older canary-plant script against LAN HTTP with real credentials; use
    the protected local tunnel path or plant fixtures locally on the app CT.

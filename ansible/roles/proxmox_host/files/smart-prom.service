@@ -1,0 +1,8 @@
+[Unit]
+Description=SMART readings for node-exporter's textfile collector (read only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/smart_prom.py
+# Nine disks, 60 s each at worst.
+TimeoutStartSec=600

@@ -1,0 +1,9 @@
+# Managed by Ansible (roles/proxmox_host/tasks/monitoring.yml).
+[Unit]
+Description=container-restarts.service every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+
+[Install]
+WantedBy=timers.target

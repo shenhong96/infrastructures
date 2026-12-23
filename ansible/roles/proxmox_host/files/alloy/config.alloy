@@ -1,15 +1,16 @@
-// Grafana Alloy on the Proxmox host itself (decision: host-alloy-as-a-package). A Debian package run
-// by systemd as the unprivileged alloy user, not a container: no Docker socket, no published port,
-// nothing near pve-firewall. It sends the host's journal to Loki and its systemd unit states to
-// Prometheus; node metrics stay with host-monitoring's node-exporter.
+// Grafana Alloy on the Proxmox host and on control (decision: host-alloy-as-a-package). A Debian package
+// run by systemd as the unprivileged alloy user, not a container: no Docker socket, no published port,
+// nothing near pve-firewall. It sends the machine's journal to Loki and its systemd unit states to
+// Prometheus; the host's node metrics stay with host-monitoring's node-exporter. Who the machine is comes
+// from /etc/default/alloy (roles/proxmox_host/tasks/alloy.yml).
 
 prometheus.remote_write "default" {
 	endpoint {
 		url = "http://192.168.9.162:9090/api/v1/write"
 	}
 	external_labels = {
-		host      = "proxmox",
-		host_kind = "proxmox",
+		host      = sys.env("ALLOY_HOST"),
+		host_kind = sys.env("ALLOY_HOST_KIND"),
 	}
 }
 
@@ -17,6 +18,12 @@ prometheus.remote_write "default" {
 // otherwise eat "Bearer" and leave the token. Copy kept identical in both Alloy configs (tests/test_log_scrub.py).
 loki.process "scrub" {
 	forward_to = [loki.write.default.receiver]
+
+	// ANSI colour codes split key=value shapes, so they go first.
+	stage.replace {
+		expression = `(\x1b\[[0-9;?]*[ -/]*[@-~])`
+		replace    = ""
+	}
 
 	stage.replace {
 		expression = `(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$`
@@ -44,7 +51,22 @@ loki.process "scrub" {
 	}
 
 	stage.replace {
-		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+(\S+)`
+		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:password|passwd)\b[^:\n]{0,60}\bfor this session:\s*("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?("[^"]*"|'[^']*'|\S+)`
 		replace    = "[REDACTED]"
 	}
 
@@ -79,8 +101,8 @@ loki.write "default" {
 		url = "http://192.168.9.162:3100/loki/api/v1/push"
 	}
 	external_labels = {
-		host      = "proxmox",
-		host_kind = "proxmox",
+		host      = sys.env("ALLOY_HOST"),
+		host_kind = sys.env("ALLOY_HOST_KIND"),
 	}
 }
 

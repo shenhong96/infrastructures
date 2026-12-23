@@ -48,13 +48,24 @@ groups:
         for: 5m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: guest-telemetry}
         annotations: {summary: "No recent Alloy node telemetry for {{ $labels.host }}"}
-      # Every container on every machine with Alloy: all stacks count as critical, none pages.
-      # A recreate with a new image starts a new series, so the start times are merged per container
-      # first (max by), then counted over a 1-minute subquery. 3 changes = 3 restarts after a start.
+      # Every Docker container in every guest: all stacks count as critical, none pages. The counts come
+      # from the host (container_restarts.py, every 5 min): cAdvisor has none and misses a container that
+      # dies between scrapes. A recreate resets the count, which increase() takes as a counter reset.
+      # max by: one alert per container, whichever side matched.
       - alert: ContainerRestartLoop
-        expr: changes(max by (host, compose_project, compose_service, container) (container_start_time_seconds{container!=""})[15m:1m]) >= 3
+        expr: |
+          max by (host, container) (
+            increase(homelab_container_restarts[15m]) >= 3
+              or on (host, container) homelab_container_state{state="restarting"} == 1)
+        for: 10m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
-        annotations: {summary: "{{ $labels.host }}: {{ $labels.container }} restarted 3+ times in 15 minutes"}
+        annotations: {summary: "{{ $labels.host }}: {{ $labels.container }} is in a restart loop"}
+      # A guest the collector could not read has no series above, so no loop in it can alert.
+      - alert: ContainerRestartsCollectFailed
+        expr: homelab_container_collect_success == 0
+        for: 30m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: container-restarts}
+        annotations: {summary: "{{ $labels.host }}: its containers' restart counts cannot be read"}
       # systemd (modules/systemd.alloy on the guests, the host's own Alloy package). Any failed service or
       # timer, anywhere; and the units that must run: on the host the PVE daemons, docker, periphery,
       # diag-tls and sanoid's timer, on the guests docker and periphery.
@@ -71,11 +82,14 @@ groups:
         for: 5m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: systemd-unit}
         annotations: {summary: "{{ $labels.host }}: {{ $labels.name }} is not running"}
-      # A required unit that systemd no longer loads (removed, masked) has no series at all.
+      # A required unit that systemd no longer loads (removed, masked) has no series at all. A host with
+      # none left has nothing to count, so it counts as 0. control has no Komodo agent, on purpose.
       - alert: SystemdRequiredUnitMissing
         expr: |
-          count by (host) (node_systemd_unit_state{state="active",host="proxmox",name=~"(pveproxy|pvedaemon|pve-cluster|pve-firewall|docker|periphery|diag-tls)\\.service|sanoid\\.timer"}) < 8 or
-          count by (host) (node_systemd_unit_state{state="active",host!="proxmox",name=~"(docker|periphery)\\.service"}) < 2
+          (count by (host) (node_systemd_unit_state{state="active",host="proxmox",name=~"(pveproxy|pvedaemon|pve-cluster|pve-firewall|docker|periphery|diag-tls)\\.service|sanoid\\.timer"})
+            or 0 * group by (host) (node_systemd_unit_state{host="proxmox"})) < 8 or
+          (count by (host) (node_systemd_unit_state{state="active",host!~"proxmox|control",name=~"(docker|periphery)\\.service"})
+            or 0 * group by (host) (node_systemd_unit_state{host!~"proxmox|control"})) < 2
         for: 15m
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
         annotations: {summary: "{{ $labels.host }}: a required systemd unit is not loaded"}
@@ -84,6 +98,19 @@ groups:
         for: 10m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: host-alloy}
         annotations: {summary: "The Proxmox host's Alloy sends no systemd states"}
+      # Coverage contract (expected.prom, written by roles/proxmox_host from the inventory): absences that no
+      # other rule sees, a machine that never sent telemetry and a guest that vzdump never covered. Every
+      # machine's Alloy sends systemd states, control's included.
+      - alert: HostTelemetryMissing
+        expr: homelab_expected_host unless on (host) node_systemd_unit_state
+        for: 30m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: host-telemetry}
+        annotations: {summary: "{{ $labels.host }} is expected to send telemetry and sends no systemd states"}
+      - alert: GuestNotBackedUp
+        expr: homelab_expected_backup unless on (vmid) vzdump_backup_last_success_timestamp_seconds
+        for: 1d
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "Guest {{ $labels.vmid }} has no vzdump backup on record"}
       # The guests running on 2026-12-11 (pve job). A guest stopped or gone alerts; none pages.
       - alert: ProxmoxGuestDown
         expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122)"} == 0) * on (id) group_left (name) pve_guest_info
@@ -119,8 +146,22 @@ groups:
         for: 1h
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
         annotations: {summary: "No backup job has finished for 8 days"}
+      # Off-site copies (offsite-config.prom, written by Ansible). Each job reports through job-prom as
+      # batch offsite-*, so BatchJobFailed covers a failed run. A new job alerts until its first success.
+      - alert: BackupOffsiteNotConfigured
+        expr: offsite_backup_configured_jobs == 0 or absent(offsite_backup_configured_jobs)
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "No off-site backup job is configured"}
+      - alert: BackupOffsiteOverdue
+        expr: |
+          (time() - batch_job_last_success_timestamp_seconds > on(batch) group_left offsite_backup_job_max_age_seconds)
+          or (offsite_backup_job_max_age_seconds unless on(batch) batch_job_last_success_timestamp_seconds)
+        for: 1h
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
       # Batch jobs on the host (job-prom, node-exporter textfile). Allowed lateness: SnapRAID 8 d (weekly
-      # sync and scrub), sanoid 2 d (every 15 min).
+      # sync and scrub), sanoid 2 d (every 15 min), apt-evidence 2 d (daily).
       # 20 min: sanoid runs every 15, so one failed run alone doesn't alert; SnapRAID's lasts a week.
       - alert: BatchJobFailed
         expr: batch_job_last_exit_code != 0
@@ -145,21 +186,38 @@ groups:
         annotations: {summary: "SnapRAID start has no matching runner diagnostics"}
       - record: homelab:snapraid_evidence_rules:version
         expr: vector(1)
+      # A job that has started but never succeeded has no success series to be old (SnapRAID only:
+      # job-prom writes no start series for sanoid).
       - alert: BatchJobOverdue
         expr: |
           time() - batch_job_last_success_timestamp_seconds{batch="snapraid"} > 8 * 86400 or
-          time() - batch_job_last_success_timestamp_seconds{batch="sanoid"} > 2 * 86400
+          (batch_job_last_start_timestamp_seconds{batch="snapraid"} unless batch_job_last_success_timestamp_seconds{batch="snapraid"}) or
+          time() - batch_job_last_success_timestamp_seconds{batch="sanoid"} > 2 * 86400 or
+          time() - batch_job_last_success_timestamp_seconds{batch="apt-evidence"} > 2 * 86400
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
+      # The runner's evidence: when parity was last written (weekly run; a week with nothing to sync
+      # writes nothing) and whether the runner config makes it scrub anything.
+      - alert: SnapraidParityStale
+        expr: time() - snapraid_parity_mtime_seconds > 9 * 86400
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
+        annotations: {summary: "SnapRAID parity has not been written for more than 9 days"}
+      - alert: SnapraidScrubOff
+        expr: snapraid_scrub_configured == 0
+        for: 1d
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
+        annotations: {summary: "SnapRAID scrub is off (or 0 percent) in the runner config"}
       - alert: BatchJobUnreported
         expr: |
           (absent(batch_job_last_start_timestamp_seconds{batch="snapraid"}) and absent(batch_job_last_exit_code{batch="snapraid"}))
           or absent(batch_job_last_exit_code{batch="sanoid"})
+          or absent(batch_job_last_exit_code{batch="apt-evidence"})
         for: 1h
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }}: its result file is missing on the host"}
-      # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http,
-      # komodo-http and komodo-mongo have no job yet, so their rules never fire.
+      # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http
+      # and komodo-mongo have no job yet, so their rules never fire.
       - alert: CaddyProbeFailed
         expr: probe_success{job="caddy-https"} == 0
         for: 5m
@@ -170,6 +228,12 @@ groups:
         for: 3m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: dns}
         annotations: {summary: "AdGuard DNS probe failed"}
+      # No `host` label: GuestTelemetryLost inhibits by host, and this probe doesn't depend on the guest's Alloy.
+      - alert: VpnAppPortClosed
+        expr: probe_success{job="vpn-ports"} == 0
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: media-stack}
+        annotations: {summary: "{{ $labels.service }}: {{ $labels.instance }} refuses connections"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 7 * 86400
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: certificate}
@@ -183,11 +247,6 @@ groups:
         for: 3m
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: app-probe}
         annotations: {summary: "{{ $labels.service }} probe failed"}
-      - alert: KomodoProbeFailed
-        expr: probe_success{job="komodo-http"} == 0
-        for: 3m
-        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
-        annotations: {summary: "Komodo probe failed"}
       - alert: KomodoMongoProbeFailed
         expr: probe_success{job="komodo-mongo"} == 0
         for: 3m
@@ -195,3 +254,127 @@ groups:
         annotations: {summary: "Komodo Mongo probe failed"}
       # Owner must configure an authenticated, read-only komodo-mongo probe;
       # no Mongo health metric or verified probe is exported yet.
+
+  # Disks and ZFS pools on the host (smart_prom.py and zfs_prom.py in roles/proxmox_host, node-exporter
+  # textfile; the pool state is node-exporter's own). Merge deploys these, but the collectors need a laptop
+  # run of --tags host_monitoring first.
+  - name: disk-health
+    rules:
+      - alert: SmartHealthFailed
+        expr: smart_healthy == 0
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "SMART health check failed on {{ $labels.disk }}"}
+      - alert: SmartPendingSectors
+        expr: smart_pending_sectors > 0 or smart_offline_uncorrectable > 0
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} has pending or uncorrectable sectors"}
+      - alert: SmartReallocatedSectors
+        expr: smart_reallocated_sectors > 0
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} has reallocated sectors"}
+      - alert: SmartCrcErrors
+        expr: delta(smart_udma_crc_errors[24h]) > 0
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }}: new interface CRC errors in 24h, check the cable"}
+      - alert: SmartNvmeError
+        expr: smart_nvme_critical_warning > 0 or delta(smart_nvme_media_errors[24h]) > 0
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }}: NVMe critical warning or new media errors"}
+      - alert: SmartNvmeWear
+        expr: smart_nvme_percentage_used >= 80
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} has used 80% or more of its rated endurance"}
+      - alert: SmartTemperatureHigh
+        expr: |
+          (smart_temperature_celsius > 55 and on (disk) smart_disk_info{device=~"sd.*"}) or
+          (smart_temperature_celsius > 75 and on (disk) smart_disk_info{device=~"nvme.*"})
+        for: 30m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} is running hot"}
+      - alert: SmartCollectorStale
+        expr: time() - smart_collector_last_run_timestamp_seconds > 7200 or absent(smart_collector_last_run_timestamp_seconds)
+        for: 10m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "No SMART collection for two hours"}
+      - alert: SmartDiskUnread
+        expr: |
+          smart_collect_success == 0 or time() - smart_last_read_timestamp_seconds > 8 * 86400 or
+          time() - smart_first_seen_timestamp_seconds > 8 * 86400
+        for: 3h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} cannot be read, or has not been for 8 days"}
+      - alert: SmartDiskMissing
+        expr: count by (disk) (last_over_time(smart_disk_info[24h])) unless count by (disk) (smart_disk_info)
+        for: 30m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} was reported in the last 24h and is gone"}
+      - alert: ZfsPoolNotOnline
+        expr: |
+          node_zfs_zpool_state{state="online"} == 0 or
+          absent(node_zfs_zpool_state{state="online",zpool="rpool"}) or
+          absent(node_zfs_zpool_state{state="online",zpool="ZFS-DATA"})
+        for: 5m
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.zpool }} is not online"}
+      # One alert per pool. A repair with no error left still means a bad copy was found.
+      - alert: ZfsErrors
+        expr: |
+          sum by (pool) (zfs_vdev_errors) > 0 or
+          max by (pool) (zfs_pool_data_errors) > 0 or
+          max by (pool) (zfs_pool_last_scrub_errors) > 0 or
+          max by (pool) (zfs_pool_last_scrub_repaired_bytes) > 0
+        for: 5m
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.pool }} has errors, or its last scrub repaired data"}
+      # Scrubs run on the second Sunday of the month: at most 35 days apart.
+      - alert: ZfsScrubOverdue
+        expr: |
+          time() - zfs_pool_last_scrub_timestamp_seconds > 40 * 86400 or
+          (zfs_pool_capacity_ratio unless on (pool) zfs_pool_last_scrub_timestamp_seconds)
+        for: 24h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.pool }} has had no finished scrub for 40 days"}
+      - alert: ZfsPoolCapacityHigh
+        expr: zfs_pool_capacity_ratio > 0.80
+        for: 30m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.pool }} is over 80% full"}
+      - alert: ZfsCollectorStale
+        expr: |
+          time() - node_textfile_mtime_seconds{file=~".*/zfs-pool.prom"} > 1800 or
+          absent(node_textfile_mtime_seconds{file=~".*/zfs-pool.prom"})
+        for: 10m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool numbers are stale or missing"}
+      # Komodo's own view, from komodo-exporter (this stack). While it can't read Core, or has no key
+      # yet, it drops every other series, so only KomodoExporterDown speaks then.
+      - alert: KomodoExporterDown
+        expr: up{job="komodo"} == 0 or absent(up{job="komodo"}) or komodo_up == 0
+        for: 15m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "Komodo's deploy and server metrics are unavailable"}
+      - alert: KomodoServerUnreachable
+        expr: komodo_server_up == 0
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.host }}: Komodo can't reach its periphery agent"}
+      - alert: KomodoDeployFailed
+        expr: komodo_stack_last_deploy_success == 0
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.stack }}: its last Komodo deploy or restart failed"}
+      - alert: KomodoStackPending
+        expr: komodo_stack_pending == 1
+        for: 30m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.stack }}: git has a change Komodo has not deployed"}
+      # unknown means the server can't be asked: KomodoServerUnreachable says that once.
+      - alert: KomodoStackNotRunning
+        expr: |
+          (komodo_stack_state{state!~"running|unknown"} == 1) or on (stack) (komodo_stack_unhealthy_services > 0)
+        for: 15m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.stack }} is not fully running or has an unhealthy service"}

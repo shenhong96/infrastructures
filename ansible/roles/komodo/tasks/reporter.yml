@@ -30,6 +30,16 @@
   ansible.builtin.set_fact:
     komodo_reporter_id: "{{ komodo_reporter._id['$oid'] if komodo_reporter._id is mapping else komodo_reporter._id }}"
 
+# Komodo 2.2's User: config.type is "Service" for a user CreateServiceUser made. A person who took the
+# name would get the permissions and a key on control, so only a service user does.
+- name: The reporter's user is a service user
+  ansible.builtin.assert:
+    that: (komodo_reporter.config | default({})).type | default('') == 'Service'
+    fail_msg: >-
+      Komodo's user "reporter" is not a service user, so it gets no permissions here. Rename or delete it in
+      Komodo (Settings, Users), then run again.
+    quiet: true
+
 - name: The reporter isn't an admin
   ansible.builtin.assert:
     that: not (komodo_reporter.admin | default(false))

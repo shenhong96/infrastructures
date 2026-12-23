@@ -25,6 +25,12 @@ prometheus.remote_write "default" {
 loki.process "scrub" {
 	forward_to = [loki.write.default.receiver]
 
+	// ANSI colour codes split key=value shapes, so they go first.
+	stage.replace {
+		expression = `(\x1b\[[0-9;?]*[ -/]*[@-~])`
+		replace    = ""
+	}
+
 	stage.replace {
 		expression = `(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$`
 		replace    = "[REDACTED]"
@@ -51,7 +57,22 @@ loki.process "scrub" {
 	}
 
 	stage.replace {
-		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+(\S+)`
+		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:password|passwd)\b[^:\n]{0,60}\bfor this session:\s*("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?("[^"]*"|'[^']*'|\S+)`
 		replace    = "[REDACTED]"
 	}
 

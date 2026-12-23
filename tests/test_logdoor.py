@@ -20,8 +20,27 @@ spec.loader.exec_module(logdoor)
 C = "Zq7Xw2Lp9Rt4Kv8M"  # random-looking
 SHORT = "hunter22"  # short, low entropy: only the shape layers catch it
 SPLIT_A, SPLIT_B = "Qm4Rz8Tw", "Lx2Vp7Ky"  # one secret logged across two lines
+FAKE = "fakePw123"  # these shapes once passed unchanged
+SEARCH = "my+salary"  # what somebody typed into a search box
+MAILBOX = "zq.canary+home"  # the local part of an address
 
 LEAKY = [
+    f"\x1b[32mpassword\x1b[0m={FAKE}",
+    f"\x1b[1;31mpassword\x1b[0m: \x1b[33m{FAKE}\x1b[0m",
+    f"A temporary password is provided for this session: {FAKE}",
+    f"Your initial password is {FAKE}",
+    f"default admin passwd is: {FAKE}",
+    # A quoted value is masked whole, not only its first word.
+    f'Your initial password is "correct {SHORT}"',
+    f"default admin passwd is: 'battery {FAKE}'",
+    f'A temporary password is provided for this session: "horse {SHORT}"',
+    f"password is provided for this session: {FAKE}",
+    f"A password was set for this session: 'staple {SHORT}'",
+    f"GET /search?query={SEARCH} HTTP/1.1",
+    f'{{"path":"/search?query={SEARCH}"}}',
+    f"path=/api/v1/search?q={SEARCH} status=200",
+    f"/search?q={SEARCH}",
+    f"postfix/smtp[1]: 4F2A1: to=<{MAILBOX}@example.com>, relay=none, status=deferred",
     f"password={SHORT}",
     f'{{"password": "{SHORT}"}}',
     f"login ok passwd: {SHORT} user=bob",
@@ -38,6 +57,8 @@ LEAKY = [
     f"Authorization: PVEAPIToken=root@pam!mon={C}",
     f"Cookie: theme=dark; sid={SHORT}",
     f"run --password {SHORT} --verbose",
+    f'run --password "correct {SHORT}" --verbose',
+    f"run --token 'battery {FAKE}' --verbose",
     f"access_key={SHORT}",
     f"GET /hook?x-sig={SHORT}",
     f"url-safe {C[:8]}_{C[8:]}-{C[:6]}",
@@ -63,6 +84,15 @@ CLEAN = [
     "HEAD is now at commit " + "0f1e2d3c" * 5,
     "listening on http://0.0.0.0:3110",
     "to=<a@b.c>, relay=none, delay=126, delays=126/0.03/30/0, dsn=4.4.1, status=deferred",
+    "Started user@1000.service - User Manager for UID 1000.",
+    "Stopping user-runtime-dir@1000.service...",
+    "postfix@-.service: Deactivated successfully.",
+    "ifup@vmbr0.service pve-container@111.service zfs-scrub-monthly@tank.timer",
+    "Accepted publickey for root from 192.168.9.5 port 51000, root@192.168.9.9",
+    "known password issue, see the changelog",
+    "Failed password for root from 192.168.9.5 port 51000 ssh2",
+    "password authentication failed for user admin: connection refused",
+    "why? see /usr/share/doc and retry",
 ]
 
 
@@ -70,8 +100,11 @@ def counts():
     return {"shape": 0, "url": 0, "entropy": 0, "tripwire": 0}
 
 
-def loki_reply(texts):
-    return {"data": {"result": [{"stream": {"level": "err"}, "values": [[str(time.time_ns() - 60 * 10**9 - i), t] for i, t in enumerate(texts)]}]}}
+def loki_reply(texts, stream=None):
+    return {"data": {"result": [{"stream": stream or {"level": "err"}, "values": [[str(time.time_ns() - 60 * 10**9 - i), t] for i, t in enumerate(texts)]}]}}
+
+
+SPEEDTEST = {"container": "speedtest", "detected_level": "unknown"}
 
 
 class Scrub(unittest.TestCase):
@@ -79,7 +112,7 @@ class Scrub(unittest.TestCase):
         for line in LEAKY:
             with self.subTest(line):
                 out = logdoor.scrub(line, counts())
-                for canary in (C, SHORT):
+                for canary in (C, SHORT, FAKE, SEARCH, MAILBOX):
                     self.assertNotIn(canary, out or "")
 
     def test_tripwires_drop_the_line(self):
@@ -91,6 +124,21 @@ class Scrub(unittest.TestCase):
         for line in CLEAN:
             with self.subTest(line):
                 self.assertEqual(logdoor.scrub(line, counts()), line)
+
+    def test_what_is_masked_keeps_its_context(self):
+        for line, want in (
+                ("to=<zq.canary@example.com>, orig_to=<root>", "to=<[REDACTED]@example.com>, orig_to=<root>"),
+                ("from=<a_b%c@mail.my.target.com>", "from=<[REDACTED]@mail.my.target.com>"),
+                ('"GET /search?query=my+salary HTTP/1.1" 200', '"GET /search?[query removed] HTTP/1.1" 200'),
+                ("GET /search?[query removed] HTTP/1.1", "GET /search?[query removed] HTTP/1.1"),
+                ("next=/a=b/o'neil?q=my+salary", "next=/a=b/o'neil?[query removed]"),
+                ("cb=/x=/y?q=my+salary", "cb=/x=/y?[query removed]"),
+                ("\x1b[32mINFO\x1b[0m started", "INFO started")):
+            with self.subTest(line):
+                self.assertEqual(logdoor.scrub(line, counts()), want)
+
+    def test_colour_codes_do_not_hide_a_known_token(self):
+        self.assertIsNone(logdoor.scrub("ghp_\x1b[0m" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", counts()))
 
     def test_split_secret_is_a_known_gap(self):
         # 8+8 characters per line slip under the 16-character entropy mask. The Alloy scrub and the
@@ -124,7 +172,7 @@ class Requests(unittest.TestCase):
         status, body = self.get("/logs/v1/lines?host=proxmox&unit=sanoid-prune.service&since=1d")
         self.assertEqual(status, 200)
         raw = json.dumps(body)
-        for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD", "AAHdqTcv"):
+        for canary in (C, SHORT, FAKE, SEARCH, MAILBOX, "ghp_a1B2", "AKIAABCD", "AAHdqTcv"):
             self.assertNotIn(canary, raw)
         self.assertEqual(body["redacted"]["tripwire"], len(DROPPED))
         self.assertEqual(self.sent, ['{job="integrations/journal",host="proxmox",unit="sanoid-prune.service"}'])
@@ -142,14 +190,72 @@ class Requests(unittest.TestCase):
                 self.assertEqual(self.get("/logs/v1/lines?host=proxmox&unit=u.service&" + q)[0], 400)
 
     def test_units_route(self):
-        reply = {"data": {"result": [{"metric": {"host": "proxmox", "unit": "a.service"}, "value": [0, "3"]}]}}
+        journal = {"data": {"result": [{"metric": {"host": "proxmox", "unit": "a.service"}, "value": [0, "3"]}]}}
+        docker = {"data": {"result": [{"metric": {"host": "apps", "container": c}, "value": [0, "3"]}
+                                      for c in ("speedtest", "firefly-firefly-app-1")]}}
         sent = []
-        with mock.patch.object(logdoor, "loki", lambda p, q: sent.append(q["query"]) or reply):
+        with mock.patch.object(logdoor, "loki",
+                               lambda p, q: sent.append(q["query"]) or (docker if "integrations/docker" in q["query"] else journal)):
             status, body = self.get("/logs/v1/units")
         self.assertEqual((status, body["hosts"]), (200, {"proxmox": {"a.service": {"lines": 3, "err": 3, "app_err": 3}}}))
-        self.assertEqual(len(sent), 4)
+        self.assertEqual(body["containers"], {"apps": {"speedtest": {"lines": 3, "err": 3, "readable": True},
+                                                       "firefly-firefly-app-1": {"lines": 3, "err": 3, "readable": False}}})
+        self.assertEqual(len(sent), 6)
         self.assertTrue(all("sum by (host, unit)" in q for q in sent[:3]))
+        self.assertTrue(all("sum by (host, container)" in q for q in sent[4:]))
+        self.assertIn('| detected_level=~"error|fatal|critical"', sent[5])
         self.assertEqual((body["lines_last_30m"], body["silent_30m"]), ({"proxmox": 3}, []))
+
+    def test_units_honours_host_for_containers(self):
+        sent = []
+        with mock.patch.object(logdoor, "loki", lambda p, q: sent.append(q["query"]) or {"data": {"result": []}}):
+            self.assertEqual(self.get("/logs/v1/units?host=apps")[0], 200)
+        self.assertTrue(all('host="apps"' in q for q in sent))
+
+    def test_container_selector_is_exact(self):
+        for extra, tail in (("", ""), ("&app_level=err", ' | detected_level=~"error|fatal|critical"'),
+                            ("&app_level=warning", ' | detected_level=~"error|fatal|critical|warn"')):
+            with self.subTest(extra):
+                self.sent.clear()
+                status, body = self.get("/logs/v1/lines?host=apps&container=speedtest" + extra)
+                self.assertEqual((status, body["container"]), (200, "speedtest"))
+                self.assertNotIn("unit", body)
+                self.assertEqual(self.sent, ['{job="integrations/docker",host="apps",container="speedtest"}' + tail])
+
+    def test_unreadable_or_malformed_container_never_reaches_loki(self):
+        for q in ("host=apps&container=firefly-firefly-app-1", "host=apps&container=immich_server",
+                  "host=vpn&container=speedtest", "host=nowhere&container=speedtest",
+                  "host=apps&container=speedtest&unit=u.service", "host=apps&container=speedtest&level=err",
+                  "host=apps&" + urllib.parse.urlencode({"container": 'speedtest"}'}),
+                  "host=apps&" + urllib.parse.urlencode({"container": "{speedtest"})):
+            for route in ("lines", "patterns"):
+                with self.subTest((route, q)):
+                    self.assertEqual(self.get(f"/logs/v1/{route}?{q}")[0], 400)
+        self.assertEqual(self.sent, [])
+
+    def test_private_containers_are_not_readable(self):
+        for names in logdoor.CONTAINERS.values():
+            self.assertFalse(names & {"firefly-firefly-app-1", "pocket-id", "immich_server", "photoprism_wife",
+                                      "wallabag", "caldav2google", "qbittorrent", "scrutiny", "loki"})
+
+    def test_container_lines_are_scrubbed_and_levelled_by_loki(self):
+        with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(LEAKY + DROPPED, SPEEDTEST)):
+            body = self.get("/logs/v1/lines?host=apps&container=speedtest&limit=500")[1]
+        self.assertEqual({r["level"] for r in body["untrusted_data"]}, {"unknown"})
+        for canary in (C, SHORT, FAKE, SEARCH, MAILBOX, "ghp_a1B2", "AKIAABCD", "AAHdqTcv"):
+            self.assertNotIn(canary, json.dumps(body))
+
+    def test_stack_trace_bodies_are_counted_not_grouped(self):
+        lines = ["Traceback (most recent call last):", '  File "a.py", line 1', "\tat b", "\x1b[31m    raise\x1b[0m"]
+        with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(lines, SPEEDTEST)):
+            body = self.get("/logs/v1/patterns?host=apps&container=speedtest")[1]
+        self.assertEqual((body["continuation_lines"], body["lines_omitted"], body["scanned"]), (3, 0, 4))
+        self.assertEqual([(g["unit"], g["count"]) for g in body["untrusted_data"]], [("speedtest", 1)])
+        # The journal is left as it was: its indented lines still group.
+        with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(lines)):
+            body = self.get("/logs/v1/patterns?host=apps")[1]
+        self.assertNotIn("continuation_lines", body)
+        self.assertEqual(body["groups_total"], 4)
 
     def test_full_limit_says_incomplete_and_pages_back(self):
         status, body = self.get("/logs/v1/lines?host=proxmox&unit=u.service&limit=5")
@@ -185,7 +291,7 @@ class Requests(unittest.TestCase):
         top = body["untrusted_data"][0]
         self.assertEqual((top["count"], top["event"]), (30, "dns timeout to # after #ms"))
         raw = json.dumps(body)
-        for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD"):
+        for canary in (C, SHORT, FAKE, SEARCH, MAILBOX, "ghp_a1B2", "AKIAABCD"):
             self.assertNotIn(canary, raw)
         self.assertEqual(self.get("/logs/v1/patterns?host=proxmox&group=x")[0], 400)
 

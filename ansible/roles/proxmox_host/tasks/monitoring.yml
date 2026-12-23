@@ -35,6 +35,23 @@
     group: root
     mode: "0755"
 
+# The coverage contract (alerts.yml HostTelemetryMissing and GuestNotBackedUp): every machine that should send
+# telemetry and every guest vzdump should cover, from the inventory, so a new container is expected by itself.
+# diag (CT 121) is stopped unless in use and rebuilt from this repo; the VMs are not managed.
+- name: Expected machines and backups
+  ansible.builtin.copy:
+    content: |
+      {% for host in ['proxmox'] + groups['containers'] | reject('eq', 'diag') %}
+      homelab_expected_host{host="{{ host }}"} 1
+      {% endfor %}
+      {% for host in groups['containers'] | reject('eq', 'diag') %}
+      homelab_expected_backup{vmid="{{ hostvars[host].vmid }}"} 1
+      {% endfor %}
+    dest: /var/lib/node_exporter/textfile/expected.prom
+    owner: root
+    group: root
+    mode: "0644"
+
 # Until the first run ends, "now" stands in for the last one, so a job that never runs alerts after 8 days.
 - name: First job timestamp
   ansible.builtin.shell: |
@@ -57,9 +74,24 @@
     group: root
     mode: "0644"
 
+# vzdump stays in the house. This says how many off-site jobs exist and how old each one's last
+# success may get; BackupOffsiteNotConfigured and BackupOffsiteOverdue (alerts.yml) read it.
+- name: Off-site backup jobs the alerts expect
+  ansible.builtin.copy:
+    content: |
+      offsite_backup_configured_jobs {{ proxmox_host_offsite_backup_jobs | length }}
+      {% for job in proxmox_host_offsite_backup_jobs %}
+      offsite_backup_job_max_age_seconds{batch="{{ job.batch }}"} {{ job.max_age_seconds }}
+      {% endfor %}
+    dest: /var/lib/node_exporter/textfile/offsite-config.prom
+    owner: root
+    group: root
+    mode: "0644"
+
 # Batch jobs report their last success the same way (job-prom). SnapRAID's weekly run (sync, then
 # scrub) is wrapped in root's crontab (secret_crontabs_b64, it holds a ping URL); sanoid's timer
-# reports through a drop-in. No restic job runs (autorestic is retired, see roles/samba).
+# reports through a drop-in. No restic job runs yet (autorestic is retired, see roles/samba); see
+# offsite-config.prom.
 - name: Install patch for building the observed runner
   ansible.builtin.apt:
     name: patch
@@ -131,3 +163,91 @@
   notify: Reload systemd
 
 # No seeded results. Until a real run reports, BatchJobUnreported is intentional.
+
+# Docker restart counts per container (container-restarts.prom): cAdvisor has none. One collector on the
+# host asks every running container with pct, so no guest gets a package or a timer.
+# container_restarts.py imports apt_evidence.py's bounded command capture, so that one goes first.
+- name: Container restart and apt evidence collectors
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [apt_evidence.py, container_restarts.py]
+
+- name: Container restart units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - container-restarts.service
+    - container-restarts.timer
+  register: proxmox_host_restart_units
+
+- name: Container restarts are collected every 5 minutes
+  ansible.builtin.systemd_service:
+    name: container-restarts.timer
+    enabled: true
+    state: "{{ 'restarted' if proxmox_host_restart_units.changed else 'started' }}"
+    daemon_reload: "{{ proxmox_host_restart_units.changed }}"
+  # ponytail: in --check the unit files are not really copied, so the timer is unknown.
+  when: not (ansible_check_mode and proxmox_host_restart_units.changed)
+
+# Pending OS updates and reboot state (apt.prom). One collector on the host reaches every running
+# container with pct, so no guest gets a package or a timer. It upgrades nothing.
+- name: Apt evidence units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - apt-evidence.service
+    - apt-evidence.timer
+  register: proxmox_host_apt_evidence_units
+
+- name: Apt evidence runs daily
+  ansible.builtin.systemd_service:
+    name: apt-evidence.timer
+    enabled: true
+    state: "{{ 'restarted' if proxmox_host_apt_evidence_units.changed else 'started' }}"
+    daemon_reload: "{{ proxmox_host_apt_evidence_units.changed }}"
+  # ponytail: in --check the unit files are not really copied, so the timer is unknown.
+  when: not (ansible_check_mode and proxmox_host_apt_evidence_units.changed)
+
+# SMART (every 30 min) and ZFS pool health (every 5 min) as numbers, for Prometheus and Hermes. Both only
+# read; a failed run keeps the old file and alerts through SystemdUnitFailed and the stale rules.
+- name: Disk and pool health scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [smart_prom.py, zfs_prom.py]
+
+- name: Disk and pool health units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [smart-prom.service, smart-prom.timer, zfs-textfile.service, zfs-textfile.timer]
+  notify: Reload systemd
+
+- name: Reload systemd now, the timers need the units
+  ansible.builtin.meta: flush_handlers
+
+- name: Disk and pool health timers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [smart-prom.timer, zfs-textfile.timer]
+  when: not ansible_check_mode # check mode has not written the units

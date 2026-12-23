@@ -20,7 +20,7 @@
       - "'ENC[' not in diag_keys[item]"
     fail_msg: diag_keys.{{ item }} is missing or still encrypted; run from ansible/ so the SOPS vars plugin loads
     quiet: true
-  loop: [qui, jellyfin, sonarr, radarr, prowlarr]
+  loop: [qui, jellyfin, sonarr, radarr, prowlarr, seerr, bazarr]
 
 # Stopped most of the time (the host's diag-wake socket starts it on demand).
 - name: CT 121 status

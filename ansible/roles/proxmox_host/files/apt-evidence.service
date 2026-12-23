@@ -1,0 +1,8 @@
+# Managed by Ansible (roles/proxmox_host/tasks/monitoring.yml).
+[Unit]
+Description=Pending OS updates and reboot state, for node-exporter
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/job-prom apt-evidence /usr/local/bin/apt_evidence.py
+TimeoutStartSec=45min
