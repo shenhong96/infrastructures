@@ -1,5 +1,3 @@
-// The machine's systemd journal, to Loki: every unit's log, labelled unit and level. It reads the
-// machine's own journal files through the read-only / mounted at /host/root (compose.yaml).
 declare "journal_logs" {
 	argument "forward_to" {
 		comment = "Where the log lines go."
@@ -8,8 +6,7 @@ declare "journal_logs" {
 	loki.relabel "journal" {
 		forward_to = []
 
-		// Services and timers only: scopes and transient units (session-N.scope, run-rX.service under a
-		// scope) would each make a new Loki stream. Their lines still arrive, without a unit label.
+		// Services and timers only: session and transient units would each create a new Loki stream.
 		rule {
 			source_labels = ["__journal__systemd_unit"]
 			regex         = "(.+\\.(service|timer))"

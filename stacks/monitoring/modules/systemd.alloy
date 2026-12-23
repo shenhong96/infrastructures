@@ -1,6 +1,3 @@
-// systemd unit states (node_systemd_unit_state), for the failed- and stopped-unit alerts. It asks the
-// machine's systemd over D-Bus: DBUS_SYSTEM_BUS_ADDRESS (compose.yaml) points at the machine's bus
-// socket under the read-only / mounted at /host/root. Services and timers only.
 declare "systemd_metrics" {
 	argument "forward_to" {
 		comment = "Where the samples go."

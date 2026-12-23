@@ -1,11 +1,9 @@
-# media: CT 110 (Media-Server2), Ubuntu 22.04 LXC. Its labels on every series and log line.
 services:
   alloy:
     environment:
       HOST: media
       HOST_KIND: lxc
       VMID: "110"
-    # A privileged LXC on Ubuntu 22.04: Docker's docker-default profile there blocks the systemd socket
-    # the systemd collector dials (/run/systemd/private: socket: permission denied); unconfined it reads the units.
+    # Privileged LXC: docker-default AppArmor blocks the socket the systemd collector dials.
     security_opt:
       - apparmor=unconfined

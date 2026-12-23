@@ -1,43 +1,30 @@
-# my global config
 global:
-  scrape_interval: 15s # Set the scrape interval to every 15 seconds. Default is every 1 minute.
-  evaluation_interval: 15s # Evaluate rules every 15 seconds. The default is every 1 minute.
-  # scrape_timeout is set to the global default (10s).
+  scrape_interval: 15s
+  evaluation_interval: 15s
 
-# Alertmanager configuration
 alerting:
   alertmanagers:
     - static_configs:
         - targets:
           - alertmanager:9093
 
-# Load rules once and periodically evaluate them according to the global 'evaluation_interval'.
 rule_files:
   - "lxc-rules.yml"
   - "alerts.yml"
 
-# A scrape configuration containing exactly one endpoint to scrape:
-# Here it's Prometheus itself.
 scrape_configs:
-  # The job name is added as a label `job=<job_name>` to any timeseries scraped from this config.
   - job_name: "prometheus"
-
-    # metrics_path defaults to '/metrics'
-    # scheme defaults to 'http'.
 
     static_configs:
       - targets: ["localhost:9090"]
 
-  # Per-guest CPU and memory read from the host's cgroups (lxc-cpu in stacks/host-monitoring, on the host's network). A guest's own CPU and load
-  # are the host's, because of lxcfs; these are the guest's.
   - job_name: "lxc-cpu"
     metrics_path: /cgi-bin/metrics
     static_configs:
       - targets: ["192.168.9.152:9101"]
 
   - job_name: "node-exporter"
-    # The host's textfile metrics name the machine they are about in `host`. Without this the target's own
-    # host label wins and theirs is renamed exported_host.
+    # Textfile metrics carry their own `host`; without this the target label overrides it.
     honor_labels: true
     static_configs:
       - targets: ["192.168.9.152:9100"]
@@ -47,7 +34,6 @@ scrape_configs:
     static_configs:
       - targets: ["alertmanager:9093"]
 
-  # Caddy's sites through Caddy, from inside the LAN (AdGuard resolves them to the proxy).
   - job_name: "caddy-https"
     metrics_path: /probe
     params: {module: [caddy_site]}
@@ -66,7 +52,6 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  # AdGuard on the apps CT (stacks/adguard runs there; the address is its net0 in ansible/inventory.yml).
   - job_name: "adguard-dns"
     metrics_path: /probe
     params: {module: [dns_a]}
@@ -82,8 +67,7 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  # The app ports published on the VPN CT (118). A container left in the old network namespace after `vpn`
-  # restarts still runs, so cAdvisor reports nothing; only its port stops answering.
+  # A container left in vpn's old network namespace still runs; only a port probe catches it.
   - job_name: "vpn-ports"
     metrics_path: /probe
     params: {module: [tcp_connect]}
@@ -115,7 +99,6 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  # Internal service readiness is independent of LAN publication and writer delivery.
   - job_name: monitoring-ready
     metrics_path: /probe
     params: {module: [monitoring_ready]}
@@ -137,13 +120,11 @@ scrape_configs:
     static_configs:
       - targets: ["blackbox:9115"]
 
-  # Komodo's deploys, stacks and servers, from komodo-exporter on this stack's network.
   - job_name: "komodo"
     scrape_interval: 60s
     static_configs:
       - targets: ["komodo-exporter:9105"]
 
-  # The Proxmox API, through pve-exporter on this stack's network.
   - job_name: "pve"
     metrics_path: /pve
     params: {cluster: ["1"], node: ["1"]}

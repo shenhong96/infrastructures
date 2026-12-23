@@ -1,4 +1,3 @@
-// Ships the read-only proxy's JSON access log to Loki.
 local.file_match "proxy" {
 	path_targets = [{
 		"__path__"     = "/var/log/proxy/access.json",

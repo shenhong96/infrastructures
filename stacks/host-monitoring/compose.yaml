@@ -1,13 +1,8 @@
-# Captured 2026-10-01 from proxmox host /opt/docker-compose.yml (project opt).
-# Since plan 2026-12-10-monitoring-off-proxmox-host only what must run on the hypervisor stays here, and it
-# publishes no ports: every service is on the host's network (tests/test_monitoring.py checks it). With
-# pve-firewall on, a Docker-published port on this host is unreachable from firewall=1 guests. The server side
-# (Prometheus, Loki, Grafana, Alertmanager, Scrutiny's web side) is stacks/monitoring-server, on its own container.
+# No published ports: with pve-firewall on, firewall=1 guests cannot reach Docker-published ports here.
 ---
 services:
-  # Scrutiny's collector, next to the disks; it sends to the web side on the monitoring container.
   scrutiny-collector:
-    # Same build as master-web in monitoring-server (2026-02-08); bump the two together.
+    # Bump the image together with master-web in monitoring-server.
     image: ghcr.io/analogj/scrutiny:master-collector@sha256:e0d55d2742017c7025e491e05eb516bc71758c575f7e0bfefe34f9ce13aced89
     container_name: scrutiny-collector
     privileged: true
@@ -34,8 +29,6 @@ services:
       - "/dev/nvme2"
     restart: always
 
-  # Per-guest CPU and memory for Prometheus, from the host's cgroups (lxc-cpu/metrics.sh runs on each scrape).
-  # A guest can't report its own: lxcfs hands it the host's /proc/stat and loadavg.
   lxc-cpu:
     image: busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e
     container_name: lxc-cpu
@@ -47,7 +40,6 @@ services:
     restart: unless-stopped
     network_mode: host
 
-  # Read-only door to Prometheus for Hermes: GET, six query paths, optional /homepage/*. Nothing else.
   hermes-homelab-gateway:
     image: nginx:1.27.5-alpine
     container_name: hermes-homelab-gateway
@@ -62,9 +54,8 @@ services:
       - ./readonly-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./readonly-proxy/05-diag-wake-group.sh:/docker-entrypoint.d/05-diag-wake-group.sh:ro
       - proxylog:/var/log/proxy
-      # Host wake socket for /diag/ (root:diag-wake 0660). Read-only: connecting works, replacing it does not.
+      # Read-only: connecting to the wake socket works, replacing it does not.
       - /run/diag-wake:/run/diag-wake:ro
-    # Listens on the host's own :9091 (no Docker DNAT); proxies Prometheus at the monitoring container's IP.
     network_mode: host
 
   proxy-alloy:
@@ -95,7 +86,6 @@ services:
       - '--path.rootfs=/host'
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
-      # .prom files the host writes (backup results: roles/proxmox_host/tasks/monitoring.yml)
       - '--collector.textfile.directory=/host/var/lib/node_exporter/textfile'
       - --collector.filesystem.ignored-mount-points
       - "^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2|rootfs/run/docker/netns|rootfs/var/lib/docker/aufs)($$|/)"

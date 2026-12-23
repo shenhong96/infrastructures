@@ -1,5 +1,3 @@
-// Alloy watching itself: is it running, which version, and is it getting its samples and log
-// lines through to Prometheus and Loki. The dashboard's "Last data" comes from here.
 declare "agent_metrics" {
 	argument "forward_to" {
 		comment = "Where the samples go."
@@ -22,8 +20,7 @@ declare "agent_metrics" {
 			action        = "keep"
 		}
 
-		// Some of Alloy's own metrics name the server they write to as host, which would win over
-		// the machine's host label (an external label never replaces one a series already has).
+		// Alloy's own `host` label (the server it writes to) would override the machine's host label.
 		rule {
 			source_labels = ["host"]
 			target_label  = "endpoint"

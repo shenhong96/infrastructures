@@ -1,5 +1,4 @@
-# Every site in stacks/proxy/Caddyfile, probed by the caddy-https job. tests/test_monitoring.py fails
-# when this list and the Caddyfile differ. The sites in the SOPS-encrypted private.caddy are not here.
+# Public Caddyfile sites only: never list the SOPS-encrypted private.caddy sites here.
 - targets:
     - https://adguard.ahlooii.com
     - https://audiobook.ahlooii.com

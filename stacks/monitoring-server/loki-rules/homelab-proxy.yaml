@@ -1,5 +1,3 @@
-# Loki ruler rules for the read-only proxy's access log (readonly-proxy/default.conf.template).
-# Alerts need an Alertmanager at ruler.alertmanager_url in loki-config.yaml.
 groups:
   - name: hermes-homelab-gateway
     rules:

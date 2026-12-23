@@ -1,12 +1,6 @@
-# Door for Hermes (Oracle VM): GET on nine Prometheus read paths (queries, rules, alerts, targets), scrubbed journal
-# lines (/logs/), an off-by-default route to the homepage, the episode-coverage API (GET, plus POST on exactly five paths; its
-# limits live in the API itself) and the diag app API (GET only). Everything else is 403.
-# Written as JSON for Alloy.
 log_format json escape=json '{"time":"$time_iso8601","remote":"$remote_addr","method":"$request_method","uri":"$log_uri","status":$status,"request_time":$request_time,"upstream_status":"$upstream_status"}';
 
-# What the access log records as "uri". Allowlist: Prometheus, homepage and coverage requests log
-# only the normalized path; /diag/ logs only one of the nine app names; anything else (refused paths, odd case,
-# /diag?..., unknown apps) logs a constant. Raw paths and query strings can carry secrets.
+# Security: log only allowlisted paths; raw paths and query strings can carry secrets.
 map $uri $diag_app {
     default "-";
     "~^/diag/(?<a>qbit|qbit-ubits|qui|sonarr|radarr|prowlarr|jellyfin|seerr|bazarr)(/|$)" $a;
@@ -20,13 +14,11 @@ map $uri $log_uri {
     "~^/diag/"                 "/diag/$diag_app/[path withheld]";
 }
 
-# HOMEPAGE_ROUTE comes from compose: "on" opens /homepage/*, anything else keeps it shut.
 map "${HOMEPAGE_ROUTE}" $homepage_open {
     default 0;
     "on"    1;
 }
 
-# GET anywhere a location allows it; POST only on these five exact paths.
 map "$request_method:$uri" $method_ok {
     default                   0;
     "~^GET:"                  1;
@@ -39,11 +31,8 @@ map "$request_method:$uri" $method_ok {
 
 server {
     listen 9091;
-    # Read back on a normal Prometheus GET; no special route or log access.
     add_header X-Homelab-Log-Policy path-only-v1 always;
-    # nginx's own error log repeats the raw request line, Host and Referer (e.g. on a failed
-    # wake), which the access-log allowlist cannot redact. Failures still show in the access
-    # log's status and upstream_status.
+    # Security: error_log would repeat raw request lines, which the access-log allowlist cannot redact.
     error_log /dev/null;
     access_log /var/log/proxy/access.json json;
     access_log /dev/stdout json;
@@ -63,31 +52,27 @@ server {
     location = /api/v1/labels      { proxy_pass http://192.168.9.162:9090; }
     location = /api/v1/metadata    { proxy_pass http://192.168.9.162:9090; }
     location ~ ^/api/v1/label/[^/]+/values$ { proxy_pass http://192.168.9.162:9090; }
-    # What can alert and what is scraped, so a rule with no series or a dead target can be seen.
     location = /api/v1/rules       { proxy_pass http://192.168.9.162:9090; }
     location = /api/v1/alerts      { proxy_pass http://192.168.9.162:9090; }
     location = /api/v1/targets     { proxy_pass http://192.168.9.162:9090; }
 
-    # The homepage container (stacks/aio, on the apps machine). It only answers its own allowed host.
+    # The homepage only answers its own allowed host.
     location /homepage/ {
         if ($homepage_open = 0) { return 403; }
         proxy_set_header Host 192.168.9.151:7777;
         proxy_pass http://192.168.9.151:7777/;
     }
 
-    # Episode-coverage API (CT 118). It only answers requests from this host.
     location /coverage/ {
         proxy_read_timeout 120s;
         proxy_pass http://192.168.9.156:8795;
     }
 
-    # Journal lines from Loki, secrets scrubbed (logdoor on CT 122). GET only ($method_ok).
     location = /logs/v1/units { proxy_pass http://192.168.9.162:3110; }
     location = /logs/v1/lines { proxy_pass http://192.168.9.162:3110; }
     location = /logs/v1/patterns { proxy_pass http://192.168.9.162:3110; }
 
-    # diag app API (CT 121, on demand). The host's wake socket starts the CT; the first request
-    # can wait out a cold start. GET only ($method_ok). Spec 2026-11-25 §6.3.
+    # 60s: the first request can wait out a cold start of the on-demand CT.
     location /diag/ {
         proxy_read_timeout 60s;
         proxy_pass http://unix:/run/diag-wake/diag.sock:;

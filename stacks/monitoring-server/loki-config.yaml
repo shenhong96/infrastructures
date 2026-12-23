@@ -2,9 +2,7 @@ auth_enabled: false
 
 server:
   http_listen_port: 3100
-  # A guest replaying its backlog after an outage sent 6.6 MB to the pattern ingester (2026-12-11);
-  # the 4 MB default rejected it. 16 MB is also the gRPC clients' default send limit, so raising
-  # this alone buys nothing past 16 MB: raise the clients' grpc_client_config too.
+  # 16 MB: backlog replay exceeds the 4 MB default; going higher also needs the clients' grpc_client_config raised.
   grpc_server_max_recv_msg_size: 16777216
 
 common:
@@ -32,21 +30,16 @@ schema_config:
 ruler:
   alertmanager_url: http://alertmanager:9093
 
-# Groups similar lines into patterns ("this line, 40k times") for the Patterns tab of Grafana's
-# Logs Drilldown. Kept in memory for the last 3 hours, so a restart starts them again.
 pattern_ingester:
   enabled: true
 
-# Keeps recent query results in memory (100 MB by default), so a dashboard refresh doesn't read
-# the same chunks from disk again.
 query_range:
   cache_results: true
   
 limits_config:
-  ingestion_rate_mb: 20 # the maximum ingestion rate per tenant in MB/s
-  ingestion_burst_size_mb: 50 # the maximum ingestion burst size per tenant in MB
-  # 6 months (owner, 2026-12-11): about 68 MB a day measured, so about 12 GB. Change both together.
-  # max_query_length stays at its default (721h): any 30-day window in the 6 months, not all at once.
+  ingestion_rate_mb: 20
+  ingestion_burst_size_mb: 50
+  # 6 months, about 12 GB: keep max_query_lookback and retention_period equal.
   max_query_lookback: 4392h
   retention_period: 4392h
 

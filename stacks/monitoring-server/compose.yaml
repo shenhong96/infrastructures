@@ -1,7 +1,3 @@
-# The monitoring server, on its own container (plan 2026-12-10-monitoring-off-proxmox-host): the Proxmox host
-# publishes no Docker ports, since pve-firewall's bridge-nf makes them unreachable from firewall=1 guests.
-# The data folders under /mnt/storage/appdata/monitoring are the host's, bind-mounted at the same path (mp0).
-# The host side (gateway, node-exporter, lxc-cpu, Scrutiny's collector) stays in stacks/host-monitoring.
 ---
 services:
   prometheus:
@@ -23,7 +19,6 @@ services:
       - '--enable-feature=remote-write-receiver'
       - '--config.file=/etc/prometheus/prometheus.yml'
 
-  # Probes Caddy's sites and AdGuard from inside the LAN; Prometheus reaches it on this network only.
   blackbox:
     image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
     container_name: blackbox
@@ -33,11 +28,7 @@ services:
     volumes:
       - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
 
-  # Proxmox API metrics (guests, storage, nodes) with a read-only, privilege-separated token.
-  # pve.yml (user, token, CA path) is written by the base role from host_vars/monitoring/secrets.sops.yml,
-  # owned by the image's user (101) and readable only by it. TLS is pinned to the host's own certificate
-  # (public, pve-host.crt): the cluster CA lacks keyUsage, which Python's strict X.509 rejects. Proxmox
-  # renews the certificate (next by 2028-03); then copy /etc/pve/local/pve-ssl.pem here again.
+  # TLS pins pve-host.crt (the CA lacks keyUsage): recopy pve-ssl.pem when Proxmox renews it (by 2028-03).
   pve-exporter:
     image: prompve/prometheus-pve-exporter:3.12.0@sha256:e49466559449074596e762dd09c9a76c9be9b6a1ffacf7bc8ceb827169cb180e
     container_name: pve-exporter
@@ -61,15 +52,14 @@ services:
       - '--storage.path=/alertmanager'
     volumes:
       - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      # Must exist before deploy, readable by the image user (nobody, uid 65534).
-      # create_host_path: false fails the deploy instead of creating a directory.
+      # Must be readable by uid 65534; create_host_path: false fails the deploy instead of creating a directory.
       - type: bind
         source: /opt/alertmanager/hermes-bearer-token
         target: /run/secrets/hermes-bearer-token
         read_only: true
         bind:
           create_host_path: false
-      # Silences and notification log, copied from the host's opt_alertmanager-data at the move. Owned by 65534.
+      # Must be owned by uid 65534.
       - type: bind
         source: /opt/alertmanager/data
         target: /alertmanager
@@ -82,7 +72,7 @@ services:
       retries: 3
 
   grafana:
-    # 13 moves folders and dashboards into its own storage on first start; there's no way back to 12.
+    # No way back to 12: Grafana 13 migrates folders and dashboards into its own storage.
     image: grafana/grafana:13.2.3@sha256:b28bae15e219c998fb0e0424ed724930cc61b1f61fb404d47c862f9a23f9e572
     container_name: grafana
     user: root
@@ -105,16 +95,13 @@ services:
     volumes:
       - ./loki-config.yaml:/etc/loki/loki-config.yaml:ro
       - ./loki-rules:/tmp/loki/rules/fake:ro # ruler alerts (auth is off, so the tenant is "fake")
-      - /mnt/storage/appdata/monitoring/loki:/tmp/loki # This is where loki stores all the data chunks, the logs.
+      - /mnt/storage/appdata/monitoring/loki:/tmp/loki
     ports:
-      # Proxmox, guest and proxy Alloy writers use this LAN address.
       - "192.168.9.162:3100:3100"
     restart: unless-stopped
     command: -config.file=/etc/loki/loki-config.yaml
     labels: ["homelab.logs=false"] # Alloy on this CT would ship Loki's own errors back into Loki
 
-  # Hermes' read-only door to the journal in Loki, secrets scrubbed (logdoor/logdoor.py). Reached only
-  # through the host gateway's /logs/ route (stacks/host-monitoring/readonly-proxy). Holds no credentials.
   logdoor:
     image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     container_name: logdoor
@@ -133,9 +120,7 @@ services:
     pids_limit: 64
     depends_on: [loki]
 
-  # Komodo's deploys, stacks and servers as metrics (komodo-exporter/exporter.py). Its key (Komodo user
-  # `metrics`, Read only, ansible/roles/komodo/tasks/metrics.yml) can read stack config and deploy logs,
-  # so no port is published and only names, states, hashes and fixed words leave it.
+  # Security: publish no port; its Komodo key can read stack config and deploy logs.
   komodo-exporter:
     image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     container_name: komodo-exporter
@@ -149,16 +134,13 @@ services:
       KOMODO_URL: http://192.168.9.151:9120
     volumes:
       - ./komodo-exporter/exporter.py:/app/exporter.py:ro
-      # key.json: the base role writes it from host_vars/monitoring/secrets.sops.yml, maybe after this
-      # deploys. So Docker may create the folder (short syntax): komodo_up is 0 until the key arrives.
+      # Short syntax on purpose: Docker may create the folder before the base role writes key.json.
       - /opt/komodo-exporter/creds:/creds:ro
     mem_limit: 128m
     cpus: 0.5
     pids_limit: 64
 
-  # Scrutiny's web side and its InfluxDB, split out of the host's omnibus image (the collector stays on the
-  # host, next to the disks). Data copied from the host's /opt/scrutiny at the move. The InfluxDB is the
-  # omnibus's own 2.2 with its config.yaml, so the paths and the default token are unchanged.
+  # Keep 2.2: it reuses the omnibus image's data, config.yaml and default token.
   scrutiny-influxdb:
     image: influxdb:2.2
     container_name: scrutiny-influxdb
@@ -176,17 +158,15 @@ services:
       start_interval: 5s
 
   scrutiny:
-    # Pinned to the build running at the move (2026-02-08); bump together with the collector in host-monitoring.
+    # Bump the image together with the collector in host-monitoring.
     image: ghcr.io/analogj/scrutiny:master-web@sha256:192656ce791dc3e5bda7f7bf81cd3cb9f77ab2cde42a9bd0d8cac442b7e8bee1
     container_name: scrutiny
     restart: unless-stopped
     ports:
-      - "8080:8080" # web app and the collector's API
+      - "8080:8080"
     environment:
       SCRUTINY_WEB_INFLUXDB_HOST: scrutiny-influxdb
     volumes:
-      # Holds scrutiny.db and scrutiny.yaml; the base role writes scrutiny.yaml (its notify URL carries
-      # the alert receiver's bearer) from host_vars/monitoring/secrets.sops.yml. Read at start only.
       - /opt/scrutiny/config:/opt/scrutiny/config
     depends_on:
       scrutiny-influxdb:

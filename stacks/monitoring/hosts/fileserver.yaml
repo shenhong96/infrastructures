@@ -1,4 +1,3 @@
-# fileserver: CT 101 (File-Server), Ubuntu 24.04 LXC. Its labels on every series and log line.
 services:
   alloy:
     environment:

@@ -1,7 +1,5 @@
 #!/bin/sh
-# /diag/ reaches the host's wake socket /run/diag-wake/diag.sock (root:diag-wake 0660, gid 3121).
-# nginx's worker calls initgroups("nginx"), which drops compose group_add groups, so the group
-# must be in the container's /etc/group with nginx as a member. Fails loudly on any mismatch.
+# nginx initgroups() drops compose group_add, so nginx must be a member of gid 3121 in /etc/group.
 set -eu
 line=$(grep '^diag-wake:' /etc/group || true)
 if [ -z "$line" ]; then
