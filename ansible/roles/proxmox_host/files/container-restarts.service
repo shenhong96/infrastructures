@@ -1,0 +1,8 @@
+# Managed by Ansible (roles/proxmox_host/tasks/monitoring.yml).
+[Unit]
+Description=Docker restart counts of the running guests, for node-exporter
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/container_restarts.py
+TimeoutStartSec=5min
