@@ -166,13 +166,15 @@
 
 # Docker restart counts per container (container-restarts.prom): cAdvisor has none. One collector on the
 # host asks every running container with pct, so no guest gets a package or a timer.
-- name: Container restart collector
+# container_restarts.py imports apt_evidence.py's bounded command capture, so that one goes first.
+- name: Container restart and apt evidence collectors
   ansible.builtin.copy:
-    src: container_restarts.py
-    dest: /usr/local/bin/container_restarts.py
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
     owner: root
     group: root
     mode: "0755"
+  loop: [apt_evidence.py, container_restarts.py]
 
 - name: Container restart units
   ansible.builtin.copy:
@@ -197,14 +199,6 @@
 
 # Pending OS updates and reboot state (apt.prom). One collector on the host reaches every running
 # container with pct, so no guest gets a package or a timer. It upgrades nothing.
-- name: Apt evidence collector
-  ansible.builtin.copy:
-    src: apt_evidence.py
-    dest: /usr/local/bin/apt_evidence.py
-    owner: root
-    group: root
-    mode: "0755"
-
 - name: Apt evidence units
   ansible.builtin.copy:
     src: "{{ item }}"

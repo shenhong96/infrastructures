@@ -9,6 +9,7 @@ import functools
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -34,16 +35,41 @@ FLAGS = ('[ -x /usr/bin/unattended-upgrade ] && apt-config dump APT::Periodic::U
          '[ -e /run/reboot-required ] && echo reboot-required; true')
 # Seconds. Every container at its limit must still fit the unit's TimeoutStartSec.
 UPDATE, SIMULATE, PROBE = 120, 60, 20
+MAX_OUTPUT = 4 * 1024 * 1024  # bytes of one command's output held in memory; a guest writes it
+
+
+def capture(args, limit, env=None):
+    """(exit status, stdout), or None if the command could not run, ran past limit seconds or wrote more
+    than MAX_OUTPUT bytes. A guest's output is never buffered whole; stderr is dropped.
+    container_restarts.py uses it too."""
+    deadline = time.monotonic() + limit
+    try:
+        process = subprocess.Popen(args, bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    except OSError:
+        return None
+    out = bytearray()
+    with process:
+        try:
+            while len(out) <= MAX_OUTPUT:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
+                    break
+                chunk = process.stdout.read(65536)
+                if not chunk:
+                    process.wait(max(0, deadline - time.monotonic()))
+                    return process.returncode, out.decode(errors='replace')
+                out += chunk
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            process.kill()  # does nothing once it has been waited for
+    return None
 
 
 def run(args, limit):
-    """The command's stdout, or None if it failed or ran past limit seconds."""
-    try:
-        done = subprocess.run(args, capture_output=True, text=True, errors='replace', timeout=limit,
-                              env={**os.environ, 'LC_ALL': 'C'})
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout if done.returncode == 0 else None
+    """The command's stdout, or None if it failed, ran past limit seconds or wrote too much."""
+    done = capture(args, limit, {**os.environ, 'LC_ALL': 'C'})
+    return done[1] if done and done[0] == 0 else None
 
 
 def guest(vmid, command, limit):

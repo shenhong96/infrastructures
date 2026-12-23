@@ -60,6 +60,12 @@ groups:
         for: 10m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
         annotations: {summary: "{{ $labels.host }}: {{ $labels.container }} is in a restart loop"}
+      # A guest the collector could not read has no series above, so no loop in it can alert.
+      - alert: ContainerRestartsCollectFailed
+        expr: homelab_container_collect_success == 0
+        for: 30m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: container-restarts}
+        annotations: {summary: "{{ $labels.host }}: its containers' restart counts cannot be read"}
       # systemd (modules/systemd.alloy on the guests, the host's own Alloy package). Any failed service or
       # timer, anywhere; and the units that must run: on the host the PVE daemons, docker, periphery,
       # diag-tls and sanoid's timer, on the guests docker and periphery.

@@ -192,6 +192,22 @@ tests:
             exp_annotations: {summary: "apps: speedtest is in a restart loop"}
           - exp_labels: {host: vpn, container: sonarr, severity: critical, tier: warn, parent_host: proxmox, runbook: container-restarts}
             exp_annotations: {summary: "vpn: sonarr is in a restart loop"}
+  - name: a guest whose containers cannot be read for half an hour alerts
+    interval: 1m
+    input_series:
+      - series: 'homelab_container_collect_success{host="vpn"}'
+        values: '0x40'
+      - series: 'homelab_container_collect_success{host="apps"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: ContainerRestartsCollectFailed
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: ContainerRestartsCollectFailed
+        exp_alerts:
+          - exp_labels: {host: vpn, severity: warning, tier: warn, parent_host: proxmox, runbook: container-restarts}
+            exp_annotations: {summary: "vpn: its containers' restart counts cannot be read"}
   - name: a failed unit and a stopped required unit alert
     interval: 1m
     input_series:

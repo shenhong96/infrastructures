@@ -3,6 +3,7 @@ import importlib.util
 import os
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -175,6 +176,17 @@ class AptEvidence(unittest.TestCase):
         self.assertIsNone(real.run(['sh', '-c', 'echo partial; exit 100'], 10))
         self.assertIsNone(real.run(['sleep', '5'], 0.1))
         self.assertIsNone(real.run([os.devnull], 10))
+
+    def test_a_command_that_writes_too_much_is_a_failure_not_a_buffer(self):
+        spec = importlib.util.spec_from_file_location('apt_evidence_capped', SOURCE)
+        real = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real)
+        real.MAX_OUTPUT = 100_000
+        self.assertEqual(real.run(['head', '-c', '100000', '/dev/zero'], 10), '\0' * 100_000)
+        self.assertIsNone(real.run(['head', '-c', '100001', '/dev/zero'], 10))
+        started = time.monotonic()
+        self.assertIsNone(real.run(['yes'], 30))  # endless: stopped at the cap, not at the limit
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_every_container_at_its_limit_still_fits_the_unit_timeout(self):
         unit = (SOURCE.parent / 'apt-evidence.service').read_text()
