@@ -128,6 +128,26 @@ tests:
         exp_alerts:
           - exp_labels: {host: proxy, severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
             exp_annotations: {summary: "proxy: a required systemd unit is not loaded"}
+  - name: a host with none of its required units loaded alerts too; control does not
+    interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{host="vpn",name="cron.service",state="active",type="simple"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{host="proxmox",name="cron.service",state="active",type="simple"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{host="control",name="cron.service",state="active",type="simple"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SystemdRequiredUnitMissing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SystemdRequiredUnitMissing
+        exp_alerts:
+          - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+            exp_annotations: {summary: "proxmox: a required systemd unit is not loaded"}
+          - exp_labels: {host: vpn, severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+            exp_annotations: {summary: "vpn: a required systemd unit is not loaded"}
   - name: a Caddy site failing its probe for five minutes alerts, not before
     interval: 1m
     input_series:
