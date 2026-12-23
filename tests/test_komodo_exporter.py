@@ -113,9 +113,10 @@ class FakeCore(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeCore.asked.append(self.path)
-        body = json.dumps(FakeCore.answers.get(self.path.removeprefix("/read/"), c("error"))).encode()
+        answer = FakeCore.answers.get(self.path.removeprefix("/read/"), c("error"))
+        body = json.dumps(answer(sent) if callable(answer) else answer).encode()
         self.send_response(FakeCore.status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -195,6 +196,32 @@ class Metrics(WithCore):
         text = self.poll()
         for bad in ("canary", "s3cr3t", "Zx9", "K-fake", "S-fake", "127.0.0.1"):
             self.assertNotIn(bad.lower(), (text + self.logged).lower())
+
+    def paged(self, *pages):
+        """ListUpdates as Core pages it, newest first; the last page given repeats for ever."""
+        self.pages = []
+
+        def answer(sent):
+            number = sent.get("page", 0)
+            self.pages.append(number)
+            last = number >= len(pages) - 1
+            return {"updates": pages[min(number, len(pages) - 1)], "next_page": None if last else number + 1}
+        FakeCore.answers["ListUpdates"] = answer
+
+    def test_older_pages_are_read_until_every_stack_has_its_deploy(self):
+        self.paged([update(FAILED, AIO, 8_000_000, False)], [update(OLDER, AIO, 7_000_000, True)],
+                   [update("4" * 24, WEB, 6_000_000, True)],
+                   [update("5" * 24, ODD, 5_000_000, True)], [update("6" * 24, ODD, 4_000_000, False)])
+        got = self.series(self.poll())
+        self.assertEqual(self.pages, [0, 1, 2, 3])  # not the fifth: nothing is missing
+        self.assertEqual(got['komodo_stack_last_deploy_success{stack="aio"}'], 0)  # the newest one
+        self.assertEqual(got['komodo_stack_last_deploy_success{stack="web"}'], 1)
+        self.assertEqual(got['komodo_stack_last_deploy_success{stack="other"}'], 1)
+
+    def test_a_stack_never_deployed_stops_at_the_page_cap(self):
+        self.paged(*[[update(FAILED, AIO, 8_000_000, False)]] * 30)
+        self.assertEqual(self.series(self.poll())["komodo_up"], 1)
+        self.assertEqual(self.pages, list(range(exporter.UPDATE_PAGES)))
 
     def test_a_failed_updates_log_is_read_once(self):
         self.poll()

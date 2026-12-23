@@ -21,6 +21,7 @@ INTERVAL = 60
 READS = frozenset({'ListServers', 'ListStacks', 'ListFullStacks', 'ListStackServices', 'ListUpdates',
                    'GetUpdate', 'ListResourceSyncs', 'ListProcedures', 'ListAlerts'})
 ALERT_PAGES = 5  # 100 open alerts each
+UPDATE_PAGES = 10  # 100 deploys and restarts each, newest first
 
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')
 HASH = re.compile(r'[0-9a-f]{7,40}')
@@ -157,17 +158,24 @@ def collect(cache):
         if info.get('version'):
             add('komodo_server_info', 1, host=host, version=plain(info['version'], VERSION))
 
-    # One query for deploys only: the reconcile procedure's runs would fill the page.
+    # One query for deploys only: the reconcile procedure's runs would fill the pages. A stack that
+    # seldom changes has its last deploy pages back; one never deployed costs all UPDATE_PAGES.
+    stacks = read('ListStacks')
+    wanted = {item['id'] for item in stacks}
     last = {}  # stack id -> its newest finished deploy or restart
-    for u in read('ListUpdates', {'query': {'operation': {'$in': list(DEPLOYS)}}})['updates']:
-        if u['status'] == 'Complete' and u['target']['type'] == 'Stack':
-            stack = u['target']['id']
-            if stack not in last or u['start_ts'] > last[stack]['start_ts']:
-                last[stack] = u
+    page = 0
+    while page is not None and page < UPDATE_PAGES and not wanted.issubset(last):
+        answer = read('ListUpdates', {'query': {'operation': {'$in': list(DEPLOYS)}}, 'page': page})
+        for u in answer['updates']:
+            if u['status'] == 'Complete' and u['target']['type'] == 'Stack':
+                stack = u['target']['id']
+                if stack not in last or u['start_ts'] > last[stack]['start_ts']:
+                    last[stack] = u
+        page = answer.get('next_page')
 
     full = {oid(s['_id']): s['info'] for s in read('ListFullStacks')}
     failed_ids = set()
-    for item in read('ListStacks'):
+    for item in stacks:
         sid, stack, info = item['id'], plain(item['name']), item['info']
         names[sid] = stack
         host = hosts.get(info.get('server_id'), 'other')
