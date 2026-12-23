@@ -1,6 +1,5 @@
 {
     order filter after encode
-    # auto_https off
     log {
         output file /data/access.log {
             roll_size 10mb
@@ -119,14 +118,11 @@ adguard.ahlooii.com {
 }
 
 audiobook.ahlooii.com {
-    # Cache audio files (they rarely change)
     @audio_files path *.mp3 *.m4a *.m4b *.flac *.aac *.opus *.ogg
     header @audio_files Cache-Control "public, max-age=604800"
     
-    # Enable range requests for streaming  
     header Accept-Ranges "bytes"
 
-    # Streaming endpoints - no buffering
     @streaming {
         path /api/items/*/play*
         path /api/items/*/stream*
@@ -194,7 +190,6 @@ wallabag.ahlooii.com {
     import headers
 }
 
-# More sites, kept encrypted in SOPS and written by the proxy role.
 import /etc/caddy/private.caddy
 
 pocket-id.ahlooii.com {

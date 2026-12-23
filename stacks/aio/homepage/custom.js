@@ -1,5 +1,3 @@
-// Typing in the header search widget also filters service cards (name/description)
-// and hides empty groups. Enter still runs the web search.
 (() => {
   let q = "";
   const apply = () => {
@@ -13,7 +11,6 @@
     });
   };
 
-  // delegated, so it works whenever React mounts the widget
   document.addEventListener("input", (e) => {
     if (!e.target.closest(".information-widget-search")) return;
     q = e.target.value.trim().toLowerCase();
@@ -23,11 +20,7 @@
   new MutationObserver(() => q && apply()).observe(document.documentElement, { childList: true, subtree: true });
 })();
 
-// Pin ONLY the search bar: measure its resting geometry into CSS vars on
-// <html>, then add .hl-stuck once the search would naturally scroll past the
-// top; custom.css lifts it into position: fixed there. The scroller is
-// #inner_wrapper (html/body are height:100%) and scroll does not bubble, so
-// the listener is capture-phase on document.
+// The scroller is #inner_wrapper and scroll does not bubble, so the scroll listener must be capture-phase.
 (() => {
   const root = document.documentElement;
   const rowEl = () => document.getElementById("information-widgets-right");
@@ -35,7 +28,7 @@
     const iw = document.getElementById("inner_wrapper");
     return (iw ? iw.scrollTop : 0) || window.scrollY || 0;
   };
-  let base = null; // document-space top of the search form when unscrolled
+  let base = null;
   const measure = () => {
     const row = rowEl();
     const search = row && row.querySelector(".information-widget-search");
@@ -52,7 +45,7 @@
   const onScroll = () => {
     const stuck = base !== null && scrollY() >= base;
     root.classList.toggle("hl-stuck", stuck);
-    if (wasStuck && !stuck) measure(); // refresh resting geometry after resize-while-stuck
+    if (wasStuck && !stuck) measure();
     wasStuck = stuck;
   };
   const onResize = () => {
@@ -74,7 +67,5 @@
   onScroll();
   addEventListener("resize", onResize, { passive: true });
   document.addEventListener("scroll", onScroll, true);
-  // rAF-debounced: homepage status polling mutates constantly and measure()
-  // forces layout
   new MutationObserver(scheduleMeasure).observe(root, { childList: true, subtree: true });
 })();

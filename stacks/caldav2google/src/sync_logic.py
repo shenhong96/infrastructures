@@ -1,17 +1,4 @@
-"""Logic for syncing events between a local calendar and Google Calendar.
-
-Patched variant for the homelab deploy. Upstream's ``_create_google_event_body``
-always emitted ``start.dateTime``/``end.dateTime`` and reconstructed RRULEs with
-``isoformat()``. That breaks two common cases against the Google API (HTTP 400):
-
-  * All-day events (CalDAV ``VALUE=DATE``) must use ``start.date``/``end.date``,
-    not ``dateTime`` with a bare ``YYYY-MM-DD`` string.
-  * Recurrence values such as ``UNTIL`` must be in iCal basic format
-    (``YYYYMMDDTHHMMSSZ``), not ISO 8601 with dashes/colons/offsets.
-
-Only ``_create_google_event_body`` (and small helpers) is changed; the rest is
-byte-for-byte upstream.
-"""
+"""Upstream sync logic, patched for all-day events and iCal-format recurrence values."""
 
 import json
 import os
@@ -164,12 +151,10 @@ def save_local_sync(file_path: str, events: EventsDict) -> None:
 
 
 def _is_date_only(value: Any) -> bool:
-    """True if the value represents an all-day (date, no time) boundary."""
     return isinstance(value, str) and len(value) == 10 and "T" not in value
 
 
 def _ical_basic(item: Any) -> str:
-    """Render a recurrence value in iCal basic format (e.g. UNTIL=YYYYMMDDTHHMMSSZ)."""
     if isinstance(item, datetime):
         if item.tzinfo is not None:
             return item.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -177,7 +162,7 @@ def _ical_basic(item: Any) -> str:
     if isinstance(item, date):
         return item.strftime("%Y%m%d")
     s = str(item)
-    if "T" in s:  # ISO datetime string -> basic; drop offset, mark UTC if present
+    if "T" in s:
         try:
             dt = datetime.fromisoformat(s)
             if dt.tzinfo is not None:
@@ -185,16 +170,13 @@ def _ical_basic(item: Any) -> str:
             return dt.strftime("%Y%m%dT%H%M%S")
         except ValueError:
             return s.replace("-", "").replace(":", "").split("+")[0]
-    if len(s) == 10 and s.count("-") == 2:  # ISO date -> basic
+    if len(s) == 10 and s.count("-") == 2:
         return s.replace("-", "")
     return s
 
 
 def _create_google_event_body(event: EventDict) -> Dict[str, Any]:
     """Create the event body for Google Calendar API.
-
-    Handles all-day events (``date``) vs timed events (``dateTime``) and
-    serializes recurrence rules in iCal basic format.
 
     Args:
         event: Dictionary containing event details.
@@ -213,7 +195,7 @@ def _create_google_event_body(event: EventDict) -> Dict[str, Any]:
     }
 
     if all_day:
-        # Google all-day events use exclusive end dates; default to start + 1 day.
+        # Google all-day end dates are exclusive.
         if not _is_date_only(end):
             try:
                 end = (datetime.strptime(start, "%Y-%m-%d").date() + timedelta(days=1)).strftime("%Y-%m-%d")

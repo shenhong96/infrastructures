@@ -1,7 +1,3 @@
-# Captured 2026-10-01 from CT 111 /opt/caldav2google/docker-compose.yml (project caldav2google).
-# The image source is in ./src; the image caldav2google:pinned exists, so a deploy never builds. Rebuild by hand:
-#   docker compose -p caldav2google -f compose.yaml build   (then deploy)
-# Relative paths made absolute, inline secrets moved to secrets.sops.env.
 services:
   caldav2google:
     build:
@@ -12,16 +8,11 @@ services:
     restart: unless-stopped
     env_file: secrets.env
     environment:
-      # Sync cadence (seconds). 600 = every 10 min.
       SYNC_INTERVAL: "600"
-      # Optional: Uptime Kuma push monitor (uptime-kuma runs on this host:3001).
-      # KUMA_PUSH_URL: "http://192.168.9.151:3001/api/push/REPLACE_WITH_TOKEN"
     volumes:
-      # Holds token.json (and the auto-managed calendar_sync.json state).
       - /opt/caldav2google/data:/data
     extra_hosts:
-      # Reach Nextcloud through Caddy (valid *.ahlooii.com TLS) instead of the
-      # bare LXC IP (which would fail cert verification). Caddy = CT104.
+      # Points at Caddy, not at Nextcloud's own IP, so TLS certificate verification passes.
       - "nextcloud.ahlooii.com:192.168.9.155"
     logging:
       driver: json-file

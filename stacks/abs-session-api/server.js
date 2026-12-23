@@ -8,14 +8,14 @@ const SESSIONS_LIMIT = Number(process.env.SESSIONS_LIMIT || 20);
 const CACHE_TTL_MS = Number(process.env.CACHE_TTL_SECONDS || 30) * 1000;
 const ITEM_CACHE_TTL_MS = Number(process.env.ITEM_CACHE_TTL_SECONDS || 3600) * 1000;
 
-const TOKEN = (process.env.ABS_TOKEN || fs.readFileSync(TOKEN_FILE, 'utf8')).trim(); // env first, file as fallback
+const TOKEN = (process.env.ABS_TOKEN || fs.readFileSync(TOKEN_FILE, 'utf8')).trim();
 const INDEX_HTML = fs.readFileSync(process.env.INDEX_FILE || '/app/index.html', 'utf8');
 const WIDGET_HTML = fs.readFileSync(process.env.WIDGET_FILE || '/app/widget.html', 'utf8');
 
 const PLAY_METHODS = { 0: 'direct play', 1: 'direct stream', 2: 'transcode' };
 
 let sessionsCache = { data: null, at: 0 };
-const itemCache = new Map(); // libraryItemId -> { chapters, at }
+const itemCache = new Map();
 
 async function absFetch(path) {
   const res = await fetch(`${ABS_BASE_URL}${path}`, {
