@@ -15,10 +15,8 @@ def values(path):
             if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
                 continue
             v = line.split("=", 1)[1].strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-                v = v[1:-1]
-            else:
-                v = re.sub(r"\s+#.*$", "", v)
+            m = re.fullmatch(r"""(['"])(.*?)\1(?:\s+#.*)?""", v)
+            v = m.group(2) if m else re.sub(r"\s+#.*$", "", v)
             if len(v) >= MIN_LEN:
                 out.add(v)
     return out

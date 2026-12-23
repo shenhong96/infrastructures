@@ -1,4 +1,7 @@
 import re
+import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -192,6 +195,19 @@ class StackSecrets(unittest.TestCase):
         # Low profile: that stack is files-on-server mode, so the repo holds its komodo.toml only.
         self.assertEqual([p.name for p in (STACKS / "vpn").iterdir()], ["komodo.toml"])
         self.assertFalse(list(STACKS.rglob("docker-compose*.y*ml")))
+
+
+class RedactConfig(unittest.TestCase):
+    def test_quoted_and_commented_values_are_redacted(self):
+        env = """A="quoted-secret-1" # note\nB=bare-secret-22 # note\nC="hash#inside-quotes"\nD='single quoted secret'\n"""
+        out = "A: quoted-secret-1\nB: bare-secret-22\nC: hash#inside-quotes\nD: single quoted secret\n"
+        with tempfile.NamedTemporaryFile("w", suffix=".env") as fh:
+            fh.write(env)
+            fh.flush()
+            r = subprocess.run([sys.executable, ROOT / "ansible/roles/periphery/files/komodo-redact-config", fh.name],
+                               input=out, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "A: REDACTED\nB: REDACTED\nC: REDACTED\nD: REDACTED\n")
 
 
 class ProxyOwnership(unittest.TestCase):
