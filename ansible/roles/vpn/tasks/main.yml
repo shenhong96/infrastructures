@@ -1,11 +1,4 @@
-# The vpn machine's media stack, adopted as found on 2026-10-24: the Compose file Komodo runs
-# in files-on-server mode (stacks/vpn/komodo.toml: project root, /root/docker-compose.yml) and
-# the vpn container's WireGuard config (/root/wireguard/config is the container's /config).
-# Only the files: nothing here restarts or recreates a container. A changed compose file is
-# picked up by the next deploy of the vpn stack in Komodo; a changed wg0.conf only when the vpn
-# container restarts (and with it everything in its network namespace).
-# Not managed: the apps' config folders under /root/<app>, and the rest of /root/wireguard/config
-# (myannonymous.sh comes from base's secret files; the MAM cookies are written by the script).
+# No restarts here: restarting the vpn container takes down everything in its network namespace.
 
 - name: The WireGuard config folders
   ansible.builtin.file:
@@ -27,8 +20,7 @@
     group: root
     mode: "0600"
 
-# Moves finished torrents from the second client to qbittorrent (see the compose file). The
-# client and script names are private: vpn_alt_client and vpn_handoff in secrets.sops.yml.
+# The client and script names are private (public repo): keep them in secrets.sops.yml.
 - name: Handoff script
   ansible.builtin.copy:
     src: qbit-handoff.sh
@@ -46,8 +38,7 @@
     content: |
       */10 * * * * root /root/scripts/{{ vpn_handoff }}.sh >> /var/log/{{ vpn_handoff }}.log 2>&1
 
-# Keys and tunnel address from host_vars/vpn/secrets.sops.yml. 1000:1000 as found; 0600 since the
-# image warns about a world-readable one. Images since 2022 read wg_confs/, not /config/wg0.conf.
+# 0600: the image warns about a world-readable config.
 - name: WireGuard config of the vpn container
   ansible.builtin.template:
     src: wg0.conf.j2
@@ -58,9 +49,7 @@
   no_log: true
   diff: false
 
-# Episode coverage: which indexer has which episodes of watched shows; Hermes reads it over
-# HTTP through the restricted proxy. Its data (coverage.db) stays on the machine. Default sites
-# and the API's bind/port/allowed client are private: coverage_config in secrets.sops.yml.
+# The API's sites, bind, port and allowed client are private: they belong in secrets.sops.yml.
 - name: Episode coverage folder
   ansible.builtin.file:
     path: /root/coverage
@@ -130,8 +119,6 @@
     - episode-coverage.timer
     - episode-coverage-api.service
 
-# The approval bot only runs once its keys are in coverage_config (grab_bot_token,
-# owner_user_id, owner_chat_id); without them `coverage.py bot` refuses to start.
 - name: Episode coverage approval bot running
   ansible.builtin.systemd_service:
     name: episode-coverage-bot.service

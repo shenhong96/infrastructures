@@ -1,10 +1,4 @@
-{# The vpn container's tunnel (AirVPN), read from /config/wg_confs/wg0.conf when the container starts.
-   The keys and the tunnel address come from host_vars/vpn/secrets.sops.yml; the rest is plain.
-   PostUp/PreDown: routes to the home networks past the tunnel, then the IPv4 kill-switch
-   (REJECT anything not leaving through the tunnel). Kept exactly as it ran on 2026-10-24,
-   including PreDown's "HOMENET3ET=" (so $HOMENET and $DROUTE are unset there).
-   IPv6 later: add the v6 address to vpn_wg_address, ::/0 to AllowedIPs and an ip6tables
-   copy of the four iptables rules to PostUp and PreDown. #}
+{# The REJECT rules in PostUp are the kill-switch: nothing may leave outside the tunnel. #}
 [Interface]
 Address = {{ vpn_wg_address }}
 PrivateKey = {{ vpn_wg_private_key }}

@@ -1,9 +1,3 @@
-# Samba adopted as found on the fileserver: Ubuntu's own packages (noble carries the same
-# 4.19.5 upstream as the old PPA build), the live smb.conf byte for byte, the users the
-# shares refer to, the Samba passwords from SOPS, smbd and nmbd. Not managed: the data on
-# the bind mounts, NFS (dropped), winbind (a standalone server needs none), autorestic
-# (retired; its config is only archived in SOPS).
-
 # ponytail: no recommends; they pull in winbind and its nsswitch/PAM changes, which a
 # standalone server never uses. samba-vfs-modules holds vfs_fruit and streams_xattr.
 - name: Samba packages
@@ -40,16 +34,14 @@
     mode: "0640"
   notify: Reload smbd
 
-# One line per user in smbpasswd format (`pdbedit -L -w`), from samba_smbpasswd in the
-# machine's secrets.sops.yml. Create-only: a user the passdb already lists keeps its
-# password, so a later `smbpasswd` is never overwritten. The list shows only names.
+# Create-only: a user the passdb already lists keeps its password, so `smbpasswd` changes survive.
 - name: Samba users the passdb lacks
   ansible.builtin.command: pdbedit -L
   vars:
     samba_wanted: "{{ samba_smbpasswd | default('') | trim | split('\n') | reject('equalto', '') | list }}"
     samba_have: "{{ samba_passdb.stdout_lines | map('split', ':') | map('first') | list }}"
   register: samba_passdb
-  check_mode: false # read-only
+  check_mode: false
   changed_when: samba_wanted | map('split', ':') | map('first') | difference(samba_have) | length > 0
   no_log: true
 

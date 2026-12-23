@@ -16,15 +16,15 @@ DB = Path(__file__).with_name("coverage.db")
 MIN_AGE = 12 * 3600          # a (show, site) pair is searched at most every 12 h
 ENDED_AGE = 7 * 86400        # ended + backfilled shows: weekly
 GAP = (10, 15)               # seconds between requests (one at a time, never parallel)
-PAGE = 100                   # Prowlarr page size
+PAGE = 100
 BACKFILL_PAGES = 5           # per (show, site, term) per run
 RUN_CAP = 60                 # total search requests per run
 BACKOFF0, BACKOFF_MAX = 86400, 7 * 86400
 FILE_GAP = (30, 90)          # seconds between .torrent fetches for file lists, never parallel
 FILES_PER_RUN = 6            # .torrent fetches per run, all sites together
 FILES_SITE_DAY = 2           # .torrent fetches per site per 24 h
-FILE_RETRY = 7 * 86400       # a failed fetch is tried again after a week
-CONFIG = "/root/coverage/config.json"   # private: default sites, API bind/port/allow (Ansible writes it)
+FILE_RETRY = 7 * 86400
+CONFIG = "/root/coverage/config.json"   # private values, written by Ansible: never put them in the repo
 
 def config():
     try:
@@ -33,7 +33,6 @@ def config():
     except FileNotFoundError:
         return {}
 
-# ---------- app access ----------
 _keys = {}
 def _key(ctr):
     if ctr not in _keys:
@@ -43,7 +42,6 @@ def _key(ctr):
     return _keys[ctr]
 
 def api(ctr, port, path, auth=True, timeout=150):
-    """GET localhost:<port><path> inside <ctr>. Returns parsed JSON; raises on HTTP >= 400."""
     cmd = ["docker", "exec", ctr, "curl", "-s", "-m", str(timeout), "-w", "\n%{http_code}"]
     if auth:
         cmd += ["-H", "X-Api-Key: " + _key(ctr)]
@@ -82,7 +80,6 @@ def sonarr_post(payload):
         raise RuntimeError(f"sonarr /command -> HTTP {code or 'none'}")
     return json.loads(body) if body.strip() else None
 
-# ---------- db ----------
 def db(ro=False):
     if ro:
         c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
@@ -116,16 +113,14 @@ def db(ro=False):
     create table if not exists import_commands(
         import_id text primary key, command_id integer not null, results text, checked real not null default 0);
     """)
-    if "client" not in [r[1] for r in c.execute("pragma table_info(grabs)")]:   # DBs from before the column
+    if "client" not in [r[1] for r in c.execute("pragma table_info(grabs)")]:
         c.execute("alter table grabs add column client text default 'main'")
     return c
 
-# ---------- episode layout & title parsing ----------
 CN = {c: i + 1 for i, c in enumerate("一二三四五六七八九十")}
 ROMAN = {c: i + 1 for i, c in enumerate("ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ")}
 
 def layout(series_id):
-    """Regular (season >= 1) episodes in air order -> list of dicts; index+1 = absolute number."""
     eps = [e for e in sonarr(f"/episode?seriesId={series_id}") if e["seasonNumber"] > 0]
     return sorted(eps, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
 
@@ -150,7 +145,6 @@ def _season(t):
     return {"II": 2, "III": 3, "IV": 4}[m[1]] if m else None
 
 def _episodes(t):
-    """(first, last) episode numbers in the title, or None."""
     for rx in (r"\bS\d{1,2}\s*E(\d{1,4})(?:(?:\s*-\s*(?:S\d{1,2}\s*)?E?|E)(\d{1,4}))?\b",
                r"第\s*(\d{1,4})\s*(?:-\s*(\d{1,4})\s*)?[集话話]",
                r"\bEP?(\d{1,4})(?:-(\d{1,4}))?\b",
@@ -171,20 +165,14 @@ def strip_key(url):
     return re.sub(r"apikey=[^&]*&?", "", url or "")
 
 def parse(title, lengths):
-    """Title -> set of absolute episode numbers (may exceed the layout), or None if unclear.
-
-    S1 numbers and numbers with no season marker are absolute. In season s > 1 a number
-    that fits inside the season is season-relative, a bigger one is absolute.
-    A season marker with no episode number is a whole-season pack.
-    ponytail: "S02E30" where 30 fits season 2 is read as season-relative; a site that
-    numbers absolutely *and* writes S02 would be misread. Fix per site if one shows up.
-    """
+    """ponytail: "S02E30" where 30 fits season 2 is read as season-relative; a site that
+    numbers absolutely *and* writes S02 would be misread. Fix per site if one shows up."""
     if SPECIAL.search(title):
         return None
     s, ep = _season(title), _episodes(title)
     start = lambda season: sum(n for k, n in lengths.items() if k < season)
     m = re.search(r"\bS(\d{1,2})\s*-\s*S(\d{1,2})\b", title, re.I)
-    if m and not ep:                                    # multi-season pack
+    if m and not ep:
         got = set()
         for k in range(int(m[1]), int(m[2]) + 1):
             got |= set(range(start(k) + 1, start(k) + lengths.get(k, 0) + 1))
@@ -202,8 +190,6 @@ VIDEO = re.compile(r"\.(mkv|mp4|avi|ts|m2ts|webm|mov|flv|rmvb|wmv)$", re.I)
 EXTRA = re.compile(r"\b(?:NC)?(?:OP|ED)\d*\b|\b(?:PV|CM|Menu|Preview|Trailer|Sample)\d*\b", re.I)
 
 def files_eps(names, title, lengths):
-    """Episodes a torrent's video files hold, or None if any file is unclear (the title decides then).
-    File names often drop the season, so the title's season is borrowed; a bare '03.mp4' is episode 3."""
     s, got = _season(title), set()
     for n in names:
         stem = n.rsplit(".", 1)[0].strip()
@@ -223,12 +209,10 @@ def files_eps(names, title, lengths):
     return got or None
 
 def relevant(title, terms):
-    """Title contains a term, not as the start of a longer name ('Example Show's Romance')."""
     t = title.lower().replace("’", "'")
     rx = lambda x: r"[\s._]*".join(map(re.escape, x.lower().split())) + r"(?!'s|[a-z])"
     return any(re.search(rx(x), t) for x in terms)
 
-# ---------- commands: watch / sites ----------
 def find_series(name, getter=None):
     allser = (getter or sonarr)("/series")
     hits = [s for s in allser if str(s["id"]) == name or s["title"].lower() == name.lower()] or \
@@ -294,18 +278,13 @@ def cmd_sites(a, c):
         print("site", hit[0]["id"], hit[0]["name"])
     c.commit()
 
-# ---------- refresh ----------
 def unhealthy():
-    """Indexer ids Prowlarr has disabled after failures. A failed search still returns
-    HTTP 200 with an empty list, so this is the only way to tell 'nothing' from 'broken'."""
+    """A failed search still returns HTTP 200 and an empty list; only this status shows the failure."""
     now = datetime.now(timezone.utc).isoformat()
     return {x["indexerId"] for x in prowlarr("/indexerstatus") or [] if (x.get("disabledTill") or "") > now}
 
 def add_narrowed(c, sh):
-    """For a site that only returns its newest PAGE results, add narrower searches
-    '<term> S01E0' .. 'S01E9' (per season tag the site uses), so older episodes become
-    reachable. They are extra fetch rows, refreshed weekly (new episodes show up in the
-    plain search anyway). ponytail: assumes SxxEyy naming; sites without it stay capped."""
+    """ponytail: assumes SxxEyy naming; sites without it stay capped."""
     terms = json.loads(sh["terms"])
     for f in c.execute("select site_id, term from fetches where show_id=? and last_result like 'capped%'", (sh["id"],)).fetchall():
         if f["term"] not in terms:
@@ -314,7 +293,7 @@ def add_narrowed(c, sh):
         titles = [r[0] for r in c.execute("select title from releases where show_id=? and site_id=?", (sh["id"], f["site_id"]))
                   if re.search(r"\bS\d{2}E\d", r[0], re.I) and key(f["term"]) in key(r[0])]
         if not titles:
-            continue                                    # this term isn't how the site names SxxEyy releases
+            continue
         for tag in sorted({m for t in titles for m in re.findall(r"\bS(\d{2})E\d", t, re.I)}):
             for d in range(10):
                 c.execute("insert or ignore into fetches(show_id, site_id, term) values(?,?,?)",
@@ -324,11 +303,7 @@ def add_narrowed(c, sh):
 PACKISH = re.compile(r"\d\s*-\s*(?:S\d{1,2}\s*)?E?P?\d|\bS\d{1,2}\b(?!\s*E\d)|全\s*\d+\s*[集话話]|complete|batch|合集", re.I)
 
 def probe_files(c, shows, dead):
-    """Read the file list of a few pack releases, so a pack counts the episodes it really holds.
-    The .torrent comes through Prowlarr's own download link, exactly as an *arr grab fetches it:
-    same client, same session, same indexer limits. Nothing is announced or downloaded.
-    Slow on purpose: FILES_PER_RUN per run, FILES_SITE_DAY per site per day, FILE_GAP apart;
-    a site that answers with an error is left alone for the rest of the run. -> fetches made.
+    """Slow on purpose (site rate limits); never announces or downloads.
     ponytail: seeders decide the order, not which episodes Sonarr lacks; rank by gaps if the caps bite."""
     if not shows:
         return 0
@@ -364,7 +339,7 @@ def probe_files(c, shows, dead):
             except Exception:
                 save("bad")
         elif code in ("301", "302", "303", "307", "308") and MAGNET_RX.match(loc):
-            save("magnet")                              # a magnet carries no file list
+            save("magnet")
         else:
             save("error")
             dead.add(r["site_id"])
@@ -422,7 +397,7 @@ def cmd_refresh(a, c):
                         res = prowlarr("/search?" + q) or []
                         if not res and st["id"] in unhealthy():
                             raise RuntimeError("Prowlarr reports the indexer failing")
-                    except Exception as e:  # site/indexer failure -> back off this site
+                    except Exception as e:
                         fails += 1
                         bo = min(BACKOFF0 * 2 ** st["fails"], BACKOFF_MAX)
                         c.execute("update sites set fails=fails+1, backoff_until=? where id=?", (now + bo, st["id"]))
@@ -449,17 +424,17 @@ def cmd_refresh(a, c):
                     guids = {r["guid"] for r in res}
                     repeat = guids <= prev              # same page again: indexer ignores offset
                     prev |= guids
-                    if narrowed:                        # one page only; if the site ignores the
-                        f["backfilled"] = 1             # narrowing it returns the same newest 100,
-                        break                           # and paging further would just repeat that
-                    if len(res) < PAGE or repeat:       # end of what the site has
+                    if narrowed:                        # one page only: a site ignoring the narrowing would repeat it
                         f["backfilled"] = 1
-                        if pages > 1 and (repeat or not res):   # full page 1, then nothing more
+                        break
+                    if len(res) < PAGE or repeat:
+                        f["backfilled"] = 1
+                        if pages > 1 and (repeat or not res):
                             result = f"capped: only the newest {PAGE} results are reachable"
                         break
-                    if f["backfilled"] and new == 0:    # caught up with what we already have
+                    if f["backfilled"] and new == 0:
                         break
-                    if pages >= BACKFILL_PAGES:         # backfill continues next run
+                    if pages >= BACKFILL_PAGES:
                         break                           # ponytail: >500 new releases between runs would be missed
                 if not result.startswith("error"):
                     c.execute("insert or replace into fetches values(?,?,?,?,?,?,?)",
@@ -476,7 +451,6 @@ def cmd_refresh(a, c):
                 print(f"run cap of {RUN_CAP} requests reached; the rest waits for the next run")
                 return
 
-# ---------- query ----------
 def rng(nums):
     out = []
     for _, g in groupby(enumerate(sorted(nums)), lambda p: p[1] - p[0]):
@@ -515,18 +489,16 @@ SUB_LANG = [("chs+cht", r"简繁|CHS.?CHT|GB.?BIG5"), ("chs", r"\[(GB|CHS|简体
             ("cht", r"\[(BIG5|CHT|繁体?(中文)?)\]|繁中|\bCHT\b")]
 
 def subs(title):
-    """'hard-chs' / 'soft-cht' / 'chs' (kind unknown) / '?' (no tag) from the release title."""
     kind = next((k for k, rx in SUB_TAGS if re.search(rx, title, re.I)), "")
     lang = next((k for k, rx in SUB_LANG if re.search(rx, title, re.I)), "")
     if not kind and re.search(r"\[Baha\]", title):  # ANi Baha rips are hardsubbed CHT
         kind, lang = "hard", lang or "cht"
-    if not kind and not lang:  # release groups with a known house style; private, so from config
+    if not kind and not lang:  # group names are private, so they come from config
         m = re.search(r"-([A-Za-z0-9]+)(\.\w{2,4})?$", title.strip())
         known = config().get("sub_groups", {}) if m else {}
         return known.get(m.group(1), "?") if m else "?"
     return "-".join(x for x in (kind, lang) if x) or "?"
 
-# ---------- grab: Hermes asks, the owner approves in Telegram ----------
 GRAB_DEFAULTS = {"grab_enabled": False, "grab_category": "tv-sonarr", "grab_alt_client": "",
                  "grab_max_eps_day": 30, "grab_max_bytes_day": 200 * 10**9}
 
@@ -540,13 +512,12 @@ def pick_id(r):
 
 def fmt_rel(r, dl):
     flags = ",".join(json.loads(r["flags"] or "[]"))
-    days = int((time.time() - r["last_seen"]) / 86400)   # old pages aren't re-read, so seeders/flags age
+    days = int((time.time() - r["last_seen"]) / 86400)
     old = f" (as of {days}d ago)" if days >= 2 else ""
     line = f"{r['site']}: {r['title']} | subs {subs(r['title'])} | {(r['size'] or 0) / 2**30:.1f}G seed {r['seeders']}{' ' + flags if flags else ''} | pick {pick_id(r)}{old}\n      {r['info_url']}"
     return line + (f"\n      {r['download_url']}&apikey={_key('prowlarr')}" if dl and r["download_url"] else "")
 
 def best_releases(cov, sites, want, dl, top=8):
-    """Releases that cover the most of `want`, best first."""
     seen = {}
     for s in sites:
         for e in want:
@@ -611,7 +582,6 @@ def cmd_query(a, c):
         if not unclear:
             print("none")
 
-# ---------- seeding ----------
 def cmd_seeding(a, c):
     port = subprocess.check_output(["docker", "exec", "qbittorrent", "sh", "-c", "echo ${WEBUI_PORT:-8080}"], text=True).strip()
     ts = api("qbittorrent", port, "/api/v2/torrents/info", auth=False)
@@ -623,7 +593,6 @@ def cmd_seeding(a, c):
     for h, (n, sz) in sorted(by.items(), key=lambda kv: -kv[1][0]):
         print(f"{n:5}  {sz / 2**40:6.2f} TiB  {h}")
 
-# ---------- grab: request side (HTTP API and CLI) ----------
 GRAB_TTL, GRAB_PENDING_MAX, GRAB_REQ_DAY = 1800, 5, 20
 GRAB_LIVE = "('pending','approved','queued','sent')"    # states that hold part of the daily caps
 PICK_RX = re.compile(r"^[0-9a-f]{10}$")
@@ -634,14 +603,12 @@ def grab_expire(c):
     c.commit()
 
 def grab_usage(c, ignore_id=None):
-    """(episodes, bytes) held by requests in the last 24 h; ignore_id is the row being approved."""
     return tuple(c.execute(f"select coalesce(sum(n_eps),0), coalesce(sum(size),0) from grabs "
                            f"where status in {GRAB_LIVE} and created>? and id is not ?",
                            (time.time() - 86400, ignore_id)).fetchone())
 
 def grab_check(c, show, pick, ignore_id=None):
-    """Everything that must hold at request time AND again at approval time.
-    Returns (show_row, release_dict, missing_eps) or raises Refused."""
+    """Must hold at request time AND again at approval time."""
     cfg = grab_cfg()
     if not cfg["grab_enabled"]:
         raise Refused("grab is disabled")
@@ -688,7 +655,7 @@ def grab_request(c, show, pick, client=None):
         raise Refused(f"{GRAB_PENDING_MAX} requests are already waiting for the owner")
     _budget(c, "grab_req", GRAB_REQ_DAY)
     client = client or default_client()
-    grab_client(client)                                 # refuse a bad or unset choice now, not at approval
+    grab_client(client)
     sh, rel, fills = grab_check(c, show, pick)
     gid = secrets.token_urlsafe(12)
     c.execute("insert into grabs(id,show_id,site_id,guid,pick,eps,n_eps,size,status,created,decided,msg_id,note,client) "
@@ -713,7 +680,6 @@ def grab_list(c):
                    f"{(r['size'] or 0) / 1e9:.1f} GB  {r['note'] or ''}".rstrip())
     return "\n".join(out)
 
-# ---------- grab: dispatch (only the bot calls this, after the owner's tap) ----------
 DL_PATH_RX = re.compile(r"^/\d+/download$")
 MAGNET_RX = re.compile(r"^magnet:\?xt=urn:bt[im]h:[0-9A-Za-z]{32,40}(&[^\s]{0,1500})?$")
 CATEGORY_RX = re.compile(r"^[\w.-]{1,40}$")
@@ -726,7 +692,6 @@ def check_download_url(url):
     return url
 
 def _bdecode(b, i=0, depth=0):
-    """Minimal bencode reader -> (value, next index). Raises ValueError on anything odd."""
     if depth > 20:
         raise ValueError("too deep")
     c = b[i:i + 1]
@@ -751,19 +716,16 @@ def _bdecode(b, i=0, depth=0):
     return b[j + 1:j + 1 + n], j + 1 + n
 
 def torrent_bytes(body):
-    """Total payload size a .torrent declares (single file or the sum of its files)."""
     info = _bdecode(body)[0][b"info"]
     return info[b"length"] if b"length" in info else sum(f[b"length"] for f in info[b"files"])
 
 def torrent_names(body):
-    """Video file names (no folders) a .torrent lists; a v2-only torrent yields none."""
     info = _bdecode(body)[0][b"info"]
     files = info.get(b"files") or [{b"path": [info[b"name"]]}]
     names = [(f.get(b"path.utf-8") or f[b"path"])[-1].decode("utf-8", "replace") for f in files]
     return [n for n in names if VIDEO.search(n)]
 
 def prowlarr_fetch(url):
-    """GET a stored download link through Prowlarr, the way an *arr grab does. -> (rc, code, body, redirect)."""
     rc, out = docker_curl("prowlarr", ["-s", "-m", "60", "--max-redirs", "0", "--max-filesize", "5M", "-o", "-",
                                        "-w", "\n%{http_code} %{redirect_url}",
                                        url + ("&" if "?" in url else "?") + "apikey=" + _key("prowlarr")], timeout=90)
@@ -772,7 +734,7 @@ def prowlarr_fetch(url):
     return rc, code, body, loc.strip()
 
 def docker_curl(ctr, args, stdin=None, timeout=90):
-    """The only place a write goes through: `docker exec [-i] <ctr> curl <args>`. Returns (returncode, stdout)."""
+    """The only place a write goes through."""
     cmd = ["docker", "exec"] + (["-i"] if stdin is not None else []) + [ctr, "curl"] + list(args)
     try:
         r = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout)
@@ -798,8 +760,7 @@ def qb_port(qb="qbittorrent"):
     return subprocess.check_output(["docker", "exec", qb, "sh", "-c", "echo ${WEBUI_PORT:-8080}"], text=True).strip()
 
 def dispatch(c, g):
-    """Fetch the release through Prowlarr, hand the file (or magnet) to qBittorrent. -> (status, note).
-    Never retried by the caller: a failure here may still have added the item."""
+    """Never retry: a failure here may still have added the item."""
     rel = c.execute("select * from releases where site_id=? and guid=?", (g["site_id"], g["guid"])).fetchone()
     if not rel:
         return "failed", "release row is gone"
@@ -846,7 +807,7 @@ def dispatch(c, g):
         pass
     return "sent", "sent to qBittorrent; not visible there yet"
 
-# ---------- manual import: agent requests; only the owner's Telegram tap can dispatch ----------
+# Security: only the owner's Telegram tap dispatches a manual import.
 IMPORT_TTL, IMPORT_PENDING_MAX, MAX_IMPORT_DAY = 1800, 5, 30   # MAX_IMPORT_DAY counts requests, not files
 IMPORT_MESSAGE_UNITS = 3000   # room for a page header and a bounded outcome edit (UTF-16)
 IMPORT_POLL_TIMEOUT = 5   # result polling shares the bot loop; never stall owner taps on a slow Sonarr
@@ -868,7 +829,6 @@ def import_mounts(ctr):
     return [(m["Source"].rstrip("/"), m["Destination"].rstrip("/")) for m in json.loads(out.stdout)]
 
 def import_translate(path, src, dst):
-    """A path in one container -> the same file's path in another, through their host mounts."""
     def swap(p, pairs):
         for a, b in sorted(pairs, key=lambda x: -len(x[0])):
             if p == a or p.startswith(a + "/"):
@@ -878,7 +838,6 @@ def import_translate(path, src, dst):
     return host and swap(host, dst)
 
 def import_torrent(h):
-    """(client container, torrent, files) for a finished torrent in either client, whatever its category."""
     clients = ["qbittorrent"] + ([grab_client("alt")] if grab_cfg()["grab_alt_client"] else [])
     down, partial = 0, None
     for ctr in dict.fromkeys(clients):
@@ -896,7 +855,7 @@ def import_torrent(h):
     raise Refused(f"torrent {h[:8]} is not in qBittorrent" + (f" ({down} client(s) did not answer)" if down else ""))
 
 def import_sizes(paths):
-    """{path: size} as Sonarr's container sees them. A missing file, or one reached through a symlink, is absent."""
+    """A missing file, or one reached through a symlink, is absent."""
     def run(*cmd):
         return subprocess.run(["docker", "exec", "-i", "sonarr", "xargs", "-0", *cmd, "--"], input="\0".join(paths) + "\0",
                               capture_output=True, text=True, timeout=60).stdout.split("\0")
@@ -904,7 +863,6 @@ def import_sizes(paths):
     return {n: int(s) for s, _, n in (x.partition("\t") for x in run("stat", "--printf=%s\\t%n\\0") if x) if n in real}
 
 def import_collect(series, hashes):
-    """Slow part of a preview, read only: torrent file lists, then Sonarr's scan of just those folders."""
     import manual_import
     from types import SimpleNamespace
     sonarr_mounts, files, targets, other = import_mounts("sonarr"), [], set(), set()
@@ -1054,11 +1012,10 @@ def import_store(c, job, corrections):
         raise Refused(str(e))
     try:
         manual_import.verify(plan, import_validation_get(), import_sizes, import_root())
-    except ValueError as e:             # the library or files changed: only a new scan can help
+    except ValueError as e:
         raise StalePreview(str(e))
     now, gid = time.time(), secrets.token_urlsafe(12)
-    # No network calls under the SQLite lock. Reserve budget and row together so concurrent
-    # requests cannot exceed the caps; even denied/failed requests count against today's budget.
+    # No network calls under the SQLite lock; denied/failed requests still count against the daily cap.
     try:
         c.execute("begin immediate")
         c.execute("update imports set status='expired', decided=? where status='pending' and created<=?",
@@ -1105,7 +1062,6 @@ def import_messages(g):
         if page and units + line_units > IMPORT_MESSAGE_UNITS:
             pages.append(page.rstrip("\n"))
             page, units = "", 0
-        # Even an unusually long filename is preserved, splitting without cutting a codepoint.
         for char in line:
             width = 2 if ord(char) > 0xffff else 1
             if units + width > IMPORT_MESSAGE_UNITS:
@@ -1221,10 +1177,9 @@ def import_progress(c):
             c.rollback()
             print(f"manual import progress unavailable: {type(e).__name__}", file=sys.stderr, flush=True)
 
-# ---------- grab: Telegram bot (the only holder of the bot token) ----------
+# Only the bot uses the bot token.
 def clean(text, n=200):
-    """Untrusted release text -> one short plain line: control, format (bidi, zero-width) and
-    line/paragraph-separator characters become spaces."""
+    """Untrusted release text -> one short plain line, without control or bidi characters."""
     return "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
                    for ch in str(text or "")).strip()[:n]
 
@@ -1237,7 +1192,7 @@ def owner_id(key):
         return None
 
 def tg(method, **params):
-    """Telegram Bot API call. Errors never carry the URL, so the token cannot reach a log."""
+    """Errors never carry the URL, so the token cannot reach a log."""
     token = config().get("grab_bot_token")
     if not token:
         raise RuntimeError(f"{method}: no bot token configured")
@@ -1279,7 +1234,6 @@ def _grab_done(c, gid, status, note, decision):
     print(f"grab {gid[:6]} {decision} -> {status}", file=sys.stderr, flush=True)
 
 def _edit(c, g, tail):
-    """Replace the approval message with its outcome (and drop the buttons). Best effort."""
     if not g["msg_id"]:
         return
     try:
@@ -1289,11 +1243,11 @@ def _edit(c, g, tail):
         print("grab edit failed:", e, file=sys.stderr, flush=True)
 
 def announce(c):
-    """Send what waits for the owner. One undeliverable request must not stop the others or the tap polling."""
+    """One undeliverable request must not stop the others or the tap polling."""
     for table, send in (("grabs", announce_grab), ("imports", announce_import)):
         for g in c.execute(f"select * from {table} where status='pending' and msg_id is null").fetchall():
             try:
-                if send(c, g):          # a long review used this tick's pages; the next one waits
+                if send(c, g):
                     break
             except Exception as e:
                 c.rollback()
@@ -1310,7 +1264,6 @@ def announce_import(c, g):
     kb = {"inline_keyboard": [[{"text": "✅ Approve import", "callback_data": "ia:" + g["id"]},
                                 {"text": "❌ Deny", "callback_data": "id:" + g["id"]}]]}
     pages = import_messages(g)
-    # Remember detail pages already sent so a failed send doesn't repeat them next tick.
     key = "import_pages:" + g["id"]
     row = c.execute("select v from kv where k=?", (key,)).fetchone()
     start = int(row[0]) if row else 0
@@ -1415,7 +1368,6 @@ def cmd_bot(a, _c):
             time.sleep(backoff)
             backoff = min(backoff * 2, 300)
 
-# ---------- serve: HTTP API for Hermes (via the restricted proxy) ----------
 # Limits for coverage writes are enforced here; manual import requires a Telegram owner tap.
 MAX_SHOWS, MAX_CHANGES_DAY, MAX_REFRESH_DAY, MAX_TERMS, MAX_BODY = 10, 20, 6, 3, 4096
 TERM_RX = re.compile(r"^[\w\s\-'’:.!·,&()]{1,40}$")
@@ -1427,7 +1379,6 @@ class StalePreview(Refused):
     """The scan behind a preview no longer matches; it must not be offered again."""
 
 def _capture(fn, a, c):
-    """Run a CLI command, return its text output. sys.exit(msg) from it becomes Refused."""
     import contextlib, io
     buf = io.StringIO()
     try:
@@ -1472,7 +1423,6 @@ def api_read(path, q):
         if path == "/coverage/grabs":
             return grab_list(c)
         if path == "/coverage/status":
-            # Per-site search and file-list state, so a caller can tell a run from a search from a pack check.
             if not q.get("show"):
                 raise Refused("need ?show=")
             try:
@@ -1495,8 +1445,7 @@ def api_read(path, q):
             return json.dumps({"show": sh["title"], "id": sh["id"], "last_search_any_show": iso(last),
                                "sites": sites}, ensure_ascii=False)
         if path == "/coverage/releases":
-            # Raw stored rows, biggest first, so the caller judges packs from size and title itself
-            # instead of trusting the title parser. Database only; no download_url, ever.
+            # Never return download_url here.
             if not q.get("show"):
                 raise Refused("need ?show=")
             try:
@@ -1538,7 +1487,7 @@ def api_write(path, body):
             _budget(c, "changes", MAX_CHANGES_DAY)
             s = find_series(show)
             known = c.execute("select terms from shows where id=?", (s["id"],)).fetchone()
-            terms = terms or (json.loads(known["terms"]) if known else [])   # re-watch keeps old terms
+            terms = terms or (json.loads(known["terms"]) if known else [])
             if not known and c.execute("select count(*) from shows").fetchone()[0] >= MAX_SHOWS:
                 raise Refused(f"already watching {MAX_SHOWS} shows; unwatch one first")
             out = _capture(cmd_watch, argparse.Namespace(action="add", show=str(s["id"]), term=terms or None), c)
@@ -1550,7 +1499,7 @@ def api_write(path, body):
             kind = "changes"
         elif path == "/coverage/refresh":
             _budget(c, "refresh", MAX_REFRESH_DAY)
-            show_row(c, show, exact=True)       # must be watched
+            show_row(c, show, exact=True)
             r = subprocess.run(["systemctl", "start", "--no-block", "episode-coverage.service"], capture_output=True, text=True)
             if r.returncode:
                 raise Refused("could not start refresh")
@@ -1625,9 +1574,7 @@ def cmd_serve(a, _c):
 
     ThreadingHTTPServer((a.bind, a.port), H).serve_forever()
 
-# ---------- selftest ----------
 def _selftest_limits():
-    """API limits against a temp DB, with Sonarr and systemctl faked."""
     import tempfile
     g = globals()
     saved = {k: g[k] for k in ("DB", "find_series")}
@@ -1643,9 +1590,9 @@ def _selftest_limits():
             except Refused:
                 return True
             return False
-        assert refused("/coverage/watch", {"show": "x", "terms": ["ok", "bad;rm -rf"]})       # term charset
-        assert refused("/coverage/watch", {"show": "x", "terms": ["a", "b", "c", "d"]})       # too many terms
-        assert refused("/coverage/watch", {"show": ""})                                        # no show
+        assert refused("/coverage/watch", {"show": "x", "terms": ["ok", "bad;rm -rf"]})
+        assert refused("/coverage/watch", {"show": "x", "terms": ["a", "b", "c", "d"]})
+        assert refused("/coverage/watch", {"show": ""})
         assert refused("/coverage/nope", {"show": "x"})
         for i in range(MAX_SHOWS):
             api_write("/coverage/watch", {"show": str(i + 1), "terms": ["示例剧 第二季"]})
@@ -1683,7 +1630,6 @@ def _selftest_limits():
         subprocess.run = real_run
 
 def _selftest_probe():
-    """File-list probe: only pack-like titles, per-site daily cap, magnet/error handling, no sleeping."""
     import tempfile
     g = globals()
     saved = {k: g[k] for k in ("DB", "prowlarr_fetch", "FILE_GAP")}
@@ -1727,7 +1673,6 @@ def _selftest_probe():
         g.update(saved)
 
 def _selftest_grab_basics():
-    """pick ids, grab config defaults and the grabs/kv tables."""
     import tempfile
     g = globals()
     saved = {k: g[k] for k in ("DB", "config")}
@@ -1743,7 +1688,7 @@ def _selftest_grab_basics():
         cfg = grab_cfg()
         assert cfg["grab_enabled"] is False and cfg["grab_category"] == "tv-sonarr"
         assert grab_client("main") == "qbittorrent" and default_client() == "main"
-        for bad in ({}, {"grab_alt_client": "-x /etc"}):            # alt unset or not a plain name
+        for bad in ({}, {"grab_alt_client": "-x /etc"}):
             g["config"] = lambda bad=bad: bad
             try:
                 grab_client("alt"); raise AssertionError("bad alt client accepted")
@@ -1765,7 +1710,6 @@ def _selftest_grab_basics():
         g.update(saved)
 
 def _selftest_grab_request():
-    """grab request API: eligibility, caps, limits. Sonarr layout faked, no network."""
     import tempfile
     g = globals()
     saved = {k: g[k] for k in ("DB", "config", "layout")}
@@ -1816,13 +1760,13 @@ def _selftest_grab_request():
         cfgd["grab_enabled"] = False
         assert refused({"show": "7", "pick": pk("A")})                              # disabled
         cfgd["grab_enabled"] = True
-        assert refused({"show": "999", "pick": pk("A")})                            # not watched
-        assert refused({"show": "7", "pick": "ZZ"}) and refused({"show": "7"})      # bad / missing pick
-        assert refused({"show": "7", "pick": pk("A"), "url": "http://evil"})        # smuggled key
+        assert refused({"show": "999", "pick": pk("A")})
+        assert refused({"show": "7", "pick": "ZZ"}) and refused({"show": "7"})
+        assert refused({"show": "7", "pick": pk("A"), "url": "http://evil"})
         old = pk("A")
         with closing(db()) as c:
             c.execute("update releases set title=title||' x' where guid='A'"); c.commit()
-        assert refused({"show": "7", "pick": old})                                  # stale pick
+        assert refused({"show": "7", "pick": old})
         with closing(db()) as c:
             c.execute("update releases set title=substr(title,1,length(title)-2) where guid='A'"); c.commit()
         assert pk("A") == old
@@ -1859,7 +1803,6 @@ def _selftest_grab_request():
             c.execute("update grabs set status='denied' where id='f1'"); c.commit()
         req("D")                                                                    # freed share
 
-        # byte cap
         fresh()
         seed("E", "Example Show S01E09 1080p", 2 * 10**9)
         seed("F", "Example Show S01E10 1080p", 10**9)
@@ -1872,7 +1815,6 @@ def _selftest_grab_request():
         filler("f3", 0, 199 * 10**9, "sent", created=now - 90000)
         req("E")
 
-        # pending cap and request budget
         fresh()
         for i in range(5):
             filler(f"p{i}", 0, 0, "pending")
@@ -1900,7 +1842,6 @@ def _selftest_grab_request():
         g.update(saved)
 
 def _selftest_grab_dispatch():
-    """grab dispatch: URL validation, Prowlarr fetch, qBittorrent add. docker_curl/api/_key faked."""
     import tempfile
     g = globals()
     saved = {k: g[k] for k in ("DB", "config", "docker_curl", "api", "_key", "qb_port")}
@@ -1986,14 +1927,12 @@ def _selftest_grab_dispatch():
             # qBittorrent refuses
             st, note = run("Q1", (0, torrent + b"\n200 "), (0, b"Fails.\n200"))
             assert st == "failed"
-            # missing row
             assert dispatch(c, {"site_id": 1, "guid": "nope"})[0] == "failed"
         assert "BOTTOKEN123" not in repr(calls)
     finally:
         g.update(saved)
 
 def _selftest_grab_bot():
-    """Telegram bot: announce, expire, taps, approval re-check. tg/dispatch faked."""
     import tempfile
     g = globals()
     saved = {k: g[k] for k in ("DB", "config", "layout", "tg", "dispatch")}
@@ -2063,7 +2002,6 @@ def _selftest_grab_bot():
         sent.clear(); tap(gid)                                        # tap after expiry: nothing dispatched
         assert dispatched == [] and row(gid)["status"] == "expired"
 
-        # taps
         fresh(); seed("A", "[GrpB][动画][示例剧][Example Show][2023][03-06][GB][1080P]")
         gid = request("A")
         with closing(db()) as c:
@@ -2170,7 +2108,6 @@ def _selftest_grab_bot():
         g.update(saved)
 
 def _selftest_grab_cli():
-    """`bot` refuses to start without its keys and never echoes the token; `grab` needs show and pick."""
     import io, contextlib, tempfile
     g = globals()
     saved = {k: g[k] for k in ("config", "cmd_bot", "DB")}

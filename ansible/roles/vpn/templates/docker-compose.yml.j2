@@ -1,6 +1,6 @@
 ---
 version: "3.3"
-x-base: &base #define "base" as anchor key
+x-base: &base
   restart: always 
 x-lsio: &lsio
   environment:
@@ -9,7 +9,7 @@ x-lsio: &lsio
     - TZ=Asia/Kuala_Lumpur
     - UMASK=002
 x-internalbase: &internalbase
-  <<: *base #calling "base" and pull its value
+  <<: *base
   networks:
     - internal
 x-vpnbase: &vpnbase
@@ -22,12 +22,12 @@ x-vpnlsiobase: &vpn
 
 x-wg-port: &exposed_port
   ports:
-    - 8080:8080 #qbittorrent
-    - 7878:7878 #radarr
-    - 8989:8989 #sonarr
-    - 8686:8686 #lidarr
-    - 6767:6767 #bazarr
-    - 6969:6969 #whisparr
+    - 8080:8080
+    - 7878:7878
+    - 8989:8989
+    - 8686:8686
+    - 6767:6767
+    - 6969:6969
 
 x-monitoring: &loki
   labels:
@@ -60,9 +60,8 @@ services:
       - 8085:8085
     volumes:
       - ./sabnzbd:/config
-      - /mnt/data/downloads/complete:/downloads #optional
-      - /mnt/data/downloads/incomplete:/incomplete-downloads #optional
-        #network_mode: "service:vpn"
+      - /mnt/data/downloads/complete:/downloads
+      - /mnt/data/downloads/incomplete:/incomplete-downloads
     <<: [*local, *loki]
 
   qbittorrent:
@@ -76,8 +75,6 @@ services:
       - TZ=Asia/Kuala_Lumpur
       - UMASK=002
       - WEBUI_PORT=8080
-        #- DOCKER_MODS=ghcr.io/gilbn/theme.park:qbittorrent
-        #- TP_THEME=plex
     volumes:
       - ./qbittorrent/config:/config
       - /mnt/data/downloads:/downloads
@@ -85,9 +82,7 @@ services:
     restart: always
     <<: *loki
 
-  # The second client, outside the tunnel (home IP). Finished torrents move to qbittorrent above for
-  # seeding: the handoff script from /etc/cron.d. Same /downloads mount, so the
-  # save paths match. WebUI 8090, torrent port 46882 (forward it; 6881-6889 are tracker-blacklisted).
+  # Outside the tunnel on purpose (home IP). Port 46882: trackers blacklist 6881-6889.
   {{ vpn_alt_client }}:
     image: ghcr.io/linuxserver/qbittorrent:libtorrentv1-release-5.1.4_v1.2.20-ls112
     container_name: {{ vpn_alt_client }}
@@ -123,7 +118,7 @@ services:
       - ./jackett:/config
       - /mnt/data/downloads:/downloads
     ports:
-      - 9117:9117 #jackett
+      - 9117:9117
     <<: [*local, *loki]
 
   radarr:
@@ -142,14 +137,6 @@ services:
       - /mnt/data:/data
     <<: [*vpn, *loki]
 
-    #  lidarr:
-    #    image: ghcr.io/linuxserver/lidarr:1.1.4-nightly
-    #    container_name: lidarr
-    #    volumes:
-    #      - ./lidarr/config:/config
-    #      - /mnt/data/media/Music:/media #optional
-    #    <<: [*vpn, *loki]
-
   bazarr:
     image: ghcr.io/linuxserver/bazarr:v1.6.2-ls370
     container_name: bazarr
@@ -159,8 +146,7 @@ services:
       - /mnt/data/downloads:/downloads
     <<: [*vpn, *loki]
 
-  # Jellyseerr became Seerr: it migrates ./jellyseerr on first start. Runs as node (1000:1000)
-  # whatever PUID says, so the folder must be owned by 1000:1000, and has no init of its own.
+  # The ./jellyseerr folder must be owned by 1000:1000: Seerr ignores PUID.
   seerr:
     container_name: seerr
     image: ghcr.io/seerr-team/seerr:v3.5.1
@@ -187,7 +173,7 @@ services:
     volumes:
       - ./whisparr:/config
       - /mnt/whisparr:/media
-      - /mnt/data/downloads:/downloads #optional
+      - /mnt/data/downloads:/downloads
     restart: always
     <<: *loki
 
@@ -226,7 +212,7 @@ services:
     <<: [*local, *loki]
 
 networks:
-  # Created by compose (was external). qBittorrent WebUI whitelists 172.18.0.0/16: keep this subnet.
+  # qBittorrent WebUI whitelists 172.18.0.0/16: keep this subnet.
   internal:
     name: internal
     ipam:

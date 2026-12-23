@@ -1,9 +1,5 @@
 #!/bin/bash
-# Hands finished torrents from the second client (downloads outside the tunnel) to the main
-# qbittorrent (seeds through it). Both mount /mnt/data/downloads at /downloads, so nothing
-# moves: the main instance adds the same .torrent at the same save path, skipping the recheck.
-# Waits HANDOFF_AGE seconds after completion so Sonarr/Radarr import from the second client first.
-# Both WebUIs let the host in without a login (172.18.0.0/16 in their auth whitelist).
+# HANDOFF_AGE delays the move so Sonarr/Radarr import from the second client first.
 set -euo pipefail
 
 SRC=${SRC:-http://localhost:8090}
