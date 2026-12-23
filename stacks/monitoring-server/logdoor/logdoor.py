@@ -37,6 +37,7 @@ SINCE = re.compile(r'(\d{1,5})([smhd])')
 UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 
 R = '[REDACTED]'
+ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')  # colour codes split key=value shapes
 KEYS = (r'pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|'
         r'private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id')
 SHAPES = [re.compile(p) for p in (
@@ -47,10 +48,20 @@ SHAPES = [re.compile(p) for p in (
     r"(?i)(?:" + KEYS + r")[\"']?\s*[:=]\s*'([^']*)'",
     r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*([^\s"'&,;}]+)''',
     r'(?i)--(?:' + KEYS + r')(?:[\s=]+)(\S+)',  # CLI flags: --password x, --token=x
+    # Prose: "A temporary password is provided for this session: x", "password is x".
+    r'(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*(\S+)',
+    r'(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?(\S+)',
     r'://[^/\s:@]+:([^/\s@]+)@',
     r'''(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)''',
 )]
 URL = re.compile(r'''\b([a-z][a-z0-9+.-]*://)([^/\s?#"'<>]+)([^\s"'<>]*)''', re.I)
+# A relative URL's query string is what somebody typed (search terms, ids). URL covers scheme:// ones.
+# The path stops before a =/ or '/ (a later match starts there), so hostile lines stay linear.
+QUERY = re.compile(r'''((?:^|[\s"'=])/(?:[^\s"'=?]|['=](?!/))*)\?(?!\[query removed\])[^\s"']+''')
+# The local part of an address names a person; the domain stays. systemd's user@1000.service and
+# friends are units, not addresses. The lookbehind tries each run once, so long runs stay linear.
+EMAIL = re.compile(r'(?<![\w.%+-])[\w.%+-]+(?=@(?![\w.\\-]*\.(?:service|timer|socket|scope|mount|slice|target|'
+                   r'path|device|swap|automount)(?!\.?[\w-]))[A-Za-z0-9.-]+\.[A-Za-z]{2,})')
 TOKEN = re.compile(r'[A-Za-z0-9+=/_-]{20,}')  # diag's TOKEN_RE plus base64 and URL-safe characters
 # Hex is exempt only after a digest or commit marker: a bare 40/64-hex string may be a key.
 HASH_CONTEXT = re.compile(r'(?i)(?:sha(?:1|256|512)?[:=]|digest[:= ]|commit |@)$')
@@ -84,7 +95,7 @@ def looks_random(token, before=''):
 def scrub(line, counts):
     """The line with secrets masked, or None when a tripwire fires on the raw or the masked line
     (the whole line is dropped: a known token shape means the line is not worth the risk)."""
-    line = line[:MAX_LINE]
+    line = ANSI.sub('', line[:MAX_LINE])
     if any(regex.search(line) for _, regex in TRIPWIRES):
         counts['tripwire'] += 1
         return None
@@ -101,6 +112,10 @@ def scrub(line, counts):
         counts['url'] += 1
         return m.group(1) + host + '/[path removed]'
     line = URL.sub(url, line)
+    line, found = QUERY.subn(r'\1?[query removed]', line)
+    counts['url'] += found
+    line, found = EMAIL.subn(R, line)
+    counts['shape'] += found
 
     def entropy(m):
         if not looks_random(m.group(0), m.string[max(0, m.start() - 8):m.start()]):

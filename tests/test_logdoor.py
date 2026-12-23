@@ -20,8 +20,21 @@ spec.loader.exec_module(logdoor)
 C = "Zq7Xw2Lp9Rt4Kv8M"  # random-looking
 SHORT = "hunter22"  # short, low entropy: only the shape layers catch it
 SPLIT_A, SPLIT_B = "Qm4Rz8Tw", "Lx2Vp7Ky"  # one secret logged across two lines
+FAKE = "fakePw123"  # these shapes once passed unchanged
+SEARCH = "my+salary"  # what somebody typed into a search box
+MAILBOX = "zq.canary+home"  # the local part of an address
 
 LEAKY = [
+    f"\x1b[32mpassword\x1b[0m={FAKE}",
+    f"\x1b[1;31mpassword\x1b[0m: \x1b[33m{FAKE}\x1b[0m",
+    f"A temporary password is provided for this session: {FAKE}",
+    f"Your initial password is {FAKE}",
+    f"default admin passwd is: {FAKE}",
+    f"GET /search?query={SEARCH} HTTP/1.1",
+    f'{{"path":"/search?query={SEARCH}"}}',
+    f"path=/api/v1/search?q={SEARCH} status=200",
+    f"/search?q={SEARCH}",
+    f"postfix/smtp[1]: 4F2A1: to=<{MAILBOX}@example.com>, relay=none, status=deferred",
     f"password={SHORT}",
     f'{{"password": "{SHORT}"}}',
     f"login ok passwd: {SHORT} user=bob",
@@ -63,6 +76,13 @@ CLEAN = [
     "HEAD is now at commit " + "0f1e2d3c" * 5,
     "listening on http://0.0.0.0:3110",
     "to=<a@b.c>, relay=none, delay=126, delays=126/0.03/30/0, dsn=4.4.1, status=deferred",
+    "Started user@1000.service - User Manager for UID 1000.",
+    "Stopping user-runtime-dir@1000.service...",
+    "postfix@-.service: Deactivated successfully.",
+    "ifup@vmbr0.service pve-container@111.service zfs-scrub-monthly@tank.timer",
+    "Accepted publickey for root from 192.168.9.5 port 51000, root@192.168.9.9",
+    "known password issue, see the changelog",
+    "why? see /usr/share/doc and retry",
 ]
 
 
@@ -79,7 +99,7 @@ class Scrub(unittest.TestCase):
         for line in LEAKY:
             with self.subTest(line):
                 out = logdoor.scrub(line, counts())
-                for canary in (C, SHORT):
+                for canary in (C, SHORT, FAKE, SEARCH, MAILBOX):
                     self.assertNotIn(canary, out or "")
 
     def test_tripwires_drop_the_line(self):
@@ -91,6 +111,21 @@ class Scrub(unittest.TestCase):
         for line in CLEAN:
             with self.subTest(line):
                 self.assertEqual(logdoor.scrub(line, counts()), line)
+
+    def test_what_is_masked_keeps_its_context(self):
+        for line, want in (
+                ("to=<zq.canary@example.com>, orig_to=<root>", "to=<[REDACTED]@example.com>, orig_to=<root>"),
+                ("from=<a_b%c@mail.my.target.com>", "from=<[REDACTED]@mail.my.target.com>"),
+                ('"GET /search?query=my+salary HTTP/1.1" 200', '"GET /search?[query removed] HTTP/1.1" 200'),
+                ("GET /search?[query removed] HTTP/1.1", "GET /search?[query removed] HTTP/1.1"),
+                ("next=/a=b/o'neil?q=my+salary", "next=/a=b/o'neil?[query removed]"),
+                ("cb=/x=/y?q=my+salary", "cb=/x=/y?[query removed]"),
+                ("\x1b[32mINFO\x1b[0m started", "INFO started")):
+            with self.subTest(line):
+                self.assertEqual(logdoor.scrub(line, counts()), want)
+
+    def test_colour_codes_do_not_hide_a_known_token(self):
+        self.assertIsNone(logdoor.scrub("ghp_\x1b[0m" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", counts()))
 
     def test_split_secret_is_a_known_gap(self):
         # 8+8 characters per line slip under the 16-character entropy mask. The Alloy scrub and the
@@ -124,7 +159,7 @@ class Requests(unittest.TestCase):
         status, body = self.get("/logs/v1/lines?host=proxmox&unit=sanoid-prune.service&since=1d")
         self.assertEqual(status, 200)
         raw = json.dumps(body)
-        for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD", "AAHdqTcv"):
+        for canary in (C, SHORT, FAKE, SEARCH, MAILBOX, "ghp_a1B2", "AKIAABCD", "AAHdqTcv"):
             self.assertNotIn(canary, raw)
         self.assertEqual(body["redacted"]["tripwire"], len(DROPPED))
         self.assertEqual(self.sent, ['{job="integrations/journal",host="proxmox",unit="sanoid-prune.service"}'])
@@ -185,7 +220,7 @@ class Requests(unittest.TestCase):
         top = body["untrusted_data"][0]
         self.assertEqual((top["count"], top["event"]), (30, "dns timeout to # after #ms"))
         raw = json.dumps(body)
-        for canary in (C, SHORT, "ghp_a1B2", "AKIAABCD"):
+        for canary in (C, SHORT, FAKE, SEARCH, MAILBOX, "ghp_a1B2", "AKIAABCD"):
             self.assertNotIn(canary, raw)
         self.assertEqual(self.get("/logs/v1/patterns?host=proxmox&group=x")[0], 400)
 
