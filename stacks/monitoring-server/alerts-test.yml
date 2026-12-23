@@ -255,3 +255,49 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}
+  - name: a batch job that started and never succeeded is overdue; one with a recent success is not
+    interval: 1m
+    input_series:
+      - series: 'batch_job_last_start_timestamp_seconds{job="node-exporter",host="proxmox",batch="snapraid"}'
+        values: '0x10'
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="snapraid"}'
+        values: '_ _ _ _ _ _ 0x4'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BatchJobOverdue
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, batch: snapraid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "snapraid has not succeeded within its allowed time"}
+      - eval_time: 8m
+        alertname: BatchJobOverdue
+        exp_alerts: []
+  - name: SnapRAID parity older than 9 days alerts after an hour, a fresh one does not
+    interval: 1m
+    input_series:
+      - series: 'snapraid_parity_mtime_seconds{job="node-exporter",host="proxmox"}'
+        values: '-780000x120'
+      - series: 'snapraid_parity_mtime_seconds{job="node-exporter",host="fresh"}'
+        values: '-600000x120'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SnapraidParityStale
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: SnapraidParityStale
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "SnapRAID parity has not been written for more than 9 days"}
+  - name: scrub switched off alerts after a day
+    interval: 1m
+    input_series:
+      - series: 'snapraid_scrub_configured{job="node-exporter",host="proxmox"}'
+        values: '0x1500'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: SnapraidScrubOff
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: SnapraidScrubOff
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "SnapRAID scrub is off (or 0 percent) in the runner config"}

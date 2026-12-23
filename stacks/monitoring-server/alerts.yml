@@ -145,12 +145,27 @@ groups:
         annotations: {summary: "SnapRAID start has no matching runner diagnostics"}
       - record: homelab:snapraid_evidence_rules:version
         expr: vector(1)
+      # A job that has started but never succeeded has no success series to be old (SnapRAID only:
+      # job-prom writes no start series for sanoid).
       - alert: BatchJobOverdue
         expr: |
           time() - batch_job_last_success_timestamp_seconds{batch="snapraid"} > 8 * 86400 or
+          (batch_job_last_start_timestamp_seconds{batch="snapraid"} unless batch_job_last_success_timestamp_seconds{batch="snapraid"}) or
           time() - batch_job_last_success_timestamp_seconds{batch="sanoid"} > 2 * 86400
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
+      # The runner's evidence: when parity was last written (weekly run; a week with nothing to sync
+      # writes nothing) and whether the runner config makes it scrub anything.
+      - alert: SnapraidParityStale
+        expr: time() - snapraid_parity_mtime_seconds > 9 * 86400
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
+        annotations: {summary: "SnapRAID parity has not been written for more than 9 days"}
+      - alert: SnapraidScrubOff
+        expr: snapraid_scrub_configured == 0
+        for: 1d
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
+        annotations: {summary: "SnapRAID scrub is off (or 0 percent) in the runner config"}
       - alert: BatchJobUnreported
         expr: |
           (absent(batch_job_last_start_timestamp_seconds{batch="snapraid"}) and absent(batch_job_last_exit_code{batch="snapraid"}))

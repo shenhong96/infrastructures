@@ -104,10 +104,11 @@
 +        logging.error('Runner failed')
          finish(False)
 
-@@ -242,12 +257,12 @@
+@@ -242,12 +257,13 @@
      logging.info("=" * 60)
 
 +    evidence.threshold(config['snapraid']['deletethreshold'])
++    evidence.scrub_configured(config['scrub']['enabled'], config['scrub']['percentage'])
      if not os.path.isfile(config["snapraid"]["executable"]):
 -        logging.error("The configured snapraid executable \"{}\" does not "
 -                      "exist or is not a file".format(
@@ -122,16 +123,17 @@
 +        logging.error('Missing array configuration')
          finish(False)
 
-@@ -267,6 +282,8 @@
+@@ -267,6 +283,9 @@
                    "{move} moved,  {update} modified").format(**diff_results))
 
 +    evidence.changes(diff_results)
      if (config["snapraid"]["deletethreshold"] >= 0 and
              diff_results["remove"] > config["snapraid"]["deletethreshold"]):
 +        evidence.report('diff', 'delete_limit')
++        evidence.breakdown()
          logging.error(
              "Deleted files exceed delete threshold of {}, aborting".format(
-@@ -298,4 +315,5 @@
+@@ -298,4 +317,5 @@
          logging.info("*" * 60)
 
 +    evidence.report('complete', 'ok')
