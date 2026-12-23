@@ -255,3 +255,88 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}
+  # komodo-exporter's rules.
+  - name: a komodo-exporter that can't be scraped or can't read Core alerts after fifteen minutes
+    interval: 1m
+    input_series:
+      - series: 'up{job="komodo",instance="komodo-exporter:9105"}'
+        values: '1x20'
+      - series: 'komodo_up{job="komodo",instance="komodo-exporter:9105"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: KomodoExporterDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: KomodoExporterDown
+        exp_alerts:
+          - exp_labels: {job: komodo, instance: "komodo-exporter:9105", severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "Komodo's deploy and server metrics are unavailable"}
+  - name: a missing komodo-exporter scrape alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="pve"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: KomodoExporterDown
+        exp_alerts:
+          - exp_labels: {job: komodo, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "Komodo's deploy and server metrics are unavailable"}
+  - name: a lost agent, a failed deploy and a change left pending alert; healthy ones don't
+    interval: 1m
+    input_series:
+      - series: 'komodo_server_up{host="vpn"}'
+        values: '0x40'
+      - series: 'komodo_server_up{host="apps"}'
+        values: '1x40'
+      - series: 'komodo_stack_last_deploy_success{stack="aio"}'
+        values: '0x40'
+      - series: 'komodo_stack_last_deploy_success{stack="immich"}'
+        values: '1x40'
+      - series: 'komodo_stack_pending{stack="aio"}'
+        values: '1x40'
+      - series: 'komodo_stack_pending{stack="immich"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: KomodoServerUnreachable
+        exp_alerts:
+          - exp_labels: {host: vpn, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "vpn: Komodo can't reach its periphery agent"}
+      - eval_time: 11m
+        alertname: KomodoDeployFailed
+        exp_alerts:
+          - exp_labels: {stack: aio, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "aio: its last Komodo deploy or restart failed"}
+      - eval_time: 29m
+        alertname: KomodoStackPending
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: KomodoStackPending
+        exp_alerts:
+          - exp_labels: {stack: aio, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "aio: git has a change Komodo has not deployed"}
+  - name: a stack not running or unhealthy alerts once; running and unaskable ones don't
+    interval: 1m
+    input_series:
+      - series: 'komodo_stack_state{stack="aio",host="apps",state="unhealthy"}'
+        values: '1x20'
+      - series: 'komodo_stack_unhealthy_services{stack="aio"}'
+        values: '1x20'
+      - series: 'komodo_stack_state{stack="immich",host="apps",state="running"}'
+        values: '1x20'
+      - series: 'komodo_stack_unhealthy_services{stack="immich"}'
+        values: '2x20'
+      - series: 'komodo_stack_state{stack="vpn",host="vpn",state="unknown"}'
+        values: '1x20'
+      - series: 'komodo_stack_unhealthy_services{stack="vpn"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: KomodoStackNotRunning
+        exp_alerts:
+          - exp_labels: {stack: aio, host: apps, state: unhealthy, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "aio is not fully running or has an unhealthy service"}
+          - exp_labels: {stack: immich, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+            exp_annotations: {summary: "immich is not fully running or has an unhealthy service"}
