@@ -1,6 +1,4 @@
-# One call to GitHub's REST API: api_method (GET) on api_path with api_body, answer in
-# github_api_result. Never logged: the headers hold your token. Reads also run in --check;
-# a write never does, whatever the caller says.
+# Never logged (headers hold your token); only GETs run in --check, whatever the caller says.
 - name: GitHub API call
   ansible.builtin.uri:
     url: "{{ github_api }}{{ api_path }}"

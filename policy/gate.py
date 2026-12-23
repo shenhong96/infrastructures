@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""The `gate` check: main's security policy, run on a pull request's files as data.
-
-The gate workflow checks out main (this code) and the PR head (with main in its history)
-side by side, then runs
-
-    python3 main/policy/gate.py --pr pr --head-sha SHA --out out [--ack] [--acked FP ...]
-
-Nothing from the PR is ever run. It writes out/check.json (the body of the `gate` check
-run) and out/comment.md (the summary comment). --ack means you labelled the PR gate-change
-since its last push; --acked lists the change fingerprints you acked on its earlier heads,
-which carry the ack over while the PR's changes stay the same. It also writes out/pending.md:
-what merging won't apply, for the laptop. A crash exits non-zero and posts nothing, so the PR stays blocked.
-Tests: python3 -m unittest discover tests
-"""
+"""main's security policy over a PR, as data: nothing from it is run, and a crash leaves it blocked."""
 import argparse
 import fnmatch
 import hashlib
@@ -38,8 +25,7 @@ GATE_FILES = (
 )
 CODE_DIRS = ("library", "module_utils")  # and any *_plugins folder: code Ansible loads
 
-# Compose: only the keys in use today. Anything else (volumes_from, post_start, pid: container:..,
-# extends, ...) needs a policy change first.
+# Allowlist: any other compose key (volumes_from, post_start, ...) needs a policy change first.
 SERVICE_KEYS = {
     "build", "cap_add", "cap_drop", "command", "cpus", "container_name", "depends_on", "devices", "env_file", "environment",
     "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "logging", "mem_limit", "networks", "pids_limit",
@@ -47,18 +33,15 @@ SERVICE_KEYS = {
     "volumes", "working_dir",
 }
 TOP_KEYS = {"version", "name", "services", "volumes", "secrets", "networks", "configs"}  # and x-* blocks
-# The only fields where a "$" may stay unresolved: free text. Anywhere else it could expand to
-# something the checks would have blocked (host, unconfined, a path).
+# Free text only: anywhere else a "$" could expand to something the checks block.
 DOLLAR_OK = {"environment", "labels", "command", "image", "healthcheck", "container_name", "hostname",
              "ports", "extra_hosts"}
 VOLUME_TYPES = ("bind", "volume", "tmpfs")
-# A container may see host paths only strictly below /opt/<dir>/ or /mnt/<dir>/ (not Komodo's own
-# /opt/komodo) and /etc/localtime. Anything else is a policy exception.
+# Only strictly below /opt/<dir>/ or /mnt/<dir>/, never /opt/komodo; else it needs an exception.
 HOST_PATH = re.compile(r"/(opt|mnt)/(?!komodo(/|$))[^/]+/.+")
 HOST_NAMESPACES = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
-# Komodo: the only stack settings in use today. Anything else (post_deploy, extra_args, ...)
-# needs a policy change first.
+# Allowlist: any other stack setting (post_deploy, extra_args, ...) needs a policy change first.
 STACK_KEYS = {
     "additional_env_files", "auto_pull", "auto_update", "branch", "compose_cmd_wrapper",
     "compose_cmd_wrapper_include", "config_files", "env_file_path", "file_paths", "files_on_host",
@@ -74,26 +57,23 @@ WRAPPER = re.compile(r"set -o pipefail; \[\[COMPOSE_COMMAND\]\] \| /usr/local/sb
 
 LAPTOP_TAGS = {"host", "lxc", "komodo", "periphery", "tailscale", "control", "github", "vpn", "diag", "qwen_tts", "llama_swap"}
 RISKY_TASK = re.compile(r"^\s*(?:-\s+)?(?:ansible\.(?:builtin|legacy)\.)?(shell|command|raw|script|get_url)\s*:")
-# Setting these anywhere but the inventory (a gate file) can switch off the pinned host keys or
-# point a host elsewhere: a variable beats the runner's ANSIBLE_HOST_KEY_CHECKING=True.
+# Outside the inventory these can switch off host-key pinning or repoint a host: vars beat env.
 CONNECTION = re.compile(r"\b(ansible_(ssh_)?host_key_checking|ansible_ssh_(common_|extra_)?args|ansible_host|ansible_port)\s*(:|=(?!=))")
 ON_CONTROL = re.compile(r"\b(delegate_to|local_action)\b|connection\s*:\s*local|\b(lookup|query)\(")
 
 
 # What a PR holds may not be UTF-8 (a PNG, Latin-1 text): decode losslessly, never raise on it.
-TEXT = {"encoding": "utf-8", "errors": "surrogateescape"}  # for decode() and subprocess alike
+TEXT = {"encoding": "utf-8", "errors": "surrogateescape"}
 
 
 def git(repo, *args):
-    # quotePath=false: git prints non-ASCII paths as they are, so added_lines can read them
-    # bytes, decoded here: text mode would turn a bare \r in a diff into a line break
+    # quotePath=false keeps non-ASCII paths readable; text mode would split diff lines on a bare \r
     out = subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(repo), *args], check=True, capture_output=True).stdout
     return out.decode(**TEXT)
 
 
 def stage_on_merge_base(pr, base_ref):
-    """Leaves the PR's changes staged on its merge base with main (HEAD is the base, the work
-    tree and the index are the PR) and returns {path: A|M|D}. A rename is a D and an A."""
+    """Stage the PR on its merge base (HEAD) and return {path: A|M|D}; a rename is a D and an A."""
     base = git(pr, "merge-base", "HEAD", base_ref).strip()
     git(pr, "reset", "-q", "--soft", base)
     out = git(pr, "diff", "--cached", "--name-status", "--no-renames", "-z").split("\0")
@@ -101,24 +81,21 @@ def stage_on_merge_base(pr, base_ref):
 
 
 def fingerprint(pr):
-    """sha256 of every changed file's status, path and content at the PR head, once staged.
-    Not git patch-id: that ignores whitespace, which YAML does not."""
+    """Not git patch-id: that ignores whitespace, which YAML does not."""
     out = git(pr, "diff", "--cached", "--raw", "--no-renames", "-z").split("\0")
     lines = sorted(f"{meta.split()[4]} {path} {meta.split()[3]}" for meta, path in zip(out[0::2], out[1::2]))
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def force_text_diffs(pr):
-    """Every file diffs as text for the checks below: a PR's .gitattributes (`* -diff`) or a NUL
-    byte would otherwise turn a secret into "Binary files differ". info/attributes beats any
-    .gitattributes in the tree."""
+    """Else a PR's .gitattributes or a NUL byte hides a secret as "Binary files differ"."""
     path = Path(git(pr, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes").strip())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("* diff\n")
 
 
 def special_files(pr):
-    """Findings for the symlinks (Docker would follow them on the host) and submodules the PR adds."""
+    """Docker would follow a PR's symlinks on the host."""
     kinds = {"120000": "symlinks", "160000": "submodules"}
     out = git(pr, "diff", "--cached", "--raw", "--no-renames", "-z").split("\0")
     return [f"{path}: {kinds[meta.split()[1]]} are not allowed" for meta, path in zip(out[0::2], out[1::2])
@@ -136,7 +113,6 @@ def head_text(pr, path):
 
 
 def added_lines(pr, *paths):
-    """(file, line) for every line the PR adds, under paths."""
     out, f, in_hunk = [], None, False
     diff = git(pr, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--", *paths)
     for line in diff.split("\n"):  # not splitlines: a bare \r in an added line is not a line break
@@ -160,8 +136,7 @@ def is_gate_file(path):
 
 
 def secret_findings(pr):
-    """Main's pre-commit hook on the PR's staged changes, with main's gitleaks config: a PR
-    can't loosen either."""
+    """Main's hook and gitleaks config, so a PR can't loosen either."""
     env = {**os.environ, "GITLEAKS_CONFIG": str(POLICY / "gitleaks.toml")}
     r = subprocess.run(["bash", str(HOOK)], cwd=pr, env=env, capture_output=True, **TEXT)
     found = [l.removeprefix("pre-commit: ") for l in r.stderr.splitlines() if l.startswith("pre-commit: ")]
@@ -170,8 +145,7 @@ def secret_findings(pr):
 
 
 def load_yaml(text):
-    """safe_load, refusing duplicate keys: Compose refuses them, and the gate must read the
-    same value Compose would."""
+    """Refuses duplicate keys: the gate must read the same value Compose would."""
     import yaml
 
     class Strict(yaml.SafeLoader):
@@ -188,11 +162,10 @@ def load_yaml(text):
 
 
 def mount_finding(src):
-    """The finding for a host path a container gets, or None when it is harmless."""
     src = str(src)
     if "$" in src or src.startswith("~"):  # can't tell where it points
         return f"mount: {src}"
-    if not src.startswith("/"):  # relative to the stack's folder
+    if not src.startswith("/"):
         path = posixpath.normpath(src)
         return f"mount: {src}" if path == ".." or path.startswith("../") else None
     path = "/" + posixpath.normpath(src).lstrip("/")  # normpath keeps a leading //
@@ -217,7 +190,6 @@ def listed(value):
 
 
 def strings(value):
-    """Every string in a YAML value, the keys of its mappings too."""
     if isinstance(value, dict):
         for k, v in value.items():
             yield str(k)
@@ -283,8 +255,6 @@ def network_findings(doc):
 
 
 def top_findings(doc, compose=True):
-    """The rules for the top level of a YAML file under stacks/; compose also holds a compose
-    document to the allowed keys and to no unresolved variables."""
     out = ["include"] if doc.get("include") else []
     for vol in values(doc.get("volumes")):
         opts = vol.get("driver_opts") if isinstance(vol, dict) else None
@@ -304,8 +274,7 @@ def top_findings(doc, compose=True):
 
 
 def named_compose_files(pr, tracked):
-    """The files the stacks' TOML files (any name: komodo_findings reads them all) name in
-    file_paths: Komodo runs them as compose."""
+    """Komodo runs every file_paths entry as compose, whatever the TOML file is named."""
     out = set()
     for rel in tracked:
         if rel.endswith(".toml"):
@@ -320,8 +289,6 @@ def named_compose_files(pr, tracked):
 
 
 def compose_findings(pr, exceptions):
-    """Every YAML file under stacks/ against the compose rules, less policy exceptions. A compose
-    document (it has services, or a komodo.toml names it) must also keep to the allowed keys."""
     import yaml
 
     out = []
@@ -375,8 +342,7 @@ def stack_findings(stack, rel, root, exceptions):
     if (wrapper is not None and not WRAPPER.fullmatch(wrapper)) or c.get("compose_cmd_wrapper_include", ["config"]) != ["config"]:
         out.append("compose_cmd_wrapper is not the redaction wrapper")
     if c.get("files_on_host"):
-        # The compose file stays on the machine and is not in git (vpn): the folder holds only
-        # komodo.toml, and Komodo never writes an env file there.
+        # Compose file not in git: the folder holds only komodo.toml; Komodo writes no env file there.
         pin = exceptions["files_on_host"].get(name)
         if pin is None:
             out.append("files_on_host: its compose file would not be in git")
@@ -401,9 +367,7 @@ def stack_findings(stack, rel, root, exceptions):
 
 
 def komodo_findings(root, exceptions):
-    """Komodo's sync files can only carry what the sync that reads them may apply: servers
-    that never rotate keys, and stack records that never deploy by themselves, from this repo's
-    main, with nothing but the decrypt helpers run on the machine."""
+    """Sync files may never make a stack deploy by itself or run more than the decrypt helpers."""
     root, out, seen = Path(root), [], set()
     if (root / "komodo/sync.toml").exists():
         out.append("komodo/sync.toml: syncs are defined in Ansible, never in git")
@@ -468,8 +432,6 @@ def roles_touched(changed):
 
 
 def laptop_runs(pr, changed):
-    """What merging won't apply: roles under laptop-only tags, base on proxmox, and the
-    host_vars of machines Semaphore never touches."""
     try:
         plays = load_yaml(head_text(pr, "ansible/site.yml") or "") or []
     except Exception:
@@ -491,8 +453,7 @@ def laptop_runs(pr, changed):
 
 
 def check(pr, base_ref="origin/main", ack=False, acked=()):
-    """(blocks, flags, fingerprint, acked?) for the PR checked out at pr. acked: fingerprints
-    you acked on earlier heads of this PR (only the gate App writes them, so none are forged)."""
+    """(blocks, flags, fingerprint, acked?). Only the gate App writes `acked`, so none are forged."""
     pr = Path(pr)
     force_text_diffs(pr)
     changed = stage_on_merge_base(pr, base_ref)

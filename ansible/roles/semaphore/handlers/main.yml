@@ -1,4 +1,3 @@
-# The server restarts in tasks/main.yml, before the runner registers.
 - name: Restart semaphore-runner
   ansible.builtin.systemd:
     name: semaphore-runner

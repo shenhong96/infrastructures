@@ -1,17 +1,12 @@
-# This repo's GitHub settings and rulesets: the desired state. Laptop only, with your token
-# from gh at run time: ansible-playbook site.yml --tags github [--check --diff]
 github_admin: shenhong96
 github_repo: shenhong96/infrastructures
 github_api: https://api.github.com/
 
-# The account Claude's cloud sessions push as (Write). Empty until it exists.
 github_bot: shenhong96-bot
-# The homelab-gate App's numeric App ID: the required `gate` check must come from it.
-# 0 until the App exists; the rulesets wait for it.
+# homelab-gate App ID: the required `gate` check must come from it; 0 skips the rulesets.
 github_gate_app_id: 5173798
 github_actions_app_id: 15368 # GitHub Actions, which posts `ci`
 
-# Read, compare, write only on a difference. `want` holds only the fields this role owns.
 github_settings:
   - label: repository settings
     path: repos/{{ github_repo }}
@@ -20,8 +15,7 @@ github_settings:
       allow_squash_merge: true
       allow_merge_commit: false
       allow_rebase_merge: false
-      # An auto-merge runs as whoever enabled it, and main-owner's update rule (admin bypass
-      # only) refuses the bot: only the owner's auto-merge can land.
+      # The bot can't use it: main-owner's update rule (admin bypass only) refuses its merge.
       allow_auto_merge: true
       delete_branch_on_merge: true
       security_and_analysis:
@@ -52,7 +46,7 @@ github_settings:
 
 github_label: { name: gate-change, color: d93f0b, description: "Owner's ack for a change to the gate's own files" }
 
-# Rulesets on main, written in full: a PUT replaces the whole ruleset.
+# Written in full: a PUT replaces the whole ruleset.
 github_rulesets:
   - name: main-checks
     target: branch
@@ -86,8 +80,6 @@ github_rulesets:
     conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }
     bypass_actors:
       - { actor_id: 5, actor_type: RepositoryRole, bypass_mode: always } # 5: the admin role
-    # always, not pull_request: with pull_request, GitHub's UI and gh show your green PRs as
-    # BLOCKED (no merge button), though the API merges them. main-checks still makes you use a
-    # PR with both checks green, so always adds no way around them.
+    # always: pull_request shows green PRs as BLOCKED in the UI and gh; main-checks still binds.
     rules:
       - type: update # GitHub drops update_allows_fetch_and_merge: false, its default

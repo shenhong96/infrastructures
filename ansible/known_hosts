@@ -1,8 +1,4 @@
-# SSH host keys Ansible trusts (inventory: ansible_ssh_common_args). Read over the already
-# trusted channel, never learned on first use. After rebuilding a container (new host key),
-# regenerate from the infrastructures folder, check the diff, commit:
-#   ssh proxmox 'echo "[192.168.9.152]:2278 $(cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"; for id in 101 104 110 111 112 116 118 120 122; do ip=$(pct config $id | sed -n "s/^net0:.*ip=\([0-9.]*\)\/.*/\1/p"); echo "[$ip]:2278 $(pct exec $id -- cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"; done' | sort > known_hosts.new && sed -n '/^#/p' ansible/known_hosts | cat - known_hosts.new > known_hosts.tmp && mv known_hosts.tmp ansible/known_hosts && rm known_hosts.new
-# Windows GPU PC (not from proxmox; regenerate by hand): ssh <pc> type C:\ProgramData\ssh\ssh_host_ed25519_key.pub
+# Pinned SSH host keys: read over the already trusted channel, never learned on first use.
 [192.168.9.151]:2278 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF60clXs62+9ZEMIc/DwkchrZr8tfY30iPwdMA5QCNSM
 [192.168.9.152]:2278 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFTXizZVRcTMRBBfD9+kB5v7RCqqBytkvVtIP0IU3vTE
 [192.168.9.153]:2278 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGR2fjoZSwuj8j5YU1xZlWApv/mxRTL5RSnhA3GuloeL

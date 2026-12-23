@@ -1,12 +1,11 @@
-# What the gate's compose and Komodo rules would block, allowed as it is today (2026-10-03).
-# policy/ is a gate file: a new entry passes only with your gate-change label.
+# Gate exceptions. policy/ is a gate file: a new entry needs the owner's gate-change label.
 
 # Stacks Komodo may run on the hypervisor, each with its komodo.toml: the name alone isn't enough.
 [proxmox_stacks]
 canary-proxmox = "stacks/canary/komodo.toml"
 host-monitoring = "stacks/host-monitoring/komodo.toml"
 
-# Stacks whose compose file stays on the machine, out of git: every setting pinned as it is today.
+# The compose file stays on the machine, out of git: every setting is pinned.
 [files_on_host.vpn]
 path = "stacks/vpn/komodo.toml"
 server = "vpn"
@@ -22,12 +21,11 @@ calibre = ["security_opt: seccomp:unconfined"]
 audiobookshelf = ["mount: /mnt/books"]
 syncthing = ["mount: /mnt/ssd"]
 photoview = ["mount: /mnt/photos"]
-# An external network is a policy entry, pinned to its whole definition: the gate can't see what it is on the host.
+# An external network is pinned to its whole definition: the gate can't see what it is on the host.
 "(top level)" = ['networks: traefik: external {"external": true}']
 
 [compose."stacks/host-monitoring/compose.yaml"]
-# Every service is on the host's network so the hypervisor publishes no Docker ports: with pve-firewall on,
-# firewall=1 guests can't reach a published port there (plan 2026-12-10-monitoring-off-proxmox-host).
+# Host network, so the hypervisor publishes no Docker ports: pve-firewall guests can't reach them.
 scrutiny-collector = [
   "privileged", "cap_add: SYS_RAWIO", "cap_add: SYS_ADMIN", "mount: /run/udev",
   "devices: /dev/sda", "devices: /dev/sdb", "devices: /dev/sdc", "devices: /dev/sdd",
@@ -35,8 +33,7 @@ scrutiny-collector = [
   "devices: /dev/nvme0", "devices: /dev/nvme1", "devices: /dev/nvme2",
   "network_mode is not allowed", "network_mode: host",
 ]
-# Same AppArmor 4 block: nginx can't create its worker socketpair. No privilege.
-# /run/diag-wake (read-only): Unix socket to the on-demand diag LXC, spec 2026-11-25.
+# AppArmor 4 blocks nginx's worker socketpair; /run/diag-wake is the read-only socket to diag.
 hermes-homelab-gateway = [
   "security_opt: apparmor=unconfined", "mount: /run/diag-wake", "network_mode is not allowed", "network_mode: host",
 ]
@@ -50,7 +47,6 @@ proxy-alloy = ["network_mode is not allowed", "network_mode: host"]
 immich-server = ["mount: ${UPLOAD_LOCATION}"]
 database = ["mount: ${DB_DATA_LOCATION}"]
 
-# Komodo's own data and secrets.
 [compose."stacks/komodo/compose.yaml"]
 mongo = ["mount: /opt/komodo/mongo/data", "mount: /opt/komodo/mongo/configdb"]
 core = ["mount: /opt/komodo/keys"]
@@ -60,9 +56,7 @@ core = ["mount: /opt/komodo/keys"]
   "mount: /opt/komodo/secrets/KOMODO_JWT_SECRET", "mount: /opt/komodo/secrets/KOMODO_WEBHOOK_SECRET",
 ]
 
-# The telemetry agent on every machine, as its node agent (it replaces node-exporter): the machine's
-# network and processes, its /proc, /sys and / read-only, and the container list (Docker and the
-# containerd under it). docker.sock already gives it root's reach; nothing here adds to that.
+# alloy reads the host read-only; docker.sock already gives it root's reach.
 [compose."stacks/monitoring/compose.yaml"]
 alloy = [
   "network_mode is not allowed", "network_mode: host", "pid is not allowed", "pid: host",

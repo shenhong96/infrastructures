@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""The deploy reporter (deploy-from-anywhere plan 3), on control, every minute (reporter.timer).
-
-Reads main's recent commits and the deploy/* statuses on them, Semaphore's `apply` tasks and
-Komodo's stacks, and posts deploy/ansible and deploy/stacks on each commit. On failure or error
-it also pushes to Gotify. GitHub's statuses are its only memory: a restart or a missed minute
-just catches up.
-
-Nothing from a log or an error message leaves the lab. A description is one of PHRASES, or a
-stack name and what went wrong; a link points at Semaphore or Komodo on the LAN, or is dropped.
-
-Installed by ansible/roles/semaphore (laptop only): a merge never changes it.
-  reporter            post and push
-  reporter --dry-run  print what it would post and push; send nothing
-"""
+"""Deploy reporter: posts deploy/* commit statuses; nothing from a log or error leaves the lab."""
 import json
 import re
 import sys
@@ -43,17 +30,7 @@ ALLOWED = re.compile(r"(in [0-9a-f]{7}'s run: )?(%s|%s: (deploy failed|unhealthy
 
 
 def decide(facts, cfg):
-    """What to post. facts (gather() reads them):
-      now       epoch seconds
-      commits   [{sha, time}], main's newest first, none older than MAX_AGE
-      statuses  {sha: {context: {state, description, url, created}}}, the newest of each context
-      tasks     [{id, status, commit, created}] of the apply template, or None (Semaphore unreadable)
-      komodo    {procedure, runs: [{id, start, done, success}], stacks: [{id, name, latest, deployed,
-                pending, deploys: [{id, start, end, success, restart}], services: [{state, status}] or None}]},
-                or None (Komodo unreadable). latest and deployed are Komodo's short hashes.
-    Returns [{sha, context, state, description, url, push, since}] for the statuses that change; push
-    is True when one turns failure or error; since is when the status it replaces was posted (or the
-    commit's time)."""
+    """The statuses to post or change, from what gather() read."""
     out = []
     for c in facts["commits"]:
         have = facts["statuses"].get(c["sha"], {})
@@ -75,8 +52,6 @@ def decide(facts, cfg):
 
 
 def _ansible(c, cur, facts, cfg):
-    """deploy/ansible: the first apply task whose checkout includes c and that finished decides it;
-    a stopped one doesn't, so a later run can still cover c."""
     sem, project = cfg["semaphore"], cfg["project"]
     order = {x["sha"]: i for i, x in enumerate(facts["commits"])}  # 0 is the newest
     covering = sorted((t for t in facts["tasks"] if t["commit"] in order and order[t["commit"]] <= order[c["sha"]]),
@@ -104,9 +79,7 @@ def _ansible(c, cur, facts, cfg):
 
 
 def _stacks(c, cur, facts, cfg):
-    """deploy/stacks: once Komodo has pulled c for every stack, no stack may still wait for a deploy,
-    and every stack deployed at c or later must be up and healthy. Commits are matched by Komodo's
-    own hashes, never by time."""
+    """Commits are matched by Komodo's own hashes, never by time (restarts excepted)."""
     k, base, now, commits = facts["komodo"], cfg["komodo"], facts["now"], facts["commits"]
     proc = f"{base}/procedures/{k['procedure']}" if k["procedure"] else None
     stacks = [s for s in k["stacks"] if s["latest"]]  # Komodo couldn't read the others' files at all
@@ -123,11 +96,10 @@ def _stacks(c, cur, facts, cfg):
             else:
                 undeployed = True
             continue
-        # A deploy moves deployed_hash; a restart (for a requires = "Restart" file) doesn't, so only
-        # a restart is matched by time.
+        # A restart doesn't move deployed_hash, so only restarts are matched by time.
         restarted = [d for d in s["deploys"] if d.get("restart") and d["success"] and d["start"] >= c["time"] - SKEW]
         if not (_at_or_after(s["deployed"], c, commits) or restarted):
-            continue  # last deployed or restarted before c: not this merge's
+            continue
         deployed = True
         state = health(s["services"])
         if state == "ok":
@@ -153,9 +125,6 @@ def _stacks(c, cur, facts, cfg):
 
 
 def health(services):
-    """A deployed stack's containers: down (none, or one not running), unhealthy, starting or ok.
-    Docker's status text carries a health check's result: 'Up 3 minutes (healthy)',
-    'Up 9 seconds (health: starting)', 'Up 2 minutes (unhealthy)'; no check, no suffix."""
     if not services:
         return "down"
     worst = "ok"
@@ -171,9 +140,7 @@ def health(services):
 
 
 def pending(info):
-    """Komodo still has a change to deploy or restart for a stack, by DeployStackIfChanged's own test
-    (resolve_deploy_if_changed_action): never deployed, a new file, or a changed one whose requires
-    isn't None. A changed file with requires None, or one only in what was deployed, never deploys."""
+    """Mirrors Komodo's DeployStackIfChanged test: a changed file with requires "None" never deploys."""
     deployed, remote = info.get("deployed_contents"), info.get("remote_contents")
     if deployed is None:
         return True
@@ -183,21 +150,17 @@ def pending(info):
 
 
 def _resolve(short, commits):
-    """The full SHA on main for one of Komodo's short hashes, or None: older than the list, or
-    ambiguous."""
     found = [x["sha"] for x in commits if short and x["sha"].startswith(short)]
     return found[0] if len(found) == 1 else None
 
 
 def _at_or_after(short, c, commits):
-    """Komodo's short hash names c or a later commit."""
     order = [x["sha"] for x in commits]  # newest first
     sha = _resolve(short, commits)
     return sha is not None and order.index(sha) <= order.index(c["sha"])
 
 
 def _waiting(c, cur, now, phrase, url):
-    """Nothing has run on c yet: pending, then error once it has waited WAIT."""
     if cur is None:
         return "pending", phrase, url
     if cur["state"] == "pending" and now - cur["created"] >= WAIT:
@@ -206,7 +169,6 @@ def _waiting(c, cur, now, phrase, url):
 
 
 def _in_run(c, sha):
-    """Runs coalesce: an earlier commit names the run that covered it."""
     return "" if sha == c["sha"] else f"in {sha[:7]}'s run: "
 
 
@@ -220,24 +182,20 @@ def clean(description, url, cfg):
 
 
 def safe(name):
-    """A stack name as it may appear in a description (only there: stacks are matched by id)."""
+    """Only STACK-shaped names may leave the lab."""
     return name if re.fullmatch(STACK, name) else "stack"
 
 
 def ts(text):
-    """Epoch seconds from an RFC 3339 time (Semaphore's has nanoseconds; Python reads 6 digits)."""
+    """Semaphore's times carry nanoseconds; keep 6 digits."""
     return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text.replace("Z", "+00:00"))).timestamp()
 
 
-# Everything below talks to the APIs. Each source is read inside its own boundary in gather():
-# whatever goes wrong there (unreachable, or an answer of the wrong shape) skips that source's
-# context for this minute and is logged to the journal on control.
+# Any of these (unreachable, or an answer of the wrong shape) skips only that source this minute.
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def gather(cfg, now):
-    """The facts decide() needs (see there). Semaphore and Komodo are read only while a commit
-    still waits for a result."""
     repo = cfg["repo"]
     commits = [{"sha": x["sha"], "time": ts(x["commit"]["committer"]["date"])}
                for x in github(f"/repos/{repo}/commits?sha={cfg['branch']}&per_page=20")]
@@ -247,7 +205,7 @@ def gather(cfg, now):
              if any(statuses[c["sha"]].get(k, {}).get("state") not in FINAL for k in CONTEXTS)]
     facts = {"now": now, "commits": commits, "statuses": statuses, "tasks": None, "komodo": None}
     if not times:
-        return facts  # every commit has its results
+        return facts
     for name, read in (("tasks", lambda: semaphore_tasks(cfg)), ("komodo", lambda: komodo_state(cfg, min(times)))):
         try:
             facts[name] = read()
@@ -257,7 +215,6 @@ def gather(cfg, now):
 
 
 def newest(rows):
-    """Our two contexts' newest statuses on a commit (GitHub lists the newest first)."""
     mine = {}
     for s in rows:
         if s["context"] in CONTEXTS and s["context"] not in mine:
@@ -267,8 +224,6 @@ def newest(rows):
 
 
 def semaphore_tasks(cfg):
-    """The apply template's last 100 tasks. commit_hash is set at the checkout, so a task without
-    one never got that far."""
     token = (HOME / "semaphore-token").read_text().strip()
     rows = call(f"{cfg['semaphore']}/api/project/{cfg['project']}/tasks?count=100", None,
                 {"Authorization": f"Bearer {token}"})
@@ -278,8 +233,6 @@ def semaphore_tasks(cfg):
 
 
 def komodo_state(cfg, since):
-    """Every stack (its hashes, whether a change waits, its deploys since the oldest commit still
-    waiting, and its containers if it deployed), and the reconcile runs since then."""
     key = json.loads((HOME / "komodo-key.json").read_text())
     auth = {"x-api-key": key["key"], "x-api-secret": key["secret"]}
 
@@ -323,7 +276,6 @@ def komodo_state(cfg, since):
 
 
 def call(url, body=None, headers=None):
-    """One JSON request: GET, or POST when there is a body."""
     request = urllib.request.Request(
         url, data=None if body is None else json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "User-Agent": "homelab-deploy-reporter", **(headers or {})})
@@ -340,7 +292,6 @@ def github(path, body=None):
 
 
 def push(cfg, s):
-    """A Gotify push with the status's description and link: tapping it opens the log."""
     token = (HOME / "gotify-token").read_text().strip()
     extras = {"client::display": {"contentType": "text/markdown"}}
     message = s["description"]
@@ -353,11 +304,7 @@ def push(cfg, s):
 
 
 def main(argv):
-    """Post each change. Delivery is at least once: a push goes before its status, so a failed push
-    holds that status back to try both again next minute; a GitHub failure right after a push
-    means that push comes twice. One status's failure never holds back another's. Gotify runs in
-    aio, so a push still failing HOLD after the status it replaces lets the status through alone:
-    a merge that breaks aio must still show on GitHub."""
+    """Push before status so a failed push retries; after HOLD post anyway: a merge can break Gotify."""
     dry = "--dry-run" in argv
     cfg = json.loads(CONFIG.read_text())
     now = time.time()
