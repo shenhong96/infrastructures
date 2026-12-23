@@ -1,8 +1,10 @@
-"""logdoor: Hermes' read-only door to journal lines in Loki, secrets scrubbed.
+"""logdoor: Hermes' read-only door to journal and container lines in Loki, secrets scrubbed.
 
-GET /logs/v1/units[?host=H][&since=6h]                 per unit: lines, journal err, app-level err
+GET /logs/v1/units[?host=H][&since=6h]                 per unit: lines, journal err, app-level err;
+                                                       per container: lines, err, readable
 GET /logs/v1/lines?host=H&unit=U[&since][&limit=200][&level=err][&app_level=err][&before=NS]
 GET /logs/v1/patterns?host=H[&unit=U][&since][&level][&app_level][&group=shape][&before=C]   events grouped
+lines and patterns also take container=C instead of unit=U, for C in CONTAINERS only (no level=).
 
 No LogQL or text search from the caller: a free-text filter is a yes/no oracle over hidden text.
 """
@@ -31,6 +33,22 @@ APP_LEVELS = {
     'warning': r'(?i)\b(?:level|lvl|severity)"?\s*[=:]\s*"?(?:emerg|alert|crit|critical|fatal|panic|err|error|warn|warning)\b',
 }
 JOURNAL_ERR = 'emerg|alert|crit|err'
+# Container lines have no journald level; app_level reads Loki's guess (structured metadata) instead.
+CONTAINER_LEVELS = {'err': 'error|fatal|critical', 'warning': 'error|fatal|critical|warn'}
+# The containers whose lines the caller may read, per host. Default deny: a new one stays unreadable until a
+# reviewed change adds it, after somebody read its lines. Kept out on purpose: request paths, identities and
+# usernames, photos, calendar, DNS names, secrets printed at start, desktop sessions, databases.
+CONTAINERS = {host: frozenset(names.split()) for host, names in (
+    ('apps', 'monitoring-alloy-1 speedtest aio-influxdb-1 gotify uptime-kuma traefik-traefik-1 traefik-certs-1 '
+             'immich_redis immich_machine_learning wallabag_redis komodo-core logdoor-canary'),
+    ('monitoring', 'prometheus alertmanager blackbox grafana scrutiny-influxdb pve-exporter'),
+    ('vpn', 'monitoring-alloy-1 sonarr radarr prowlarr bazarr sabnzbd qui jackett flaresolverr'),
+    ('proxy', 'monitoring-alloy-1 caddy'),
+    ('gitlab', 'monitoring-alloy-1 gitlab-runner'),
+    ('fileserver', 'monitoring-alloy-1'),
+    ('media', 'monitoring-alloy-1'),
+    ('nextcloud', 'monitoring-alloy-1'),
+)}
 MAX_SCAN = 5000  # lines a patterns call reads (Loki's default per-query cap)
 LINES_BUDGET = MAX_RESPONSE - 16384  # lines fills up to this, newest first, so render never cuts
 SINCE = re.compile(r'(\d{1,5})([smhd])')
@@ -176,22 +194,47 @@ def units(params):
     recent = loki('/loki/api/v1/query', {'query': 'sum by (host) (count_over_time({job="integrations/journal"%s}[30m]))'
                                          % (f',host="{host}"' if host else ''), 'time': str(time.time())})
     fresh = {r['metric'].get('host', ''): int(float(r['value'][1])) for r in recent['data']['result']}
+    # Every container that logged is named (Prometheus names them already); only readable ones can be read.
+    containers = {}
+    sel = 'job="integrations/docker"' + (f',host="{host}"' if host else '')
+    for key, query in (('lines', '{%s}' % sel),
+                       ('err', '{%s} | detected_level=~"%s"' % (sel, CONTAINER_LEVELS['err']))):
+        data = loki('/loki/api/v1/query', {
+            'query': f'sum by (host, container) (count_over_time({query}[{window}s]))', 'time': str(time.time())})
+        for r in data['data']['result']:
+            h, c = r['metric'].get('host', ''), r['metric'].get('container', '')
+            row = containers.setdefault(h, {}).setdefault(
+                c, {'lines': 0, 'err': 0, 'readable': c in CONTAINERS.get(h, ())})
+            row[key] = int(float(r['value'][1]))
     return {'since_seconds': window, 'lines_last_30m': {h: fresh.get(h, 0) for h in sorted(out)},
             'silent_30m': sorted(h for h in out if not fresh.get(h)),
-            'hosts': {h: dict(sorted(u.items())) for h, u in sorted(out.items())}}
+            'hosts': {h: dict(sorted(u.items())) for h, u in sorted(out.items())},
+            'containers': {h: dict(sorted(c.items())) for h, c in sorted(containers.items())}}
 
 
 def query(params, unit_required=True):
-    """The LogQL for lines and patterns, built only from validated names and fixed filters."""
-    host, unit = name(params, 'host'), name(params, 'unit', required=unit_required)
+    """The LogQL for lines and patterns, built only from validated names and fixed filters.
+    Returns (host, target, q); target is {'unit': U} for the journal or {'container': C}."""
+    host, container = name(params, 'host'), name(params, 'container', required=False)
+    unit = name(params, 'unit', required=unit_required and not container)
     level, app = params.get('level', [''])[0], params.get('app_level', [''])[0]
     if level and level not in LEVELS:
         raise BadRequest('level: one of ' + ', '.join(LEVELS))
     if app and app not in APP_LEVELS:
         raise BadRequest('app_level: one of ' + ', '.join(APP_LEVELS))
+    if container:
+        if unit:
+            raise BadRequest('unit or container, not both')
+        if level:
+            raise BadRequest('level: journal only; use app_level with container')
+        # 400, not 403: any 403 at the gateway alerts (ProxyBlockedRequest).
+        if container not in CONTAINERS.get(host, ()):
+            raise BadRequest('container: not on the readable list (see readable in units)')
+        q = f'{{job="integrations/docker",host="{host}",container="{container}"}}'
+        return host, {'container': container}, q + (f' | detected_level=~"{CONTAINER_LEVELS[app]}"' if app else '')
     selector = f'job="integrations/journal",host="{host}",' + (f'unit="{unit}"' if unit else 'unit=~".+"')
     q = '{' + selector + (f',level="{level}"' if level else '') + '}' + (f' |~ `{APP_LEVELS[app]}`' if app else '')
-    return host, unit, q
+    return host, {'unit': unit}, q
 
 
 def window_ns(params):
@@ -211,8 +254,13 @@ def window_ns(params):
 def fetch(q, start, end, limit):
     data = loki('/loki/api/v1/query_range', {
         'query': q, 'start': str(start), 'end': str(end), 'limit': str(limit), 'direction': 'backward'})
-    rows = [(int(ts), s['stream'].get('level', ''), s['stream'].get('unit', ''), text)
-            for s in data['data']['result'] for ts, text in s['values']]
+    rows = []
+    for stream in data['data']['result']:
+        m = stream['stream']
+        # A container's level is Loki's guess, and its name stands where the journal has a unit.
+        level, unit = ((m.get('detected_level', ''), m['container']) if 'container' in m
+                       else (m.get('level', ''), m.get('unit', '')))
+        rows += [(int(ts), level, unit, text) for ts, text in stream['values']]
     rows.sort(reverse=True)  # newest first
     return rows
 
@@ -222,7 +270,7 @@ def iso(ns):
 
 
 def lines(params):
-    host, unit, q = query(params)
+    host, target, q = query(params)
     try:
         limit = int(params.get('limit', ['200'])[0])
     except ValueError:
@@ -247,7 +295,7 @@ def lines(params):
         out.append(row)
         oldest = ns
     out.reverse()
-    body = {'host': host, 'unit': unit, 'returned': len(out),
+    body = {'host': host, **target, 'returned': len(out),
             'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': out}
     if more and oldest:
         # Older lines exist in the window: nothing before `oldest` was read.
@@ -276,17 +324,21 @@ def event_of(line):
 
 
 def patterns(params):
-    host, unit, q = query(params, unit_required=False)
+    host, target, q = query(params, unit_required=False)
     mode = params.get('group', ['event'])[0]
     if mode not in ('event', 'shape'):
         raise BadRequest('group: event or shape')
     start, end, clamped = window_ns(params)
     rows = fetch(q, start, end, MAX_SCAN)
     counts = {'shape': 0, 'url': 0, 'entropy': 0, 'tripwire': 0}
-    groups = {}
+    groups, continuation = {}, 0
     for ns, lvl, u, text in rows:
         clean = scrub(text, counts)
         if clean is None:
+            continue
+        # Docker makes one entry of every output line: an indented one is a stack trace's body, not an event.
+        if 'container' in target and clean[:1].isspace():
+            continuation += 1
             continue
         shape = shape_of(clean)
         key = (mode == 'event' and event_of(clean)) or shape
@@ -309,12 +361,14 @@ def patterns(params):
         g['variants'] = len(g.pop('shapes'))
     units_all = {g['unit'] for g in ranked}
     shown = sum(g['count'] for g in top)
-    body = {'host': host, 'unit': unit, 'group': mode, 'scanned': len(rows),
+    body = {'host': host, **target, 'group': mode, 'scanned': len(rows),
             'groups_total': len(groups), 'groups_returned': len(top),
             'lines_omitted': sum(g['count'] for g in ranked) - shown,
             'omitted_units': sorted(units_all - {g['unit'] for g in top}),
             'results_complete': len(top) == len(groups),
             'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': top}
+    if 'container' in target:
+        body['continuation_lines'] = continuation
     if len(rows) >= MAX_SCAN:
         body.update(scan_complete=False, covers_from=iso(rows[-1][0]), next_before=f'{start}.{rows[-1][0]}')
     else:
