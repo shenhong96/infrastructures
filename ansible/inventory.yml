@@ -1,20 +1,15 @@
-# Every machine Ansible manages. Container entries are generated from the real
-# /etc/pve/lxc/*.conf (2026-09-29); `pct` holds each config key exactly as Proxmox has it,
-# except `description` (free-form notes: not managed, never published).
-# Out of scope, never touched: VMs 107 (Home-Assistant), 401 (Windows10). (CT 117 was deleted on 2026-12-11.)
+# pct mirrors each /etc/pve/lxc/*.conf key exactly, except description (never published).
+# VMs 107 (Home-Assistant) and 401 (Windows10) are out of scope: never touch them.
 all:
   vars:
     ansible_user: root
     ansible_port: 2278
-    # Host keys are pinned in known_hosts next to this file (how to regenerate: its header), never
-    # learned on first use. ~/.ssh/known_hosts is not read.
+    # Pinned host keys, never learned on first use; ~/.ssh/known_hosts is not read.
     ansible_ssh_common_args: -o UserKnownHostsFile={{ inventory_dir }}/known_hosts -o StrictHostKeyChecking=yes
   hosts:
     proxmox:
       ansible_host: 192.168.9.152
   children:
-    # The Windows PC with the GPU (not VM 401), over Windows' own OpenSSH server (Tailscale SSH has
-    # no Windows target), as an admin account; cmd is its login shell (sshd default).
     windows_gpu:
       vars:
         ansible_shell_type: cmd # must match sshd DefaultShell
@@ -23,17 +18,12 @@ all:
       hosts:
         gpu_win:
           ansible_host: 100.78.228.112
-    # Roles that run inside a container skip these (e.g. an OS whose Python is too old
-    # for Ansible, 3.9+); their Proxmox config is still managed from the host.
     skip_inside:
       hosts:
-        diag: # no sshd, so no base role; only its own laptop-tagged play, over pct
-    # The machine that runs Komodo Core and its database (the komodo role).
+        diag: # no sshd, so no base role
     komodo:
       hosts:
         apps:
-    # Machines that run the Komodo agent (the periphery role). It is installed and enabled
-    # everywhere, and connects to Core only after enrollment (komodo_enrolled).
     periphery:
       hosts:
         proxmox:
@@ -45,23 +35,16 @@ all:
         monitoring:
         fileserver:
         media:
-    # Machines that join the tailnet (the tailscale role).
     tailscale:
       hosts:
         media:
         apps:
     containers:
-      # Ansible logs in to each container's own sshd (port 2278, root, admin_ssh_pubkey)
-      # with the system ssh, which macOS Local Network privacy lets reach the LAN. That is
-      # about 3x faster per task than `pct exec` (Perl startup on every call).
-      # A new container has no key yet: bootstrap it with `-e container_connection=pct`,
-      # which runs commands through `pct exec` on the host instead (the system nc carries
-      # that SSH connection, as Homebrew's Python is blocked from the LAN). `pct` is
-      # connection_plugins/pct.py: community.proxmox.proxmox_pct_remote plus a quoting fix.
       vars:
         container_connection: ssh
         ansible_connection: "{{ container_connection }}"
         ansible_host: "{{ '192.168.9.152' if container_connection == 'pct' else pct.net0 | regex_search('ip=([0-9.]+)/', '\\1') | first }}"
+        # System nc: macOS Local Network privacy blocks Homebrew's Python from the LAN.
         ansible_paramiko_proxy_command: /usr/bin/nc 192.168.9.152 2278
         proxmox_vmid: '{{ vmid }}'
       hosts:
@@ -97,7 +80,7 @@ all:
             rootfs: ZFS-DATA:104/vm-104-disk-1.raw,size=20G
             swap: '1024'
             unprivileged: '1'
-            # Docker on Ubuntu 24.04 can't start containers here without it (as on apps).
+            # Docker on Ubuntu 24.04 can't start containers here without it.
             lxc.mount.entry: /dev/null sys/module/apparmor/parameters/enabled none bind 0 0
             lxc.apparmor.profile: unconfined
         media:
@@ -194,7 +177,7 @@ all:
             searchdomain: 8.8.8.8
             swap: '4096'
             unprivileged: '1'
-            # Docker on Ubuntu 24.04 can't start containers here without it (as on proxy and apps).
+            # Docker on Ubuntu 24.04 can't start containers here without it.
             lxc.mount.entry: /dev/null sys/module/apparmor/parameters/enabled none bind 0 0
             lxc.apparmor.profile: unconfined
         gitlab:
@@ -220,9 +203,7 @@ all:
             tty: '2'
             unprivileged: '1'
             lxc.apparmor.profile: unconfined
-        # Read-only, redacting gateway to the media apps' APIs for Hermes (spec
-        # 2026-11-25-hermes-homelab-diag-api-design). Laptop only, like control. Stopped
-        # most of the time: the host's diag-wake socket starts it and stops it when idle.
+        # onboot 0: the host's diag-wake socket starts it on demand and stops it when idle.
         diag:
           vmid: 121
           dataset: ZFS-DATA/proxmox-dataset/images/diag
@@ -230,7 +211,7 @@ all:
           pct:
             arch: amd64
             cores: '1'
-            features: nesting=1 # Debian 13's systemd needs it (speed gate 2026-11-25)
+            features: nesting=1 # Debian 13's systemd needs it
             hostname: diag
             memory: '256'
             net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:21,ip=192.168.9.158/24,type=veth
@@ -239,15 +220,14 @@ all:
             rootfs: ZFS-DATA:121/vm-121-disk-0.raw,size=4G
             swap: '128'
             unprivileged: '1'
-        # Semaphore and its runner (deploy-from-anywhere plan 2). Laptop only: a merge's
-        # Ansible runs with --limit all:!proxmox:!control:!diag, and nothing deploys stacks here.
+        # Laptop only: a merge's Ansible never runs here, and no stacks deploy here.
         control:
           vmid: 120
           dataset: ZFS-DATA/proxmox-dataset/images/control
           pct:
             arch: amd64
             cores: '2'
-            features: keyctl=1,nesting=1 # Komodo Core's Docker joins later (isolation step 4)
+            features: keyctl=1,nesting=1
             hostname: Control
             memory: '2048'
             net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:01,ip=192.168.9.161/24,type=veth
@@ -256,9 +236,7 @@ all:
             rootfs: ZFS-DATA:120/vm-120-disk-0.raw,size=16G
             swap: '512'
             unprivileged: '1'
-        # Prometheus, Loki, Grafana, Alertmanager and Scrutiny's web side, moved off the host
-        # (plan 2026-12-10-monitoring-off-proxmox-host): the host publishes no Docker ports.
-        # mp0 is the same path inside, so the data stays where it was.
+        # mp0 is the same path inside as on the host: the data lives there.
         monitoring:
           vmid: 122
           dataset: ZFS-DATA/proxmox-dataset/images/monitoring
@@ -275,6 +253,6 @@ all:
             rootfs: ZFS-DATA:122/vm-122-disk-0.raw,size=16G
             swap: '1024'
             unprivileged: '1'
-            # Docker on Ubuntu 24.04 can't start containers here without it (as on proxy and apps).
+            # Docker on Ubuntu 24.04 can't start containers here without it.
             lxc.mount.entry: /dev/null sys/module/apparmor/parameters/enabled none bind 0 0
             lxc.apparmor.profile: unconfined

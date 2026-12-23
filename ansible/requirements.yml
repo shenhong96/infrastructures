@@ -1,9 +1,9 @@
 collections:
   - name: community.sops
-    version: "2.4.0" # requires ansible-core >= 2.15; checked with 2.20.1
+    version: "2.4.0"
   - name: community.proxmox
-    version: "2.0.0" # proxmox_pct_remote: reach containers through the host; needs paramiko
+    version: "2.0.0"
   - name: ansible.windows
-    version: "3.6.1" # the qwen_tts role: win_package, win_powershell, win_command
+    version: "3.6.1"
   - name: community.windows
-    version: "3.2.0" # the qwen_tts role: win_scheduled_task, win_firewall_rule
+    version: "3.2.0"
