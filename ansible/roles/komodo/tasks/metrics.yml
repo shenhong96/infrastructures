@@ -1,10 +1,4 @@
-# komodo-exporter's Komodo user (stacks/monitoring-server): a service user that can read servers,
-# stacks, procedures and syncs, nothing else (no Logs, Inspect or Terminal). Read still shows stack
-# config and deploy logs, so its key goes to the monitoring machine only, never to Hermes.
-# Ansible makes no key: the owner makes it in Komodo (Settings, Users, metrics) and keeps it in
-# ansible/host_vars/monitoring/secrets.sops.yml, as a secret_files_b64 entry that the base role
-# writes to /opt/komodo-exporter/creds/key.json (mode 0400, owner 65534, the image's user), holding
-# {"key": "...", "secret": "..."}.
+# Read still shows stack config and deploy logs: this user's key goes to monitoring only, never to Hermes.
 
 - name: Komodo's users
   ansible.builtin.include_tasks: api.yml
@@ -33,8 +27,7 @@
   ansible.builtin.set_fact:
     komodo_metrics_id: "{{ komodo_metrics._id['$oid'] if komodo_metrics._id is mapping else komodo_metrics._id }}"
 
-# Komodo 2.2's User: config is {"type": "Local" | "Google" | "Github" | "Oidc" | "Service", "data": ...}.
-# A person who took the name would get the permissions, so only a service user does.
+# A person who took the name would get these permissions, so only a service user does.
 - name: The exporter's user is a service user
   ansible.builtin.assert:
     that: (komodo_metrics.config | default({})).type | default('') == 'Service'

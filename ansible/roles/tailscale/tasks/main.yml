@@ -1,8 +1,3 @@
-# Tailscale adopted as found on the media and apps containers: package, apt source,
-# service, node prefs (`tailscale set`), media's serve config, apps' forwarding sysctl.
-# Not managed: /var/lib/tailscale (the node's identity; a CT dump restores it) and
-# /etc/default/tailscaled (stock). The role never logs in: no `tailscale up`, no auth key.
-
 # ponytail: the apt source is a per-machine file, byte for byte as found (tailscale.list.media,
 # .apps). apps' says `focal` on a jammy machine, a leftover of an in-place upgrade; it stays
 # until a dedicated run moves it to jammy (and deletes the stray tailscale.list.distUpgrade).
@@ -31,13 +26,12 @@
     update_cache: true
   when: (tailscale_apt_source is changed or tailscale_apt_keyring is changed) and not ansible_check_mode
 
-# No version pin and no hold: whatever is installed stays; upgrades are run by hand.
+# No pin or hold on purpose; upgrades are run by hand.
 - name: Tailscale package
   ansible.builtin.apt:
     name: tailscale
     state: present
 
-# A subnet router or exit node needs IP forwarding.
 - name: Forwarding sysctl
   ansible.builtin.copy:
     src: 99-tailscale.conf
@@ -58,7 +52,7 @@
 - name: Tailscale status
   ansible.builtin.command: tailscale status --json
   register: tailscale_status
-  check_mode: false # read-only
+  check_mode: false
   changed_when: false
   failed_when: false
   no_log: true
@@ -68,8 +62,7 @@
     tailscale_backend_state: "{{ (tailscale_status.stdout | default('{}', true) | from_json).BackendState | default('unknown') }}"
   no_log: true
 
-# Joining is manual on purpose: no credentials are stored, and both nodes are user-owned
-# with key expiry off.
+# Joining is manual on purpose: no Tailscale credential is stored.
 - name: Machine is on the tailnet
   ansible.builtin.fail:
     msg: >-
@@ -79,20 +72,18 @@
       machine to {{ tailscale_machine_name }}.
   when: tailscale_backend_state != 'Running'
 
-# Supported prefs (the field names of `tailscale debug prefs`); add a flag below to add one.
 - name: Only prefs the role can set
   ansible.builtin.assert:
     that: tailscale_prefs.keys() | list | difference(['Hostname', 'CorpDNS', 'NoStatefulFiltering', 'AdvertiseRoutes']) | length == 0
     quiet: true
 
-# The debug prefs output holds the node's private keys: no_log, and only the declared
-# fields are compared. Route order is not stable, so routes are compared sorted.
+# The prefs output holds private keys (no_log); route order is unstable, so compare sorted.
 - name: Prefs match the repo
   ansible.builtin.command: tailscale debug prefs
   vars:
     tailscale_live: "{{ tailscale_prefs_live.stdout | from_json | dict2items | selectattr('key', 'in', tailscale_prefs) | items2dict }}"
   register: tailscale_prefs_live
-  check_mode: false # read-only
+  check_mode: false
   changed_when: >-
     (tailscale_live | dict2items | rejectattr('key', 'eq', 'AdvertiseRoutes') | items2dict)
     != (tailscale_prefs | dict2items | rejectattr('key', 'eq', 'AdvertiseRoutes') | items2dict)
@@ -100,8 +91,6 @@
     != (tailscale_prefs.AdvertiseRoutes | default([], true) | sort)
   no_log: true
 
-# An exit node is 0.0.0.0/0 and ::/0 among the advertised routes; `stateful-filtering`
-# is the opposite of NoStatefulFiltering. Verified against `tailscale set --help` on 1.90.8 and 1.102.4.
 - name: Set the prefs that differ
   ansible.builtin.command:
     argv: "{{ ['tailscale', 'set'] + tailscale_flags }}"
@@ -117,8 +106,7 @@
   when: tailscale_prefs_live is changed and not ansible_check_mode
   changed_when: true
 
-# Serve config lives in tailscaled's state, not a file. The name in Web is the machine's
-# MagicDNS name, so only the port and the proxy target are compared.
+# Web is keyed by the MagicDNS name, so only the port and proxy target are compared.
 - name: Serve config
   when: tailscale_serve_proxy is defined
   block:
@@ -127,7 +115,7 @@
       vars:
         tailscale_serve_live: "{{ tailscale_serve_status.stdout | from_json }}"
       register: tailscale_serve_status
-      check_mode: false # read-only
+      check_mode: false
       changed_when: >-
         (tailscale_serve_live.TCP | default({})) != {'443': {'HTTPS': true}}
         or (tailscale_serve_live.Web | default({}) | dict2items | map(attribute='value.Handlers') | list)

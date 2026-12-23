@@ -1,18 +1,5 @@
 #!/bin/bash
-# Pre-deploy step of a Komodo stack (installed by roles/periphery), next to komodo-decrypt-env. Run in the stack's folder:
-#   komodo-decrypt-files [-m 0600|0640|0644] dir/name.sops.yaml [other/file.sops.yaml ...]
-# For whole config files that must not sit in a public repo in clear (names and keys would leak): each file
-# is an opaque SOPS blob made with  sops --input-type binary --output-type yaml  (a single `data: ENC[..]`).
-# Every blob is decrypted to .decrypted/<same path without ".sops">, so dir/name.sops.yaml -> .decrypted/dir/name.yaml.
-# The stack's compose file bind-mounts those files (read-only) where the app wants them.
-#   * List every blob of the stack in ONE call: the whole .decrypted folder is replaced each time.
-#   * .decrypted is root-only (0700) whatever the file mode; -m 0644 only lets the container's user read its own file.
-#   * Also writes files.env (not secret): BLOBS_<FOLDER>_SHA=<sha256 over the encrypted blobs in that folder>.
-#     A compose label ${BLOBS_<FOLDER>_SHA} on the service makes a changed blob change the container's config, so
-#     `docker compose up -d` recreates it (a plain bind of a replaced file would keep the old inode).
-# Fails closed: if anything can't be decrypted, .decrypted and files.env are removed and the exit code stops
-# the deploy. Never prints a value: output is a count, a failure message names the file, nothing else.
-# Komodo logs this command's output in the update, so keep it that way.
+# Fails closed and never prints a value (Komodo logs this output). Name every blob of a stack in one call.
 set -u
 umask 077
 export PATH=/usr/local/bin:/usr/bin:/bin
@@ -41,7 +28,7 @@ drop() { rm -rf -- "$OUT" files.env; }
 dups=$(printf '%s\n' "$@" | LC_ALL=C sort | uniq -d)
 [ -z "$dups" ] || fail "a file is named twice"
 for src in "$@"; do
-  # plain relative path, no dots in front of a component (so no .. and no hidden names), ends in .sops.yaml
+  # No path component may start with a dot: blocks .. and hidden names.
   [[ "$src" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*){0,3}$ ]] || fail "bad file name"
   case "$src" in *.sops.yaml) ;; *) fail "$src is not a .sops.yaml file" ;; esac
   [ -f "$src" ] && [ ! -L "$src" ] || fail "$src is missing"
@@ -62,7 +49,6 @@ for src in "$@"; do
   n=$((n + 1))
 done
 
-# the stamp file: one variable per top-level folder of the blobs (hash over the sorted "path hash" lines of that folder)
 : >"$work/files.env"
 for top in $(printf '%s' "$stamps" | cut -d' ' -f1 | LC_ALL=C sort -u); do
   var=$(printf '%s' "$top" | tr 'a-z./-' 'A-Z___')
@@ -70,7 +56,6 @@ for top in $(printf '%s' "$stamps" | cut -d' ' -f1 | LC_ALL=C sort -u); do
   printf 'BLOBS_%s_SHA=%s\n' "$var" "$h" >>"$work/files.env"
 done
 
-# swap in: old folder out of the way, new one in; any failure leaves nothing behind
 rm -rf -- "$OUT.old"
 { [ ! -e "$OUT" ] || mv -- "$OUT" "$OUT.old"; } && mv -- "$work/out" "$OUT" && mv -f -- "$work/files.env" ./files.env || { drop; rm -rf -- "$OUT.old"; fail "cannot place the decrypted files"; }
 rm -rf -- "$OUT.old"

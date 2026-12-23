@@ -1,7 +1,3 @@
-# Recovery gate, the backstop (the structure is the real control: the main sync is not told
-# about komodo/procedures.toml, and a restore skips the Procedure and Action collections).
-# While the automation sync doesn't exist, nothing may be scheduled. If something is, it is
-# switched off and the run fails: a procedure got in through some other file.
 - name: Syncs as Core has them
   ansible.builtin.include_tasks: api.yml
   vars:

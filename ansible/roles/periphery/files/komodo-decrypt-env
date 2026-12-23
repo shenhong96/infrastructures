@@ -1,10 +1,5 @@
 #!/bin/bash
-# Pre-deploy step of a Komodo stack (installed by roles/periphery). Run in the stack's folder:
-#   komodo-decrypt-env secrets.sops.env [other.sops.env ...]
-# decrypts each NAME.sops.env into NAME.env, readable by root only. Fails closed: if anything
-# can't be decrypted, no NAME.env is left behind and the exit code stops the deploy.
-# Never prints a value: a failure message names the file, nothing else. Komodo logs this
-# command's output in the update, so keep it that way.
+# Fails closed and never prints a value: Komodo logs this output.
 set -u
 umask 077
 export PATH=/usr/local/bin:/usr/bin:/bin

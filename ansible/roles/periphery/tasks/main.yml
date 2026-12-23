@@ -1,10 +1,3 @@
-# Komodo Periphery, the agent Core deploys through: a pinned binary under systemd, as root
-# (it needs the Docker socket). Installed and enabled on every machine in the periphery
-# group, but it connects to no Core until komodo_enrolled is true (Phase 3 step 2).
-# Not managed: /etc/komodo/keys/periphery.key and .pub (the agent's identity: the agent
-# makes them on first start, a CT dump keeps them), /etc/komodo/stacks (Komodo's clones, which
-# also hold the decrypted secrets.env files, root-only, until the next deploy replaces them).
-
 - name: Git (Komodo clones the repo with it)
   ansible.builtin.apt:
     name: git
@@ -23,13 +16,12 @@
     - {path: /etc/komodo, mode: "0755"}
     - {path: /etc/komodo/keys, mode: "0700"}
 
-# The checksum is checked after the download; a changed version and hash replace the binary.
 - name: Periphery binary
   ansible.builtin.get_url:
     url: "{{ periphery_url }}"
     dest: /usr/local/bin/periphery
     checksum: sha256:{{ periphery_sha256 }}
-    timeout: 120 # the default 10 s timed out on CT 122 (the binary took about 18 s)
+    timeout: 120 # the default 10 s is too short for this download
     owner: root
     group: root
     mode: "0755"
@@ -45,9 +37,7 @@
     group: root
     mode: "0755"
 
-# Secret-safe deploys (Phase 3 step 3). The lab key opens the app secrets (stacks/*/*.sops.*,
-# never Komodo's or a machine's own); each stack's pre-deploy step runs komodo-decrypt-env, and its
-# `docker compose config` output goes through komodo-redact-config before Core stores it.
+# The lab key opens app secrets under stacks/, never Komodo's or a machine's own.
 - name: Lab key folder
   ansible.builtin.file:
     path: /etc/komodo/sops
@@ -87,10 +77,6 @@
     mode: "0600"
   notify: Restart periphery
 
-# The trust half of enrollment: what this agent accepts as Core. Written from Core's own key
-# file, only if missing. A different file already here means Core's key changed (lost keys,
-# or a restore): stop, so nobody ends up trusting a key by accident. -e komodo_replace_core_key=true
-# is the deliberate replacement.
 - name: Core's public key, as this agent trusts it
   when: komodo_enrolled | bool
   block:
@@ -132,7 +118,6 @@
   register: periphery_unit
   notify: Restart periphery
 
-# A new or changed unit file needs a reload before the service module can see it (not in --check).
 - name: Reload systemd for the unit
   ansible.builtin.systemd:
     daemon_reload: true
@@ -145,17 +130,15 @@
     state: started
   when: not (periphery_unit is changed and ansible_check_mode) # the unit isn't there yet in --check
 
-# The first start makes the keys, then (not enrolled) exits.
 - name: The agent's keys exist
   ansible.builtin.wait_for:
     path: /etc/komodo/keys/periphery.pub
     timeout: 30
   when: not ansible_check_mode
 
-# Never a listener on :8120, enrolled or not.
 - name: No Periphery listener
   ansible.builtin.command: ss -H -ltnp 'sport = :8120'
   register: periphery_listen
-  check_mode: false # read-only
+  check_mode: false
   changed_when: false
   failed_when: "'periphery' in periphery_listen.stdout"

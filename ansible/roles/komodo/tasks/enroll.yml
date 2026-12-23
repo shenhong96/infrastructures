@@ -1,6 +1,4 @@
-# Core's half of enrollment: it trusts exactly the key Ansible read from each agent, over
-# the same channel it installs them through; a key an agent offers by itself is never
-# approved. The servers themselves come from the sync (komodo/servers.toml).
+# Trust only the keys Ansible reads from each agent; never approve a key an agent offers.
 - name: Servers as Core has them
   ansible.builtin.include_tasks: api.yml
   vars:
