@@ -1,10 +1,5 @@
-# Locals block to handle dynamic Cloudflare expression creation
 locals {
-  # If allowed_countries = ["MY", "SG"],
-  # countries will be ["ip.geoip.country ne \"MY\"", "ip.geoip.country ne \"SG\""]
-  countries = [for c in var.allowed_countries : "ip.geoip.country ne \"${c}\""]
-  # Eg, "ip.geoip.country ne \"MY\" and ip.geoip.country ne \"SG\""
-  # https://developers.cloudflare.com/ruleset-engine/rules-language/
+  countries          = [for c in var.allowed_countries : "ip.geoip.country ne \"${c}\""]
   geoblock_whitelist = "(${join(" and ", local.countries)})"
 }
 
@@ -13,8 +8,7 @@ resource "cloudflare_ruleset" "geoblock" {
   name    = "default"
   phase   = "http_request_firewall_custom"
   zone_id = var.zone_id
-  # scrape MCP rules must precede the skip below: a matching skip ends
-  # evaluation of this ruleset, so later rules would never see scrape traffic.
+  # The scrape rules must stay above the skip: a matching skip ends evaluation of this ruleset.
   rules = [
     {
       action      = "block"
@@ -49,9 +43,6 @@ resource "cloudflare_ruleset" "geoblock" {
   ]
 }
 
-# DNS records, formerly module "dns" (app.terraform.io/ahlooii/dns/cloudflare 2.0.3),
-# inlined because that module is v4-only. Same for_each keys ("<name>-<value>"), so
-# the moved block below carries every instance over without recreating it.
 locals {
   dns_map_of_records = {
     "${var.primary}" = [
@@ -96,12 +87,11 @@ locals {
 resource "cloudflare_dns_record" "dns" {
   for_each = { for rec in local.dns_records : "${rec.name}-${rec.value}" => rec }
 
-  zone_id = var.zone_id
-  # v5 stores fully qualified names; the for_each key keeps the short one.
+  zone_id  = var.zone_id
   name     = each.value.name == "@" || each.value.name == var.zone ? var.zone : "${each.value.name}.${var.zone}"
   content  = each.value.value
   type     = each.value.type
-  ttl      = 1 # automatic; live value (the module passed ttl = null)
+  ttl      = 1 # automatic
   proxied  = each.value.proxied
   priority = each.value.priority
 }
@@ -111,7 +101,6 @@ moved {
   to   = cloudflare_dns_record.dns
 }
 
-# Cloudflare Access — protect SSH tunnel with service token auth
 resource "cloudflare_zero_trust_access_service_token" "tunnel_ssh" {
   account_id = var.account_id
   name       = "tunnel-ssh"
@@ -122,8 +111,6 @@ moved {
   to   = cloudflare_zero_trust_access_service_token.tunnel_ssh
 }
 
-# v4 app-scoped policies can't be moved to v5 (account-level only), so each app
-# carries its policy inline. The old entries leave state by `terraform state rm`.
 resource "cloudflare_zero_trust_access_application" "g" {
   zone_id                   = var.zone_id
   name                      = "g-ssh-tunnel"
@@ -161,8 +148,6 @@ output "access_client_secret" {
   sensitive   = true
 }
 
-# Cloudflare Tunnel — oracle_account_one
-# SSH:  cloudflared access ssh --hostname g.ahlooii.com
 resource "random_id" "tunnel_secret_oracle_account_one" {
   byte_length = 32
 }
@@ -179,8 +164,6 @@ moved {
   to   = cloudflare_zero_trust_tunnel_cloudflared.oracle_account_one
 }
 
-# No MoveState for tunnel config: the v4 entry leaves state by `terraform state rm`
-# and v5 writes the same config again (identical ingress, not a tunnel recreate).
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "oracle_account_one" {
   account_id = var.account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.oracle_account_one.id
@@ -337,5 +320,3 @@ output "tunnel_token_oracle_account_one" {
   }))
   sensitive = true
 }
-
-# kasm Access app: deliberately left out of code (live in the dashboard only).
