@@ -41,9 +41,9 @@ CODE_DIRS = ("library", "module_utils")  # and any *_plugins folder: code Ansibl
 # Compose: only the keys in use today. Anything else (volumes_from, post_start, pid: container:..,
 # extends, ...) needs a policy change first.
 SERVICE_KEYS = {
-    "build", "cap_add", "command", "container_name", "depends_on", "devices", "env_file", "environment",
-    "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "logging", "networks", "ports",
-    "privileged", "restart", "secrets", "security_opt", "shm_size", "stop_grace_period", "user",
+    "build", "cap_add", "cap_drop", "command", "cpus", "container_name", "depends_on", "devices", "env_file", "environment",
+    "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "logging", "mem_limit", "networks", "pids_limit",
+    "ports", "privileged", "read_only", "restart", "secrets", "security_opt", "shm_size", "stop_grace_period", "user",
     "volumes", "working_dir",
 }
 TOP_KEYS = {"version", "name", "services", "volumes", "secrets", "networks", "configs"}  # and x-* blocks
