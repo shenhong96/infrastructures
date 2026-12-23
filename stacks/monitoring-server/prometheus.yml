@@ -82,6 +82,39 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
+  # The app ports published on the VPN CT (118). A container left in the old network namespace after `vpn`
+  # restarts still runs, so cAdvisor reports nothing; only its port stops answering.
+  - job_name: "vpn-ports"
+    metrics_path: /probe
+    params: {module: [tcp_connect]}
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["192.168.9.156:8080"]
+        labels: {service: qbittorrent}
+      - targets: ["192.168.9.156:8081"]
+        labels: {service: qui}
+      - targets: ["192.168.9.156:8989"]
+        labels: {service: sonarr}
+      - targets: ["192.168.9.156:7878"]
+        labels: {service: radarr}
+      - targets: ["192.168.9.156:9696"]
+        labels: {service: prowlarr}
+      - targets: ["192.168.9.156:6767"]
+        labels: {service: bazarr}
+      - targets: ["192.168.9.156:5055"]
+        labels: {service: seerr}
+      - targets: ["192.168.9.156:9117"]
+        labels: {service: jackett}
+      - targets: ["192.168.9.156:8191"]
+        labels: {service: flaresolverr}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
   # Internal service readiness is independent of LAN publication and writer delivery.
   - job_name: monitoring-ready
     metrics_path: /probe
