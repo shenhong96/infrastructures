@@ -255,3 +255,235 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}
+  # disk-health: SMART
+  - name: pending sectors alert after an hour and clear; a clean disk stays quiet
+    interval: 1m
+    input_series:
+      - series: 'smart_pending_sectors{disk="d1",host="proxmox"}'
+        values: '8x89 0x40'
+      - series: 'smart_offline_uncorrectable{disk="d1",host="proxmox"}'
+        values: '8x89 0x40'
+      - series: 'smart_pending_sectors{disk="d2",host="proxmox"}'
+        values: '0x129'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SmartPendingSectors
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: SmartPendingSectors
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1 has pending or uncorrectable sectors"}
+      - eval_time: 100m
+        alertname: SmartPendingSectors
+        exp_alerts: []
+  - name: failed health, reallocated sectors, new CRC and media errors and wear alert; old counts don't
+    interval: 1m
+    input_series:
+      - series: 'smart_healthy{disk="d1",host="proxmox"}'
+        values: '0x90'
+      - series: 'smart_healthy{disk="d2",host="proxmox"}'
+        values: '1x90'
+      - series: 'smart_reallocated_sectors{disk="d1",host="proxmox"}'
+        values: '4x90'
+      - series: 'smart_udma_crc_errors{disk="d1",host="proxmox"}'
+        values: '2x10 5x80'
+      - series: 'smart_udma_crc_errors{disk="d2",host="proxmox"}'
+        values: '7x90'
+      - series: 'smart_nvme_critical_warning{disk="cache",host="proxmox"}'
+        values: '0x90'
+      - series: 'smart_nvme_media_errors{disk="cache",host="proxmox"}'
+        values: '0x10 1x80'
+      - series: 'smart_nvme_percentage_used{disk="zfs-data",host="proxmox"}'
+        values: '80x90'
+      - series: 'smart_nvme_percentage_used{disk="rpool",host="proxmox"}'
+        values: '79x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SmartHealthFailed
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "SMART health check failed on d1"}
+      - eval_time: 70m
+        alertname: SmartReallocatedSectors
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1 has reallocated sectors"}
+      - eval_time: 30m
+        alertname: SmartCrcErrors
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1: new interface CRC errors in 24h, check the cable"}
+      - eval_time: 30m
+        alertname: SmartNvmeError
+        exp_alerts:
+          - exp_labels: {disk: cache, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "cache: NVMe critical warning or new media errors"}
+      - eval_time: 70m
+        alertname: SmartNvmeWear
+        exp_alerts:
+          - exp_labels: {disk: zfs-data, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "zfs-data has used 80% or more of its rated endurance"}
+  - name: the temperature limit depends on the kind of disk
+    interval: 1m
+    input_series:
+      - series: 'smart_disk_info{disk="d1",device="sda",host="proxmox"}'
+        values: '1x40'
+      - series: 'smart_disk_info{disk="d2",device="sdb",host="proxmox"}'
+        values: '1x40'
+      - series: 'smart_disk_info{disk="cache",device="nvme1n1",host="proxmox"}'
+        values: '1x40'
+      - series: 'smart_disk_info{disk="rpool",device="nvme0n1",host="proxmox"}'
+        values: '1x40'
+      - series: 'smart_temperature_celsius{disk="d1",host="proxmox"}'
+        values: '56x40'
+      - series: 'smart_temperature_celsius{disk="d2",host="proxmox"}'
+        values: '55x40'
+      - series: 'smart_temperature_celsius{disk="cache",host="proxmox"}'
+        values: '60x40'
+      - series: 'smart_temperature_celsius{disk="rpool",host="proxmox"}'
+        values: '76x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SmartTemperatureHigh
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1 is running hot"}
+          - exp_labels: {disk: rpool, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "rpool is running hot"}
+  - name: a stale SMART collector and an unread disk alert
+    interval: 1m
+    input_series:
+      - series: 'smart_collector_last_run_timestamp_seconds{host="proxmox"}'
+        values: '0x200'
+      - series: 'smart_collect_success{disk="d1",host="proxmox"}'
+        values: '0x200'
+      - series: 'smart_collect_success{disk="d2",host="proxmox"}'
+        values: '1x200'
+      # read 9 days before the test starts
+      - series: 'smart_last_read_timestamp_seconds{disk="d3",host="proxmox"}'
+        values: '-777600x200'
+      - series: 'smart_last_read_timestamp_seconds{disk="d2",host="proxmox"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: SmartCollectorStale
+        exp_alerts: []
+      - eval_time: 135m
+        alertname: SmartCollectorStale
+        exp_alerts:
+          - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "No SMART collection for two hours"}
+      - eval_time: 190m
+        alertname: SmartDiskUnread
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1 cannot be read, or has not been for 8 days"}
+          - exp_labels: {disk: d3, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d3 cannot be read, or has not been for 8 days"}
+  - name: a disk that stops being reported alerts; so does a collector that never ran
+    interval: 1m
+    input_series:
+      - series: 'smart_disk_info{disk="d1",device="sda",host="proxmox"}'
+        values: '1x10 stale'
+      - series: 'smart_disk_info{disk="d2",device="sdb",host="proxmox"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SmartDiskMissing
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: SmartDiskMissing
+        exp_alerts:
+          - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1 was reported in the last 24h and is gone"}
+      - eval_time: 11m
+        alertname: SmartCollectorStale
+        exp_alerts:
+          - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "No SMART collection for two hours"}
+  # disk-health: ZFS
+  - name: a pool that is not online alerts; an online one doesn't
+    interval: 1m
+    input_series:
+      - series: 'node_zfs_zpool_state{state="online",zpool="rpool",host="proxmox"}'
+        values: '1x20'
+      - series: 'node_zfs_zpool_state{state="online",zpool="ZFS-DATA",host="proxmox"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ZfsPoolNotOnline
+        exp_alerts:
+          - exp_labels: {state: online, zpool: ZFS-DATA, host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool ZFS-DATA is not online"}
+  - name: vdev errors, a scrub repair and capacity over 80% alert; clean pools and 79% don't
+    interval: 1m
+    input_series:
+      - series: 'zfs_vdev_errors{pool="ZFS-DATA",vdev="disk0",type="checksum",host="proxmox"}'
+        values: '2x40'
+      - series: 'zfs_vdev_errors{pool="ZFS-DATA",vdev="root",type="checksum",host="proxmox"}'
+        values: '2x40'
+      - series: 'zfs_vdev_errors{pool="rpool",vdev="root",type="read",host="proxmox"}'
+        values: '0x40'
+      - series: 'zfs_pool_data_errors{pool="rpool",host="proxmox"}'
+        values: '0x40'
+      - series: 'zfs_pool_last_scrub_errors{pool="rpool",host="proxmox"}'
+        values: '0x40'
+      - series: 'zfs_pool_last_scrub_repaired_bytes{pool="rpool",host="proxmox"}'
+        values: '0x40'
+      - series: 'zfs_pool_last_scrub_repaired_bytes{pool="tank",host="proxmox"}'
+        values: '4096x40'
+      - series: 'zfs_pool_capacity_ratio{pool="ZFS-DATA",host="proxmox"}'
+        values: '0.81x40'
+      - series: 'zfs_pool_capacity_ratio{pool="rpool",host="proxmox"}'
+        values: '0.79x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ZfsErrors
+        exp_alerts:
+          - exp_labels: {pool: ZFS-DATA, host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool ZFS-DATA has errors, or its last scrub repaired data"}
+          - exp_labels: {pool: tank, host: proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool tank has errors, or its last scrub repaired data"}
+      - eval_time: 29m
+        alertname: ZfsPoolCapacityHigh
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: ZfsPoolCapacityHigh
+        exp_alerts:
+          - exp_labels: {pool: ZFS-DATA, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool ZFS-DATA is over 80% full"}
+  - name: a scrub 41 days old or never seen is overdue; 39 days is not
+    interval: 5m
+    input_series:
+      # last scrub 38 and 40 days before the test starts, evaluated 25 h in
+      - series: 'zfs_pool_last_scrub_timestamp_seconds{pool="rpool",host="proxmox"}'
+        values: '-3283200x320'
+      - series: 'zfs_pool_last_scrub_timestamp_seconds{pool="ZFS-DATA",host="proxmox"}'
+        values: '-3456000x320'
+      - series: 'zfs_pool_capacity_ratio{pool="rpool",host="proxmox"}'
+        values: '0.08x320'
+      - series: 'zfs_pool_capacity_ratio{pool="tank",host="proxmox"}'
+        values: '0.5x320'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: ZfsScrubOverdue
+        exp_alerts:
+          - exp_labels: {pool: ZFS-DATA, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool ZFS-DATA has had no finished scrub for 40 days"}
+          - exp_labels: {pool: tank, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool tank has had no finished scrub for 40 days"}
+  - name: a ZFS textfile older than half an hour alerts
+    interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/host/var/lib/node_exporter/textfile/zfs-pool.prom",host="proxmox"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ZfsCollectorStale
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: ZfsCollectorStale
+        exp_alerts:
+          - exp_labels: {file: /host/var/lib/node_exporter/textfile/zfs-pool.prom, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: zfs}
+            exp_annotations: {summary: "ZFS pool numbers are stale or missing"}

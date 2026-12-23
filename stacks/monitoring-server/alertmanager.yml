@@ -34,6 +34,9 @@ inhibit_rules:
   # (OOM, memory) and guest telemetry come from other sources and must still fire.
   - source_matchers: ['alertname="HostTelemetryLost"']
     target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing"']
+  # SMART and ZFS numbers come from node-exporter too: these rules' absent() branches fire with it.
+  - source_matchers: ['alertname="HostTelemetryLost"']
+    target_matchers: ['alertname=~"SmartCollectorStale|SmartDiskMissing|ZfsCollectorStale|ZfsPoolNotOnline"']
   # The Lxc* alerts come from lxc-cpu on the host, not the guest's Alloy, so they stay live.
   - source_matchers: ['alertname="GuestTelemetryLost"']
     target_matchers: ['parent_host="proxmox"', 'alertname!~"GuestTelemetryLost|Lxc.+"']

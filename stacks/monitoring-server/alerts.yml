@@ -195,3 +195,96 @@ groups:
         annotations: {summary: "Komodo Mongo probe failed"}
       # Owner must configure an authenticated, read-only komodo-mongo probe;
       # no Mongo health metric or verified probe is exported yet.
+
+  # Disks and ZFS pools on the host (smart_prom.py and zfs_prom.py in roles/proxmox_host, node-exporter
+  # textfile; the pool state is node-exporter's own). Merge deploys these, but the collectors need a laptop
+  # run of --tags host_monitoring first.
+  - name: disk-health
+    rules:
+      - alert: SmartHealthFailed
+        expr: smart_healthy == 0
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "SMART health check failed on {{ $labels.disk }}"}
+      - alert: SmartPendingSectors
+        expr: smart_pending_sectors > 0 or smart_offline_uncorrectable > 0
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} has pending or uncorrectable sectors"}
+      - alert: SmartReallocatedSectors
+        expr: smart_reallocated_sectors > 0
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} has reallocated sectors"}
+      - alert: SmartCrcErrors
+        expr: delta(smart_udma_crc_errors[24h]) > 0
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }}: new interface CRC errors in 24h, check the cable"}
+      - alert: SmartNvmeError
+        expr: smart_nvme_critical_warning > 0 or delta(smart_nvme_media_errors[24h]) > 0
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }}: NVMe critical warning or new media errors"}
+      - alert: SmartNvmeWear
+        expr: smart_nvme_percentage_used >= 80
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} has used 80% or more of its rated endurance"}
+      - alert: SmartTemperatureHigh
+        expr: |
+          (smart_temperature_celsius > 55 and on (disk) smart_disk_info{device=~"sd.*"}) or
+          (smart_temperature_celsius > 75 and on (disk) smart_disk_info{device=~"nvme.*"})
+        for: 30m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} is running hot"}
+      - alert: SmartCollectorStale
+        expr: time() - smart_collector_last_run_timestamp_seconds > 7200 or absent(smart_collector_last_run_timestamp_seconds)
+        for: 10m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "No SMART collection for two hours"}
+      - alert: SmartDiskUnread
+        expr: smart_collect_success == 0 or time() - smart_last_read_timestamp_seconds > 8 * 86400
+        for: 3h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} cannot be read, or has not been for 8 days"}
+      - alert: SmartDiskMissing
+        expr: count by (disk) (last_over_time(smart_disk_info[24h])) unless count by (disk) (smart_disk_info)
+        for: 30m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+        annotations: {summary: "{{ $labels.disk }} was reported in the last 24h and is gone"}
+      - alert: ZfsPoolNotOnline
+        expr: |
+          node_zfs_zpool_state{state="online"} == 0 or
+          absent(node_zfs_zpool_state{state="online",zpool="rpool"}) or
+          absent(node_zfs_zpool_state{state="online",zpool="ZFS-DATA"})
+        for: 5m
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.zpool }} is not online"}
+      # One alert per pool. A repair with no error left still means a bad copy was found.
+      - alert: ZfsErrors
+        expr: |
+          sum by (pool) (zfs_vdev_errors) > 0 or
+          max by (pool) (zfs_pool_data_errors) > 0 or
+          max by (pool) (zfs_pool_last_scrub_errors) > 0 or
+          max by (pool) (zfs_pool_last_scrub_repaired_bytes) > 0
+        for: 5m
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.pool }} has errors, or its last scrub repaired data"}
+      # Scrubs run on the second Sunday of the month: at most 35 days apart.
+      - alert: ZfsScrubOverdue
+        expr: |
+          time() - zfs_pool_last_scrub_timestamp_seconds > 40 * 86400 or
+          (zfs_pool_capacity_ratio unless on (pool) zfs_pool_last_scrub_timestamp_seconds)
+        for: 24h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.pool }} has had no finished scrub for 40 days"}
+      - alert: ZfsPoolCapacityHigh
+        expr: zfs_pool_capacity_ratio > 0.80
+        for: 30m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool {{ $labels.pool }} is over 80% full"}
+      - alert: ZfsCollectorStale
+        expr: |
+          time() - node_textfile_mtime_seconds{file=~".*/zfs-pool.prom"} > 1800 or
+          absent(node_textfile_mtime_seconds{file=~".*/zfs-pool.prom"})
+        for: 10m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
+        annotations: {summary: "ZFS pool numbers are stale or missing"}
