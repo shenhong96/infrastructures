@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# Blocks any commit that could publish a secret; this repo is public.
-# Checks the staged copy of each file, not the working tree, and prints
-# paths and rule names only, never values. Turn on once per clone:
-#   git config core.hooksPath .githooks
+# Checks the staged copy, not the working tree; prints paths and rule names only, never values.
 set -uo pipefail
 bad=0
 fail() { echo "pre-commit: $*" >&2; bad=1; }
@@ -11,8 +8,6 @@ command -v gitleaks >/dev/null || { echo "pre-commit: gitleaks is not installed"
 gitleaks git --pre-commit --staged --redact --no-banner --log-level error ||
   fail "gitleaks flagged a possible secret (see above)"
 
-# Every line of a *.sops.* file must be encrypted, empty, or structure.
-# Exits non-zero on any plaintext value or missing SOPS metadata.
 read -r -d '' ENCRYPTED_ONLY <<'AWK'
 fmt == "env" {
   if ($0 ~ /^sops_mac=ENC\[/) mac = 1
@@ -40,8 +35,7 @@ fmt == "yaml" {
 END { exit !(mac && rcp && plain == 0) }
 AWK
 
-# Config that holds keys (smokeping's targets and mail login) is only ever committed as an opaque *.sops.yaml blob,
-# and the decrypted copies live in .decrypted/ (komodo-decrypt-files).
+# Config holding keys (smokeping targets and mail login) is committed only as *.sops.yaml blobs.
 PLAINTEXT_CONFIG='(^|/)(\.decrypted/|homepage/[^/]*\.bak|smokeping/(Targets|ssmtp\.conf)$)'
 # Homepage config is plain YAML; its keys come from secrets.sops.env as {{HOMEPAGE_VAR_*}} placeholders.
 HOMEPAGE_CONFIG='(^|/)homepage/[^/]*\.ya?ml$'

@@ -1,6 +1,4 @@
-# The scheduled deploy job. Read by the automation sync only, which Ansible creates when the
-# gate is opened (-e komodo_open_gate=true); the main sync never reads this file, so nothing
-# here can run on a rebuild before then. Turned on at the end of adoption (Phase 3 step 7).
+# Only the automation sync reads this (created by komodo_open_gate): a rebuild runs nothing early.
 
 [[procedure]]
 name = "reconcile"

@@ -1,6 +1,4 @@
-# Opens PRs only, but a merge to main deploys within 5 minutes (Komodo's reconcile job); the result
-# shows as deploy/stacks on the merge commit.
-# ci and gate check these PRs, but neither reads release notes: read them before merging.
+# Neither ci nor gate reads release notes, and a merge deploys within 5 minutes: read them first.
 version: 2
 updates:
   - package-ecosystem: docker-compose
