@@ -133,6 +133,29 @@ services:
     pids_limit: 64
     depends_on: [loki]
 
+  # Komodo's deploys, stacks and servers as metrics (komodo-exporter/exporter.py). Its key (Komodo user
+  # `metrics`, Read only, ansible/roles/komodo/tasks/metrics.yml) can read stack config and deploy logs,
+  # so no port is published and only names, states, hashes and fixed words leave it.
+  komodo-exporter:
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: komodo-exporter
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["python3", "-I", "/app/exporter.py"]
+    environment:
+      KOMODO_URL: http://192.168.9.151:9120
+    volumes:
+      - ./komodo-exporter/exporter.py:/app/exporter.py:ro
+      # key.json: the base role writes it from host_vars/monitoring/secrets.sops.yml, maybe after this
+      # deploys. So Docker may create the folder (short syntax): komodo_up is 0 until the key arrives.
+      - /opt/komodo-exporter/creds:/creds:ro
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
   # Scrutiny's web side and its InfluxDB, split out of the host's omnibus image (the collector stays on the
   # host, next to the disks). Data copied from the host's /opt/scrutiny at the move. The InfluxDB is the
   # omnibus's own 2.2 with its config.yaml, so the paths and the default token are unchanged.

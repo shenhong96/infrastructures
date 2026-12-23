@@ -137,6 +137,12 @@ scrape_configs:
     static_configs:
       - targets: ["blackbox:9115"]
 
+  # Komodo's deploys, stacks and servers, from komodo-exporter on this stack's network.
+  - job_name: "komodo"
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["komodo-exporter:9105"]
+
   # The Proxmox API, through pve-exporter on this stack's network.
   - job_name: "pve"
     metrics_path: /pve

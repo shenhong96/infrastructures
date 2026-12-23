@@ -51,6 +51,10 @@
   ansible.builtin.include_tasks: reporter.yml
   when: not ansible_check_mode
 
+- name: The metrics exporter's read-only login
+  ansible.builtin.include_tasks: metrics.yml
+  when: not ansible_check_mode
+
 - name: Agents' keys
   ansible.builtin.include_tasks: enroll.yml
   when: komodo_enrolled | bool and not ansible_check_mode

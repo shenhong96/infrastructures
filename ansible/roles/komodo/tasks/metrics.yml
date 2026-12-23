@@ -1,0 +1,50 @@
+# komodo-exporter's Komodo user (stacks/monitoring-server): a service user that can read servers,
+# stacks, procedures and syncs, nothing else (no Logs, Inspect or Terminal). Read still shows stack
+# config and deploy logs, so its key goes to the monitoring machine only, never to Hermes.
+# Ansible makes no key: the owner makes it in Komodo (Settings, Users, metrics) and keeps it in
+# ansible/host_vars/monitoring/secrets.sops.yml, as a secret_files_b64 entry that the base role
+# writes to /opt/komodo-exporter/creds/key.json (mode 0400, owner 65534, the image's user), holding
+# {"key": "...", "secret": "..."}.
+
+- name: Komodo's users
+  ansible.builtin.include_tasks: api.yml
+  vars:
+    api_path: /read/ListUsers
+
+- name: The exporter's service user, if it exists
+  ansible.builtin.set_fact:
+    komodo_metrics: "{{ komodo_api.json | selectattr('username', 'equalto', 'metrics') | first | default({}) }}"
+
+- name: Create it
+  when: komodo_metrics | length == 0
+  block:
+    - name: Create the service user
+      ansible.builtin.include_tasks: api.yml
+      vars:
+        api_path: /write/CreateServiceUser
+        api_body: {username: metrics, description: "komodo-exporter on monitoring: read only"}
+
+    - name: The new user
+      ansible.builtin.set_fact:
+        komodo_metrics: "{{ komodo_api.json }}"
+
+# A Mongo id comes back as {"$oid": "..."}; take either form.
+- name: Its id
+  ansible.builtin.set_fact:
+    komodo_metrics_id: "{{ komodo_metrics._id['$oid'] if komodo_metrics._id is mapping else komodo_metrics._id }}"
+
+- name: The exporter isn't an admin
+  ansible.builtin.assert:
+    that: not (komodo_metrics.admin | default(false))
+    fail_msg: Komodo's metrics user is an admin. Take that away in Komodo (Settings, Users), then run again.
+    quiet: true
+
+- name: It can read servers, stacks, procedures and syncs
+  ansible.builtin.include_tasks: api.yml
+  vars:
+    api_path: /write/UpdatePermissionOnResourceType
+    api_body:
+      user_target: {type: User, id: "{{ komodo_metrics_id }}"}
+      resource_type: "{{ item }}"
+      permission: {level: Read, specific: []}
+  loop: [Server, Stack, Procedure, ResourceSync]

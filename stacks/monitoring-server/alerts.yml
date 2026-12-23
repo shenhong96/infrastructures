@@ -193,8 +193,8 @@ groups:
         for: 1h
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }}: its result file is missing on the host"}
-      # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http,
-      # komodo-http and komodo-mongo have no job yet, so their rules never fire.
+      # caddy-https and adguard-dns are blackbox probes (prometheus.yml, caddy-sites.yml). app-http
+      # and komodo-mongo have no job yet, so their rules never fire.
       - alert: CaddyProbeFailed
         expr: probe_success{job="caddy-https"} == 0
         for: 5m
@@ -224,11 +224,6 @@ groups:
         for: 3m
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: app-probe}
         annotations: {summary: "{{ $labels.service }} probe failed"}
-      - alert: KomodoProbeFailed
-        expr: probe_success{job="komodo-http"} == 0
-        for: 3m
-        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
-        annotations: {summary: "Komodo probe failed"}
       - alert: KomodoMongoProbeFailed
         expr: probe_success{job="komodo-mongo"} == 0
         for: 3m
@@ -329,3 +324,32 @@ groups:
         for: 10m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: zfs}
         annotations: {summary: "ZFS pool numbers are stale or missing"}
+      # Komodo's own view, from komodo-exporter (this stack). While it can't read Core, or has no key
+      # yet, it drops every other series, so only KomodoExporterDown speaks then.
+      - alert: KomodoExporterDown
+        expr: up{job="komodo"} == 0 or absent(up{job="komodo"}) or komodo_up == 0
+        for: 15m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "Komodo's deploy and server metrics are unavailable"}
+      - alert: KomodoServerUnreachable
+        expr: komodo_server_up == 0
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.host }}: Komodo can't reach its periphery agent"}
+      - alert: KomodoDeployFailed
+        expr: komodo_stack_last_deploy_success == 0
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.stack }}: its last Komodo deploy or restart failed"}
+      - alert: KomodoStackPending
+        expr: komodo_stack_pending == 1
+        for: 30m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.stack }}: git has a change Komodo has not deployed"}
+      # unknown means the server can't be asked: KomodoServerUnreachable says that once.
+      - alert: KomodoStackNotRunning
+        expr: |
+          (komodo_stack_state{state!~"running|unknown"} == 1) or on (stack) (komodo_stack_unhealthy_services > 0)
+        for: 15m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
+        annotations: {summary: "{{ $labels.stack }} is not fully running or has an unhealthy service"}
