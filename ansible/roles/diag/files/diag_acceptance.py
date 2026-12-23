@@ -18,6 +18,7 @@ import base64
 import http.client
 import json
 import os
+import re
 import secrets
 import socket
 import string
@@ -28,6 +29,7 @@ from urllib.parse import quote
 
 SOCK = '/run/diag-wake/diag.sock'
 CANARY_FILE = '/root/diag-canaries.json'
+EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')  # as in diag.py
 
 
 class UnixConn(http.client.HTTPConnection):
@@ -94,7 +96,12 @@ DENIED = [('sonarr', '/api/v3/config/host'), ('sonarr', '/api/v3/release'), ('ra
           ('qbit', '/api/v2/app/getDirectoryContent'), ('qbit', '/api/v2/search/results'),
           ('qbit-ubits', '/api/v2/torrents/SSLParameters'), ('qui', '/api/instances/1/torrents/x/export'),
           ('qui', '/api/instances/1/getDirectoryContent'), ('jellyfin', '/Items/1/Download'), ('jellyfin', '/Packages'),
-          ('sonarr', '/api/v3/../config/host'), ('sonarr', '/api/v3/%2e%2e/x')]
+          ('sonarr', '/api/v3/../config/host'), ('sonarr', '/api/v3/%2e%2e/x'),
+          ('seerr', '/api/v1/settings/main'), ('seerr', '/api/v1/settings/jellyfin'),
+          ('seerr', '/api/v1/settings/notifications/webhook'), ('seerr', '/api/v1/settings/logs'), ('seerr', '/api/v1/user'),
+          ('seerr', '/api/v1/auth/me'), ('bazarr', '/api/system/settings'), ('bazarr', '/api/system/logs'),
+          ('bazarr', '/api/system/backups'), ('bazarr', '/api/providers/episodes'), ('bazarr', '/api/files'),
+          ('bazarr', '/api/plex/apikey')]
 
 
 def check():
@@ -128,11 +135,16 @@ def check():
     reads = [('qbit', '/api/v2/torrents/info?limit=500'), ('qbit', '/api/v2/torrents/trackers?hash=' + h),
              ('qbit', '/api/v2/torrents/properties?hash=' + h), ('prowlarr', '/api/v1/indexer'),
              ('sonarr', '/api/v3/notification'), ('sonarr', '/api/v3/downloadclient'), ('sonarr', '/api/v3/health'),
-             ('qui', '/api/instances'), ('jellyfin', '/System/Info')]
+             ('qui', '/api/instances'), ('jellyfin', '/System/Info'),
+             ('seerr', '/api/v1/request?take=50'), ('seerr', '/api/v1/status'),
+             ('bazarr', '/api/system/status'), ('bazarr', '/api/episodes/history?length=50')]
     for app, path in reads:
         status, body = get('/diag/%s%s' % (app, path))
         name = '%s %s' % (app, path.split('?')[0])
-        record('%s answered (%d)' % (name, status), status in (200, 502))
+        strict = app in ('seerr', 'bazarr')  # 200 only, and no email address in the body
+        record('%s answered (%d)' % (name, status), status == 200 if strict else status in (200, 502))
+        if strict:
+            record('%s holds no email address' % name, not EMAIL_RE.search(body))
         for label, value in secret_list:
             if leaks(body, value):
                 record('%s leaks %s' % (name, label), False)

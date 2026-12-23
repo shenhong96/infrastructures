@@ -77,6 +77,63 @@ class PathRules(unittest.TestCase):
             self.assertEqual(diag.check_path('qui', path), 'prefix')
 
 
+class SeerrBazarrPaths(unittest.TestCase):
+    def test_allowed(self):
+        seerr = ['status', 'request', 'request/count', 'request/12', 'media', 'issue', 'issue/count', 'issue/3',
+                 'movie/550', 'tv/1399', 'settings/jobs', 'settings/about']
+        bazarr = ['system/status', 'system/health', 'system/tasks', 'system/jobs', 'system/languages',
+                  'system/languages/profiles', 'badges', 'providers', 'history/stats', 'series', 'movies', 'episodes',
+                  'episodes/wanted', 'movies/wanted', 'episodes/history', 'movies/history', 'episodes/blacklist',
+                  'movies/blacklist']
+        for app, path in [('seerr', '/api/v1/' + p) for p in seerr] + [('bazarr', '/api/' + p) for p in bazarr]:
+            self.assertIsNone(diag.check_path(app, path), (app, path))
+
+    def test_everything_else_refused(self):
+        seerr = ['settings', 'settings/main', 'settings/jellyfin', 'settings/notifications/webhook', 'settings/logs',
+                 'settings/radarr', 'settings/sonarr', 'settings/public', 'user', 'user/1', 'auth/me', 'search',
+                 'discover/movies', 'movie', 'movie/x', 'movie/1/ratings', 'movie/1/recommendations', 'tv/1/season/1',
+                 'media/1/watch_data', 'request/1/approve', 'request/-1']
+        bazarr = ['system/settings', 'system/logs', 'system/backups', 'system/account', 'system/releases',
+                  'providers/episodes', 'providers/movies', 'files', 'files/sonarr', 'subtitles', 'subtitles/info',
+                  'plex/apikey', 'jellyfin/libraries', 'webhooks/radarr', 'system']
+        refused = [('seerr', '/api/v1/' + p) for p in seerr] + [('bazarr', '/api/' + p) for p in bazarr]
+        refused.append(('bazarr', '/test/http:/192.168.9.1'))  # open proxy outside /api
+        for app, path in refused:
+            for variant in (path, path.upper(), path + '/'):
+                self.assertIsNotNone(diag.check_path(app, variant), (app, variant))
+
+
+class AppMasks(unittest.TestCase):
+    mail = 'someone@' + 'example.org'
+    item_id = 'a1' * 16  # 32-hex, too regular for the entropy layer: only the mask keeps hex-key quiet
+
+    def test_seerr_masks_identity_fields_at_any_depth(self):
+        user = {'email': self.mail, 'displayName': self.mail, 'username': 'alice', 'plexId': 4242, 'avatar': '/avatarproxy/x',
+                'jellyfinUserId': self.item_id}
+        data = {'results': [{'id': 7, 'requestedBy': user, 'modifiedBy': dict(user),
+                             'media': {'tmdbId': 550, 'jellyfinMediaId': self.item_id, 'jellyfinMediaId4k': self.item_id, 'ratingKey': 'r1'}}]}
+        status, out = diag.shape('seerr', '/api/v1/request', 200, 'application/json', json.dumps(data).encode(), diag.Secrets())
+        self.assertEqual(status, 200)
+        text = json.dumps(out)
+        for leaked in (self.mail, self.item_id, '4242', 'avatarproxy', 'r1"'):
+            self.assertNotIn(leaked, text)
+        item = out['untrusted_data']['results'][0]
+        self.assertEqual(item['requestedBy']['displayName'], '[REDACTED:email]')
+        self.assertEqual(item['requestedBy']['email'], '[REDACTED]')
+        self.assertEqual(item['requestedBy']['username'], 'alice')
+        self.assertEqual(item['media']['tmdbId'], 550)
+
+    def test_bazarr_masks_email_in_free_text(self):
+        out, counts = diag.redact({'data': [{'description': f'uploaded by {self.mail}.', self.mail: 1}]}, diag.Secrets(), 'bazarr')
+        self.assertNotIn(self.mail, json.dumps(out))
+        self.assertEqual(out['data'][0]['description'], 'uploaded by [REDACTED:email].')
+        self.assertEqual(counts['email'], 2)
+
+    def test_other_apps_keep_these_fields(self):
+        data = {'email': self.mail, 'ratingKey': 'r1', 'avatar': '/x'}
+        self.assertEqual(diag.redact(data, diag.Secrets(), 'sonarr')[0], data)
+
+
 class Redaction(unittest.TestCase):
     def setUp(self):
         self.s = diag.Secrets()

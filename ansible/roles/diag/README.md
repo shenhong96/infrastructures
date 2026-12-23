@@ -17,8 +17,8 @@ provider inventories are re-read after every restart.
   `apiKey`/`password` fields as asterisks, so those credentials are never
   learned; the entropy layer covers them); each qBittorrent when every torrent not seen
   before has had its trackers read; qui when both qBittorrents are ready (it
-  shows their tracker URLs); Jellyfin needs no harvest. One broken app does not
-  block reads of the others.
+  shows their tracker URLs); Jellyfin, Seerr and Bazarr need no harvest. One
+  broken app does not block reads of the others.
 - **Never withdrawn.** Learned secrets are never removed, so a running or failed
   refresh cannot weaken redaction. Refreshes run every 30 minutes, or every
   60 seconds after a failure.
@@ -47,8 +47,14 @@ a ` (2)` suffix):
 2. Exact values: every harvested or configured secret, raw and in URL-encoded,
    base64, hex and JSON-escaped forms.
 3. Field names: values under keys matching `FIELD_RE` (and Servarr
-   `{"name": ..., "value": ...}` pairs) become `[REDACTED]`.
-4. Entropy: a token of 16+ characters from `[A-Za-z0-9+=]` that has both
+   `{"name": ..., "value": ...}` pairs) become `[REDACTED]`. An app may add its
+   own `mask`, a key name matched in full, ignoring case: Seerr masks `email`,
+   `avatar`, `plexId`, `jellyfinUserId`, `jellyfinMediaId(4k)` and
+   `ratingKey(4k)`.
+4. Email, for apps with `mask_email` (Seerr, Bazarr): every address inside a
+   string becomes `[REDACTED:email]` (Seerr's `displayName` can fall back to it).
+   A release name shaped like an address (`x264@GROUP.mkv`) is masked too.
+5. Entropy: a token of 16+ characters from `[A-Za-z0-9+=]` that has both
    letters and digits and at least 3.3 bits of entropy per character becomes
    `[REDACTED:entropy]`. Exempt: 40/64-hex torrent hashes everywhere, 32-hex
    IDs in Jellyfin responses only. This catches credentials diag never learned
@@ -88,6 +94,31 @@ Prowlarr 2.7.0.5723, qBittorrent 5.1.4, Jellyfin 12.4, qui v1.36.1.
 - **qui:** see the qui section.
 
 Re-run when any pinned version changes.
+
+## Seerr (3.5.1) and Bazarr (1.6.2), audit 2026-12-23
+
+Both are **allowlists** (`exact`, plus `allow_regex` for Seerr's numeric ids)
+with no prefixes, so a route added by an upgrade stays closed. Each key is the
+app's full-admin key, shared with its other clients; diag sends GET only.
+
+- **Seerr:** `/api/v1/` `status`, `request`, `request/count`, `request/{id}`,
+  `media`, `issue`, `issue/count`, `issue/{id}`, `movie/{id}`, `tv/{id}`,
+  `settings/jobs`, `settings/about`. Refused: the rest, including other
+  `settings/*`, `user/*`, `auth/*`, `search`, `discover`. `status` calls GitHub
+  and `movie`/`tv` call TMDB; neither changes state. Seerr itself hides
+  passwords and tokens (`select: false`) but keeps `email` and `plexId` in every
+  nested `requestedBy`. The media server's item ids are 32-hex, hence masked by
+  name: they would otherwise trip `hex-key`.
+- **Bazarr:** `/api/` `system/status`, `system/health`, `system/tasks`,
+  `system/jobs`, `system/languages`, `system/languages/profiles`, `badges`,
+  `providers` (throttled providers), `history/stats`, `series`, `movies`,
+  `episodes`, `episodes|movies/wanted`, `episodes|movies/history`,
+  `episodes|movies/blacklist`. Their GET handlers only read. Refused:
+  `system/settings` (every key and provider password),
+  `system/logs|backups|account|releases`, `providers/episodes|movies` (a GET
+  searches subtitle providers), `files*`, `subtitles*`, `plex/*`, `jellyfin/*`,
+  `webhooks/*`, and the `/test/<url>` open proxy outside `/api/`.
+  `movies/blacklist` answers 500 on 1.6.2 (Bazarr's own `AttributeError`).
 
 ## Prowlarr tracker side effects
 

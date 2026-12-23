@@ -13,5 +13,7 @@
     'radarr': {'base': 'http://127.0.0.1:7878', 'headers': {'X-Api-Key': diag_keys.radarr}},
     'prowlarr': {'base': 'http://127.0.0.1:9696', 'headers': {'X-Api-Key': diag_keys.prowlarr}},
     'jellyfin': {'base': 'http://127.0.0.1:8096', 'headers': {'Authorization': 'MediaBrowser Token="' ~ diag_keys.jellyfin ~ '"'}},
+    'seerr': {'base': 'http://127.0.0.1:5055', 'headers': {'X-API-Key': diag_keys.seerr}},
+    'bazarr': {'base': 'http://127.0.0.1:6767', 'headers': {'X-API-KEY': diag_keys.bazarr}},
   },
 } | to_nice_json }}
