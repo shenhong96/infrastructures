@@ -272,6 +272,8 @@ services:
     environment:
       - "SPEEDTEST_INTERVAL=3600"
       - "SPEEDTEST_HOST=local"
+      - "INFLUXDB_USERNAME=admin"
+      - "INFLUXDB_PASSWORD=${INFLUXDB_ADMIN_PASSWORD}"
     depends_on:
       - influxdb
 
