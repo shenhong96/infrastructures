@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/proxmox_host/tasks/monitoring.yml).
+# 08:00 local (MYT), after the containers' unattended upgrades.
+[Unit]
+Description=Daily apt-evidence.service
+
+[Timer]
+OnCalendar=*-*-* 08:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

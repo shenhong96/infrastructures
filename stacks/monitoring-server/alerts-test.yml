@@ -255,3 +255,17 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}
+  - name: the daily apt evidence job is overdue after two days without success, not before
+    interval: 1h
+    input_series:
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="apt-evidence"}'
+        values: '0x50'
+    alert_rule_test:
+      - eval_time: 47h
+        alertname: BatchJobOverdue
+        exp_alerts: []
+      - eval_time: 49h
+        alertname: BatchJobOverdue
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, batch: apt-evidence, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "apt-evidence has not succeeded within its allowed time"}
