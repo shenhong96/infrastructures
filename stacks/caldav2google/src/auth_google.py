@@ -1,11 +1,4 @@
-"""Module for authenticating with Google Calendar API.
-
-Patched variant for the homelab deploy: persists credentials as a portable
-``token.json`` (authorized_user JSON via ``Credentials.to_json()``) instead of
-``token.pickle``. This lets the token be minted on one machine (e.g. a Mac with
-a browser) and consumed in the headless container without pickle/library
-version coupling. Behaviour is otherwise identical to upstream.
-"""
+"""Upstream auth module, patched to use a portable token.json instead of token.pickle."""
 
 import os
 from typing import List

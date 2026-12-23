@@ -1,12 +1,4 @@
-# OpenAI-style /v1/audio/speech in front of Qwen3-TTS VoiceDesign, started by llama-swap as model
-# "qwen-tts", like tts_server.py for indextts. Managed by Ansible (infrastructures, role qwen_tts).
-# The default voice is a clone (Base model, --ref-audio and --ref-text): any voice that is not
-# "design:..." (e.g. a MiniMax id, so a LiteLLM fallback to MiniMax sounds right) gets it. Voice
-# "design:<description>" uses VoiceDesign instead; "design:" alone uses --instruct.
-# Language is Auto; "...:@Chinese" at the end of voice pins it.
-# Inference runs through faster-qwen3-tts (CUDA graphs; about 13x the plain qwen-tts loop on the 3090).
-# response_format "pcm" streams raw 16-bit mono while the talker still generates (Hermes' streaming
-# TTS asks for it); the rest return a whole file.
+# Managed by Ansible (infrastructures, role qwen_tts).
 import argparse, glob, io, json, os, queue, sys, threading, time
 
 for s in (sys.stdout, sys.stderr):  # Windows pipes default to cp1252 and choke on Chinese
@@ -18,7 +10,7 @@ p.add_argument('--instruct', required=True)
 p.add_argument('--clone-model', required=True)
 p.add_argument('--ref-audio', required=True)
 p.add_argument('--ref-text', required=True)
-p.add_argument('--capture-dir', default='')  # per-request trace: the audio sent, as WAV (last KEEP)
+p.add_argument('--capture-dir', default='')
 p.add_argument('--hf-home', required=True)
 args = p.parse_args()
 os.environ['HF_HOME'] = args.hf_home  # weights next to the venv, not in SYSTEM's profile on C:
@@ -55,16 +47,15 @@ def streaming(text, lang, instruct):
     return clone.generate_voice_clone_streaming(text=text, language=lang, voice_clone_prompt=VOICE, chunk_size=CHUNK)
 
 
-# The first call captures the CUDA graphs (about 10 s each); do it before /health answers, not on a request.
+# Warm up the CUDA graphs (about 10 s each) before /health answers, not on a request.
 whole('Ready.', 'Auto', args.instruct)
 whole('Ready.', 'Auto', '')
-# OpenAI response_format -> soundfile container/codec. Hermes asks opus (Telegram voice) or mp3.
 FORMATS = {
     'opus': ('OGG', 'OPUS', 'audio/ogg'),
     'mp3': ('MP3', None, 'audio/mpeg'),
     'flac': ('FLAC', None, 'audio/flac'),
     'wav': ('WAV', None, 'audio/wav'),
-    'pcm': None,  # streamed, see pcm()
+    'pcm': None,
 }
 app = FastAPI()
 
@@ -79,7 +70,7 @@ class Speech(BaseModel):
 
 def pick(voice):
     voice, _, lang = voice.rpartition(':@') if ':@' in voice else (voice, '', '')
-    # '' instruct means the cloned default voice
+    # Any non-design voice id (e.g. a MiniMax one, via LiteLLM fallback) gets the cloned voice, not an error.
     instruct = (voice[len('design:'):].strip() or args.instruct) if voice.startswith('design:') else ''
     return instruct, LANGUAGES.get(lang.lower(), 'Auto')
 
@@ -99,10 +90,6 @@ KEEP = 50
 
 
 class Trace:
-    """One JSON line per request on stderr (llama-swap.log) and, with --capture-dir, the exact audio
-    sent as a WAV. `chunks` holds [s since request, samples] per piece as it is handed to the client;
-    an underrun is a piece that left after the audio before it would have finished playing."""
-
     def __init__(self, r, instruct):
         self.t0, self.chunks, self.pcm = time.monotonic(), [], []
         self.info = {'ts': time.strftime('%Y-%m-%dT%H:%M:%S'), 'format': r.response_format,
@@ -116,7 +103,7 @@ class Trace:
     def done(self, status, error=None):
         sr, sent, under, lag = getattr(self, 'sr', 24000), 0, 0, 0.0
         for t, n in self.chunks:
-            late = t - self.chunks[0][0] - sent / sr  # >0: playback ran dry before this piece left
+            late = t - self.chunks[0][0] - sent / sr
             if late > 0.05:
                 under, lag = under + 1, max(lag, late)
             sent += n
@@ -169,8 +156,7 @@ async def speech(r: Speech, request: Request):
 
 
 async def pcm(text, lang, instruct, request, tr):
-    # Generation runs in its own thread, which owns LOCK (taken by the caller) and frees it when it
-    # ends. The response reads its queue and sets `stop` when the client goes, so the GPU is let go.
+    # The generator thread owns LOCK (taken by the caller) and releases it when it ends.
     q, stop = queue.Queue(maxsize=8), threading.Event()
 
     def put(item):  # a full queue nobody reads must not hold the GPU: give up once stop is set
@@ -213,7 +199,7 @@ async def pcm(text, lang, instruct, request, tr):
         raise HTTPException(500, f'synthesis failed: {head}' if head else 'no audio generated')
 
     async def body():
-        status, error = 499, 'client gone'  # unless the stream reaches its end below
+        status, error = 499, 'client gone'
         try:
             tr.chunk(head[1], head[0])
             yield head[1]

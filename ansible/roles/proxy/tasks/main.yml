@@ -1,9 +1,3 @@
-# The reverse proxy CT: the files Caddy reads under /opt/caddy.
-# Komodo owns the stack itself (stacks/proxy/compose.yaml and Dockerfile, run from its own clone), so
-# this role places neither, and the two tools never manage one file. Not managed: the containers,
-# /opt/caddy/.env (base delivers it from SOPS as a secret file), Caddy's certificate state under
-# data/ and config/. The Caddyfile stays here, not with Komodo, because its change is a reload.
-
 - name: Stack folders
   ansible.builtin.file:
     path: "{{ item }}"
@@ -21,7 +15,6 @@
     group: root
     mode: "0600"
 
-# More sites, kept whole and base64-encoded in SOPS; the Caddyfile imports it.
 - name: Private Caddy sites
   ansible.builtin.copy:
     content: "{{ proxy_private_caddy_b64 | b64decode }}"

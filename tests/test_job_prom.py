@@ -1,4 +1,3 @@
-"""Exercise the installed shell wrapper against an isolated textfile directory."""
 import subprocess
 import tempfile
 import unittest

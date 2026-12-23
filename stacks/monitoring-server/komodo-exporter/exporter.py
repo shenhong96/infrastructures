@@ -1,10 +1,4 @@
-"""komodo-exporter: Komodo's deploys, stacks and servers as Prometheus numbers, for Hermes and the alerts.
-
-A loop asks Komodo Core's read API every 60 s; GET /metrics serves the last answer. Its key (Komodo
-user `metrics`, Read only) can also read stack config and deploy logs, so no port is published, and
-only names, states, hashes, ids and fixed words leave: no environment, file contents, deployed
-config, log text, error text, address or image name. Names that aren't plain become "other".
-"""
+"""Komodo state as Prometheus metrics. Only names, states, hashes, ids and fixed words leave: its key can read secrets."""
 import json
 import os
 import re
@@ -20,8 +14,8 @@ INTERVAL = 60
 # Every request this program can make. All are reads.
 READS = frozenset({'ListServers', 'ListStacks', 'ListFullStacks', 'ListStackServices', 'ListUpdates',
                    'GetUpdate', 'ListResourceSyncs', 'ListProcedures', 'ListAlerts'})
-ALERT_PAGES = 5  # 100 open alerts each
-UPDATE_PAGES = 10  # 100 deploys and restarts each, newest first
+ALERT_PAGES = 5
+UPDATE_PAGES = 10
 
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')
 HASH = re.compile(r'[0-9a-f]{7,40}')
@@ -40,17 +34,15 @@ ALERT_TYPES = {
     'ScheduleRun', 'Custom',
 }
 DEPLOYS = ('DeployStack', 'DeployStackService', 'RestartStack', 'RestartStackService')
-# The stage names Komodo 2.2 gives a deploy's or restart's logs.
 GIT_STAGES = {'Clone Repo', 'Set Git Remote', 'Git Fetch', 'Checkout branch', 'Git pull'}
 STAGES = GIT_STAGES | {
     'Pre Deploy', 'Write Stack', 'Write Compose File', 'Validate Files', 'Read Compose File', 'Login to Registry',
     'Compose Config', 'Compose Build', 'Compose Pull', 'Compose Down', 'Compose Up', 'Post Deploy', 'Task Error',
 }
-# Why a stage failed, from its output. First match wins. The output itself is never served.
+# First match wins. The output itself is never served.
 REASONS = [(reason, re.compile(pattern, re.I | re.M)) for reason, pattern in (
     ('decrypt_failed', r'komodo-decrypt-(env|files): (cannot decrypt|the lab key is missing)'
                        r'|failed to get the data key'),
-    # A file the stack needs on the machine isn't there yet (a new secret file, before its Ansible run).
     ('bind_source_missing', r"bind source path does not exist|env file \S+ not found|couldn't find env file"),
     ('image_pull', r'manifest unknown|manifest for \S+ not found|pull access denied|failed to resolve reference'
                    r'|error pulling image|toomanyrequests'),
@@ -86,7 +78,6 @@ HELP = {
 
 
 def read(request, body=None):
-    """One of READS, as the reporter does it (ansible/roles/semaphore/files/reporter.py)."""
     if request not in READS:
         raise ValueError('not an allowed read')
     try:
@@ -112,13 +103,10 @@ def one_of(value, allowed):
 
 
 def oid(value):
-    """A Mongo id: a string, or {"$oid": "..."} on a whole resource."""
     return value['$oid'] if isinstance(value, dict) else value
 
 
 def pending(info):
-    """reporter.pending, the same test (tests/test_komodo_exporter.py holds them together): never
-    deployed, a new file, or a changed one whose requires isn't None."""
     deployed, remote = info.get('deployed_contents'), info.get('remote_contents')
     if deployed is None:
         return True
@@ -128,7 +116,6 @@ def pending(info):
 
 
 def classify(logs):
-    """(stage, reason) of the first failed log, both fixed words."""
     failed = next((x for x in logs if not x.get('success')), None)
     if failed is None:
         return 'other', 'other'
@@ -140,14 +127,12 @@ def classify(logs):
 
 
 def collect(cache):
-    """[(metric, labels, value)] from one full read. cache keeps a failed update's (stage, reason) by
-    its id, so its log is fetched once."""
     out = []
 
     def add(metric, value, **labels):
         out.append((metric, tuple(labels.items()), value))
 
-    names = {}  # id -> name, for alert targets
+    names = {}
     hosts = {}
     for server in read('ListServers'):
         host = plain(server['name'])
@@ -158,11 +143,10 @@ def collect(cache):
         if info.get('version'):
             add('komodo_server_info', 1, host=host, version=plain(info['version'], VERSION))
 
-    # One query for deploys only: the reconcile procedure's runs would fill the pages. A stack that
-    # seldom changes has its last deploy pages back; one never deployed costs all UPDATE_PAGES.
+    # Deploys only: the reconcile procedure's runs would fill the pages.
     stacks = read('ListStacks')
     wanted = {item['id'] for item in stacks}
-    last = {}  # stack id -> its newest finished deploy or restart
+    last = {}
     page = 0
     while page is not None and page < UPDATE_PAGES and not wanted.issubset(last):
         answer = read('ListUpdates', {'query': {'operation': {'$in': list(DEPLOYS)}}, 'page': page})
@@ -209,7 +193,7 @@ def collect(cache):
     for p in read('ListProcedures'):
         name, info = plain(p['name']), p['info']
         names[p['id']] = name
-        if info['state'] in ('Ok', 'Failed'):  # Running or never read: no sample this time
+        if info['state'] in ('Ok', 'Failed'):
             add('komodo_procedure_last_run_success', int(info['state'] == 'Ok'), procedure=name)
         if info.get('last_run_at'):
             add('komodo_procedure_last_run_timestamp_seconds', info['last_run_at'] / 1000, procedure=name)
@@ -233,8 +217,7 @@ def collect(cache):
 
 
 def render(samples):
-    """The Prometheus text format. Every label value is from a fixed set or pattern: nothing to escape.
-    Two resources that both became "other" would repeat a series, which fails the whole scrape: keep one."""
+    """No escaping: labels are fixed words or patterns. Dedup: a repeated series fails the whole scrape."""
     series = {(metric, labels): value for metric, labels, value in samples}
     out = []
     for metric, help_text in HELP.items():
@@ -257,7 +240,7 @@ class Exporter:
         try:
             samples = collect(self.cache) + [('komodo_up', (), 1)]
             self.last_success = time.time()
-        except Exception as e:  # Core down, a refused key, a new answer shape: serve nothing stale
+        except Exception as e:  # any failure: serve nothing stale
             print(f'poll failed: {type(e).__name__}', file=sys.stderr, flush=True)
             samples = [('komodo_up', (), 0)]
         if self.last_success is not None:

@@ -1,10 +1,5 @@
 #!/usr/bin/python3
-"""Pending OS updates and reboot state of the Proxmox host and its running containers, as a
-node-exporter textfile (apt.prom), daily from apt-evidence.timer. Installs and upgrades nothing:
-in a container it refreshes the package lists, everywhere it only simulates a dist-upgrade.
-
-Hermes reads these metrics and has public egress, and a list of unpatched packages is an attack
-map: only NOTABLE packages are named, the rest are counts. Container output is untrusted."""
+"""Never upgrades. Hermes (public egress) reads this: name only NOTABLE packages, count the rest; guest output is untrusted."""
 import functools
 import os
 from pathlib import Path
@@ -19,7 +14,6 @@ ROOT = Path('/var/lib/node_exporter/textfile')
 BOOT = Path('/boot')
 # In the order proxmox-boot-tool reads them: a one-time pin beats the permanent one.
 PINS = (Path('/etc/kernel/next-boot-pin'), Path('/etc/kernel/proxmox-boot-pin'))
-# The `host` label of the guest's other metrics and log lines (stacks/host-monitoring/lxc-cpu/metrics.sh).
 NAMES = {'101': 'fileserver', '104': 'proxy', '110': 'media', '111': 'apps', '112': 'nextcloud',
          '116': 'gitlab', '118': 'vpn', '120': 'control', '122': 'monitoring'}
 NOTABLE = re.compile(r'pve-manager|proxmox-kernel-[0-9]+\.[0-9]+|pve-container|lxc-pve|qemu-server|zfsutils-linux|'
@@ -27,7 +21,6 @@ NOTABLE = re.compile(r'pve-manager|proxmox-kernel-[0-9]+\.[0-9]+|pve-container|l
                      r'jellyfin-server|nginx|samba|mariadb-server|php[0-9]+\.[0-9]+-fpm|alloy')
 MAX_NAMED = 40  # per machine, so a hostile container can't flood Prometheus with series
 VERSION = re.compile(r'[A-Za-z0-9.+:~-]{1,64}')
-# "Inst name [installed] (candidate origin, origin [arch])". A new install has no [installed].
 UPGRADE = re.compile(r'Inst (\S+) \[([^\]]*)\] \((\S+) ([^)]*)\)')
 KERNEL = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-pve')
 NEW_KERNEL = re.compile(r'^Inst proxmox-kernel-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+-pve)(?:-signed)? ', re.M)
@@ -39,9 +32,6 @@ MAX_OUTPUT = 4 * 1024 * 1024  # bytes of one command's output held in memory; a 
 
 
 def capture(args, limit, env=None):
-    """(exit status, stdout), or None if the command could not run, ran past limit seconds or wrote more
-    than MAX_OUTPUT bytes. A guest's output is never buffered whole; stderr is dropped.
-    container_restarts.py uses it too."""
     deadline = time.monotonic() + limit
     try:
         process = subprocess.Popen(args, bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
@@ -62,18 +52,17 @@ def capture(args, limit, env=None):
         except subprocess.TimeoutExpired:
             pass
         finally:
-            process.kill()  # does nothing once it has been waited for
+            process.kill()
     return None
 
 
 def run(args, limit):
-    """The command's stdout, or None if it failed, ran past limit seconds or wrote too much."""
     done = capture(args, limit, {**os.environ, 'LC_ALL': 'C'})
     return done[1] if done and done[0] == 0 else None
 
 
 def guest(vmid, command, limit):
-    """run() inside a container. The inner timeout stops a command that hangs there."""
+    # The inner timeout stops a command that hangs inside the container.
     return run(['pct', 'exec', vmid, '--', 'env', 'LC_ALL=C', 'timeout', '-k', '5', str(limit), *command],
                limit + 15)
 
@@ -84,7 +73,6 @@ def sample(name, value, **labels):
 
 
 def collect(machine, execute):
-    """One machine's samples, plus the raw outputs. execute(command, seconds) returns stdout or None."""
     simulated = execute(['apt-get', '-s', 'dist-upgrade'], SIMULATE)
     flags = execute(['sh', '-c', FLAGS], PROBE)
     samples = [
@@ -120,7 +108,6 @@ def first_line(path):
 
 
 def next_boot_kernel():
-    """The pinned kernel, else the newest one installed. None if neither can be told."""
     pinned = next(filter(None, map(first_line, PINS)), None)
     installed = (path.name.removeprefix('vmlinuz-') for path in BOOT.glob('vmlinuz-*'))
     kernel = pinned or max(filter(KERNEL.fullmatch, installed), key=version_key, default=None)
@@ -128,7 +115,7 @@ def next_boot_kernel():
 
 
 def host():
-    """The host's samples and whether all of it was read. Its lists are pve-daily-update's job."""
+    # No apt-get update on the host: pve-daily-update refreshes its lists.
     samples, simulated, flags = collect('proxmox', run)
     running, next_boot = os.uname().release, next_boot_kernel()
     if next_boot and VERSION.fullmatch(running):
@@ -143,7 +130,6 @@ def host():
 
 
 def container(vmid):
-    """A container's samples and whether its packages could be read."""
     machine = NAMES.get(vmid, f'ct{vmid}')
     execute = functools.partial(guest, vmid)
     # Lists only. Without it a container with no apt timer is counted against lists from months ago.
@@ -167,7 +153,7 @@ def main():
     samples, host_read = host()
     containers_read = 0
     for line in (run(['pct', 'list'], 60) or '').splitlines():
-        fields = line.split()  # VMID Status [Lock] Name
+        fields = line.split()
         if len(fields) > 1 and fields[0].isdigit() and fields[1] == 'running':
             found, read = container(fields[0])
             samples += found

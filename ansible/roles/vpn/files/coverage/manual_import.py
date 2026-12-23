@@ -1,9 +1,4 @@
-"""Pure mapping and validation for Sonarr imports; only the owner-approved bot dispatches writes.
-
-A torrent's own file list decides what may be imported, Sonarr's folder scan supplies quality and
-language, and this module maps each file to episodes. A file it cannot map with certainty is
-skipped with a reason, never guessed.
-"""
+"""A file that cannot be mapped to episodes with certainty is skipped with a reason, never guessed."""
 import posixpath
 import re
 from pathlib import Path
@@ -17,7 +12,6 @@ SAMPLE = re.compile(r"(?:^|[\s._\[(-])sample(?:$|[\s._\])-])", re.I)
 SEASON_RANGE = re.compile(r"\bS\d{1,2}\s*[-+~]\s*S?\d{1,2}\b|\bSeasons?\s*\d{1,2}\s*[-+~&]\s*\d{1,2}|第\s*\S{1,3}\s*[-~至到]\s*\S{1,3}\s*季", re.I)
 
 EXTRAS_DIR = re.compile(r"(?:extras?|specials?|featurettes?|trailers?|bonus|menus?|sps?|ovas?|oads?|ncop|nced|samples?)", re.I)
-# One whole marker: "S01E05", "E05-07", "S01E01E02", "S01E01-S01E03". The groups are read again for numbers.
 MARKER = re.compile(r"(?<![A-Za-z0-9])(?:S\d{1,2})?EP?\d{1,4}(?:\s?-?\s?(?:S\d{1,2})?EP?\d{1,4})*(?:-\d{1,4}(?![\dpi]))?(?![A-Za-z\d])", re.I)
 SEASONS = re.compile(r"\bS(\d{1,2})(?=E|\b)|\bSeason\s*(\d{1,2})|第\s*(\d{1,2})\s*季", re.I)
 
@@ -59,7 +53,6 @@ def natural(text):
 
 
 class Layout:
-    """One series' episodes, looked up by label or absolute number."""
     def __init__(self, episodes, series_id):
         ok = [e for e in episodes if isinstance(e, dict) and e.get("seriesId") == series_id
               and all(type(e.get(k)) is int and e[k] >= 0 for k in ("id", "seasonNumber", "episodeNumber"))]
@@ -84,7 +77,6 @@ class Layout:
 
 
 def _marker(stem):
-    """(first, last, season or None, text after it) of the one episode marker, None if there is none, or a skip reason."""
     found = list(MARKER.finditer(stem))
     if not found:
         return None
@@ -106,13 +98,12 @@ def _marker(stem):
 
 
 def read_name(rel, names):
-    """File path inside the torrent -> (first, last, season, season_unclear), or a skip reason."""
     parts = rel.split("/")
     def tidy(t):
         t = re.sub(r"-{2,}", "-", t.replace("_", " "))
-        t = re.sub(r"\b(S\d{1,2})[\s.]*-?[\s.]*(EP?\d)", r"\1\2", t, flags=re.I)   # "S01.E05", "S01 - E05"
-        t = re.sub(r"\b(\d{1,2})x(\d{2,3})\b", r"S\1E\2", t)                        # "1x05"
-        return re.sub(r"(\d)v\d\b", r"\1", t)                                       # "05v2"
+        t = re.sub(r"\b(S\d{1,2})[\s.]*-?[\s.]*(EP?\d)", r"\1\2", t, flags=re.I)
+        t = re.sub(r"\b(\d{1,2})x(\d{2,3})\b", r"S\1E\2", t)
+        return re.sub(r"(\d)v\d\b", r"\1", t)
     raw, folders = parts[-1].rsplit(".", 1)[0], parts[:-1]
     stem = tidy(raw).strip()
     if any(SAMPLE.search(p) for p in (raw, *folders)):
@@ -149,7 +140,6 @@ def read_name(rel, names):
 
 
 def resolve(first, last, season, unclear, layout):
-    """Episode list, or a skip reason. Season 1 and unmarked numbers beyond the season are absolute."""
     nums = range(first, last + 1)
     if len(nums) > 200:
         return "episode range is implausible"
@@ -168,7 +158,6 @@ def resolve(first, last, season, unclear, layout):
 
 
 def _blocker(item):
-    """Metadata Sonarr's command needs; a file without it cannot be imported even with a correction."""
     q = item.get("quality")
     if not isinstance(q, dict) or not isinstance(q.get("quality"), dict) or type(q["quality"].get("id")) is not int:
         return "Sonarr could not read its quality"
@@ -178,7 +167,6 @@ def _blocker(item):
 
 
 def propose(files, scanned, episodes, series_id, names):
-    """files: [(path, rel)] videos of the torrents; scanned: {path: Sonarr item}. -> entries, natural order."""
     layout, entries = Layout(episodes, series_id), []
     for path, rel in sorted(dict(files).items(), key=lambda f: natural(f[1])):
         item = scanned.get(path)
@@ -230,7 +218,6 @@ def _episode(text, layout):
 
 
 def correct(entries, corrections, episodes, series_id):
-    """Apply the agent's corrections, then drop every clash. Returns new entries; the owner sees the result."""
     layout, entries = Layout(episodes, series_id), [dict(e) for e in entries]
     if not isinstance(corrections, list):
         raise ValueError("corrections must be a list")
@@ -284,14 +271,12 @@ def correct(entries, corrections, episodes, series_id):
 
 
 def _follows(a, b):
-    """Two paths are the same but for the episode number (and a CRC tag), so one line may stand for both."""
     ta, tb = (re.split(r"(\d+)", re.sub(r"\[[0-9A-Fa-f]{8}\]", "", e["rel"])) for e in (a, b))
     pairs = set(zip(a["num"], b["num"]))
     return len(ta) == len(tb) and all(x == y or (i % 2 and (int(x), int(y)) in pairs) for i, (x, y) in enumerate(zip(ta, tb)))
 
 
 def summarize(entries, episodes, series_id):
-    """Review lines. Files share a line only when path, season and numbering all advance together."""
     layout, runs = Layout(episodes, series_id), []
     for e in sorted((e for e in entries if e["ids"]), key=lambda e: min(natural(label(layout.id[i])) for i in e["ids"])):
         eps = [layout.id[i] for i in e["ids"]]
@@ -330,8 +315,7 @@ def skipped(entries, names=10):
 
 
 def build(entries, series, episodes, download_root, hashes):
-    """The immutable plan the owner approves. No downloadId is sent: Sonarr then never links the import
-    to the torrent, so its Remove Completed setting cannot delete a pack that is still seeding."""
+    """No downloadId: Sonarr's Remove Completed could then delete a pack that is still seeding."""
     layout, chosen = Layout(episodes, series["id"]), [e for e in entries if e["ids"]]
     if not chosen:
         raise ValueError("no file maps to a missing episode: " + "; ".join(skipped(entries, 3))[:600])

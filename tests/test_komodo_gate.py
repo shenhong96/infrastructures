@@ -1,6 +1,3 @@
-"""Part of the recovery gate: Komodo's sync files can only carry what the sync that reads
-them may apply. The rules are policy/gate.py's (the `gate` check runs them on every PR);
-this runs them on the repo as it is. Run from the repo root: python3 -m unittest discover tests"""
 import sys
 import tomllib
 import unittest
@@ -17,7 +14,6 @@ class KomodoGate(unittest.TestCase):
         self.assertEqual(gate.komodo_findings(ROOT, exceptions), [])
 
     def test_procedures_are_scheduled_after_adoption(self):
-        # Phase 3 step 7 turned the job on.
         for proc in tomllib.loads((ROOT / "komodo/procedures.toml").read_text())["procedure"]:
             with self.subTest(proc["name"]):
                 self.assertTrue(proc["config"]["schedule_enabled"])

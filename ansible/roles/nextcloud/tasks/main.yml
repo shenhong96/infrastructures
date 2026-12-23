@@ -1,9 +1,4 @@
-# The Nextcloud stack adopted as found: packages, their config files, and (only when the
-# code is missing) the Nextcloud release itself. Never touched: config.php, the data
-# folder (/mnt/nc_data, a mount from the host), /var/lib/mysql, occ. The nginx package is
-# held at the build running now (it came from nginx.org, which the live box no longer
-# lists); the PHP, MariaDB, Redis and fail2ban packages take whatever version is there.
-# Not managed: PHP 7.4 and 8.0, acme.sh; both are being removed.
+# Never touch config.php, the data folder (/mnt/nc_data), /var/lib/mysql or occ from here.
 
 - name: Apt sources and keyrings # noqa: risky-file-permissions
   ansible.builtin.copy:
@@ -116,10 +111,7 @@
     - etc/fail2ban/filter.d/nextcloud.conf
   notify: Reload fail2ban
 
-# Only when /var/www/nextcloud has no code (a machine built from scratch). It never
-# updates: upgrading is a separate, deliberate job (maintenance mode, database dump).
-# No config.php here, so this leaves a site that still needs occ maintenance:install
-# or a restored config.php and database (README).
+# Only when the code is missing, never to upgrade: that needs maintenance mode and a database dump.
 - name: Nextcloud release, only if the code is missing
   block:
     - name: Is there code
@@ -136,7 +128,7 @@
             dest: /var/tmp/nextcloud-30.0.4.tar.bz2
             checksum: sha256:eb6aaba9acef442f2b3e4a996b7ee8a5ed24442f9bba681237fb28ed970e1fa5
             mode: "0644"
-            timeout: 120 # the default 10 s timed out once on the scratch test
+            timeout: 120 # the default 10 s is too short for this download
 
         - name: /var/www # noqa: risky-file-permissions
           ansible.builtin.file:

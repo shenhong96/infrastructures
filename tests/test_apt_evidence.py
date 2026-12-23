@@ -1,4 +1,3 @@
-"""No Proxmox host, container or apt required: every command is faked."""
 import importlib.util
 import os
 import re
@@ -50,7 +49,6 @@ class AptEvidence(unittest.TestCase):
         self.pct_list = 'VMID       Status     Lock         Name\n101        running                 File-Server\n' \
                         '104        running    backup       Proxy\n121        stopped                 diag\n' \
                         '123        running                 new\n'
-        # (machine, command) -> stdout, None for a failed command. 'host' is the host, else the vmid.
         self.answers = {}
 
     def fake_run(self, args, limit):
@@ -191,7 +189,7 @@ class AptEvidence(unittest.TestCase):
     def test_every_container_at_its_limit_still_fits_the_unit_timeout(self):
         unit = (SOURCE.parent / 'apt-evidence.service').read_text()
         minutes = int(re.search(r'^TimeoutStartSec=(\d+)min$', unit, re.M)[1])
-        containers = 10  # nine today and room for one more
+        containers = 10  # nine containers and room for one more
         worst = 60 + (self.a.SIMULATE + self.a.PROBE) + containers * (
             self.a.UPDATE + self.a.SIMULATE + self.a.PROBE + 3 * 15)
         self.assertLess(worst, minutes * 60)

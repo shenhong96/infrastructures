@@ -165,20 +165,16 @@ tests:
   - name: a container in a restart loop alerts after ten minutes; a recreate or an update does not
     interval: 1m
     input_series:
-      # Restarting about once a minute, seen "running" at every sample.
       - series: 'homelab_container_restarts{host="apps",container="speedtest"}'
         values: '4862+1x30'
       - series: 'homelab_container_state{host="apps",container="speedtest",state="running"}'
         values: '1x30'
-      # Stuck "restarting" with a count that no longer moves.
       - series: 'homelab_container_restarts{host="vpn",container="sonarr"}'
         values: '7x30'
       - series: 'homelab_container_state{host="vpn",container="sonarr",state="restarting"}'
         values: '1x30'
-      # Recreated: the count starts again from 0.
       - series: 'homelab_container_restarts{host="apps",container="gotify"}'
         values: '4862x5 0x25'
-      # Two restarts, then quiet.
       - series: 'homelab_container_restarts{host="apps",container="homer"}'
         values: '0x5 2x25'
     alert_rule_test:
@@ -300,7 +296,6 @@ tests:
     input_series:
       - series: 'vzdump_job_failed{job="node-exporter",host="proxmox"}'
         values: '1x200'
-      # last job ended 8 days and a bit before the test starts
       - series: 'vzdump_job_last_end_timestamp_seconds{job="node-exporter",host="proxmox"}'
         values: '-700000x200'
     alert_rule_test:
@@ -328,7 +323,6 @@ tests:
     input_series:
       - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="sanoid"}'
         values: '1x30'
-      # sanoid last succeeded 3 days before the test starts; snapraid 3 days too, within its 8
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="sanoid"}'
         values: '-259200x30'
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="snapraid"}'
@@ -476,12 +470,10 @@ tests:
         values: '691200x90'
       - series: 'offsite_backup_job_max_age_seconds{job="node-exporter",host="proxmox",batch="offsite-check-proxmox"}'
         values: '3024000x90'
-      # dumps succeeded as the test starts; set-a just over 8 days before it; the check never
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="offsite-dumps"}'
         values: '0x90'
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="offsite-set-a"}'
         values: '-700000x90'
-      # no allowed age, so never an off-site alert however old
       - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="sanoid"}'
         values: '-9000000x90'
     alert_rule_test:
@@ -495,7 +487,6 @@ tests:
             exp_annotations: {summary: "offsite-set-a has not succeeded within its allowed time"}
           - exp_labels: {job: node-exporter, host: proxmox, batch: offsite-check-proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
             exp_annotations: {summary: "offsite-check-proxmox has not succeeded within its allowed time"}
-  # disk-health: SMART
   - name: pending sectors alert after an hour and clear; a clean disk stays quiet
     interval: 1m
     input_series:
@@ -600,12 +591,10 @@ tests:
         values: '0x200'
       - series: 'smart_collect_success{disk="d2",host="proxmox"}'
         values: '1x200'
-      # read 9 days before the test starts
       - series: 'smart_last_read_timestamp_seconds{disk="d3",host="proxmox"}'
         values: '-777600x200'
       - series: 'smart_last_read_timestamp_seconds{disk="d2",host="proxmox"}'
         values: '0x200'
-      # in standby at every run, so never read: d4 for 9 days, d5 since the test began
       - series: 'smart_collect_success{disk="d4",host="proxmox"}'
         values: '1x200'
       - series: 'smart_first_seen_timestamp_seconds{disk="d4",host="proxmox"}'
@@ -653,7 +642,6 @@ tests:
         exp_alerts:
           - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
             exp_annotations: {summary: "No SMART collection for two hours"}
-  # disk-health: ZFS
   - name: a pool that is not online alerts; an online one doesn't
     interval: 1m
     input_series:
@@ -707,7 +695,6 @@ tests:
   - name: a scrub 41 days old or never seen is overdue; 39 days is not
     interval: 5m
     input_series:
-      # last scrub 38 and 40 days before the test starts, evaluated 25 h in
       - series: 'zfs_pool_last_scrub_timestamp_seconds{pool="rpool",host="proxmox"}'
         values: '-3283200x320'
       - series: 'zfs_pool_last_scrub_timestamp_seconds{pool="ZFS-DATA",host="proxmox"}'
@@ -738,7 +725,6 @@ tests:
         exp_alerts:
           - exp_labels: {file: /host/var/lib/node_exporter/textfile/zfs-pool.prom, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: zfs}
             exp_annotations: {summary: "ZFS pool numbers are stale or missing"}
-  # komodo-exporter's rules.
   - name: a komodo-exporter that can't be scraped or can't read Core alerts after fifteen minutes
     interval: 1m
     input_series:

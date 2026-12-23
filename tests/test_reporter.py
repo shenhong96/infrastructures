@@ -1,6 +1,3 @@
-"""The deploy reporter's decisions (ansible/roles/semaphore/files/reporter.py): what each commit's
-deploy/ansible and deploy/stacks say, and that nothing but fixed wording and lab links goes out.
-Run from the repo root: python3 -m unittest discover tests"""
 import sys
 import tempfile
 import time
@@ -20,7 +17,6 @@ T0 = 1_000_000.0  # A merged; B a minute later
 
 
 def facts(now=T0 + 120, statuses=None, tasks=(), komodo=None):
-    """tasks=None: Semaphore unreadable; komodo=None: Komodo unreadable."""
     return {"now": now, "commits": [{"sha": B, "time": T0 + 60}, {"sha": A, "time": T0}],
             "statuses": statuses or {}, "tasks": None if tasks is None else list(tasks), "komodo": komodo}
 
@@ -30,7 +26,6 @@ def status(state, description, url=None, created=T0):
 
 
 def out(f, context):
-    """{sha: (state, description, url, push)} for one context."""
     return {s["sha"]: (s["state"], s["description"], s["url"], s["push"])
             for s in r.decide(f, CFG) if s["context"] == context}
 
@@ -154,8 +149,6 @@ UP = {"state": "running", "status": "Up 3 minutes"}  # no health check
 
 
 def stack(id_="s1", name="immich", latest=B[:8], deployed=B[:8], pending=False, deploys=None, services=(UP,)):
-    """A stack as gather() hands it over. By default: Komodo pulled B and deployed it at B at
-    T0+200 to T0+300, and it is up."""
     return {"id": id_, "name": name, "latest": latest, "deployed": deployed, "pending": pending,
             "deploys": [{"id": "d1", "start": T0 + 200, "end": T0 + 300, "success": True}] if deploys is None else deploys,
             "services": None if services is None else list(services)}
@@ -184,7 +177,7 @@ class Stacks(unittest.TestCase):
         self.assertEqual(got[B], ("success", "stacks deployed", self.RUN, False))
 
     def test_the_run_that_pulled_it_counts_however_soon_after_the_merge(self):
-        # Review F2: deployed by a run that started 10 s after the merge, unhealthy since; a later run changed nothing.
+        # Deployed by a run that started 10 s after the merge, unhealthy since; a later run changed nothing.
         k = kom(stack(deploys=[{"id": "d1", "start": T0 + 70, "end": T0 + 80, "success": True}],
                       services=[{"state": "running", "status": "Up 9 minutes (unhealthy)"}]),
                 runs=[{"id": "u0", "start": T0 + 70, "done": True, "success": True},
@@ -236,7 +229,7 @@ class Stacks(unittest.TestCase):
         self.assertEqual(self.got(k)[B][:2], ("failure", "immich: not running +1 more"))
 
     def test_stacks_are_matched_by_id_not_by_name(self):
-        # Review F5: two names that both show as "stack", and a real stack named "stack".
+        # Two names that both show as "stack", and a real stack named "stack".
         k = kom(stack("s1", "Bad Name", services=[]), stack("s2", "Other Bad"), stack("s3", "stack"))
         self.assertEqual(self.got(k)[B], ("failure", "stack: not running", f"{KOM}/stacks/s1", True))
 
@@ -244,7 +237,7 @@ class Stacks(unittest.TestCase):
         self.assertEqual(self.got(kom(stack(latest="c" * 8)))[B][:2], ("pending", "waiting for Komodo"))
 
     def test_a_restart_only_change_is_checked_too(self):
-        # Final review: for a requires = "Restart" file Komodo restarts and leaves deployed_hash where it was.
+        # For a requires = "Restart" file Komodo restarts and leaves deployed_hash where it was.
         restarted = dict(deployed=A[:8], deploys=[{"id": "r1", "start": T0 + 200, "end": T0 + 300, "success": True,
                                                    "restart": True}])
         self.assertEqual(self.got(kom(stack(**restarted)))[B][:2], ("success", "stacks deployed"))
@@ -252,9 +245,7 @@ class Stacks(unittest.TestCase):
         self.assertEqual(self.got(kom(sick))[B][:2], ("failure", "immich: unhealthy"))
 
     def test_the_previous_merges_deploy_isnt_this_ones(self):
-        # Proof 9 (PR #45): a base-only merge 2 min after a canary merge said "stacks deployed", because
-        # the canary's deploy for A started inside B's SKEW window. A full deploy moves deployed_hash, so
-        # only a restart is matched by time.
+        # A restart is matched by time, so another canary deploy inside SKEW must not count for a base-only merge.
         k = kom(stack(deployed=A[:8], deploys=[{"id": "d1", "start": T0 + 30, "end": T0 + 40, "success": True}]))
         self.assertEqual(self.got(k)[B][:2], ("success", "no stacks changed"))
 
@@ -273,8 +264,7 @@ class Pending(unittest.TestCase):
         self.assertFalse(r.pending({"deployed_contents": [f1], "remote_contents": None}))
 
     def test_changes_komodo_ignores(self):
-        # Final review: DeployStackIfChanged skips a changed file whose requires is None (the default) and
-        # never looks at a file that is only in what it deployed, so neither ever deploys.
+        # DeployStackIfChanged never deploys a changed file whose requires is None, or one only in what it deployed.
         f1, gone = {"path": "compose.yaml", "contents": "a"}, {"path": "old.env", "contents": "x"}
         self.assertFalse(r.pending({"deployed_contents": [f1], "remote_contents": [dict(f1, contents="b", requires="None")]}))
         self.assertFalse(r.pending({"deployed_contents": [f1, gone], "remote_contents": [dict(f1, requires="Redeploy")]}))
@@ -296,7 +286,7 @@ class Newest(unittest.TestCase):
 
 
 class Sources(unittest.TestCase):
-    """Review F6: a source that answers in the wrong shape skips its own context only."""
+    """A source answering in the wrong shape skips its own context only."""
     NOW = r.ts("2026-10-05T01:01:00Z")
 
     def setUp(self):
@@ -327,8 +317,7 @@ class Sources(unittest.TestCase):
             return r.gather(CFG, self.NOW)
 
     def test_komodo_answers_in_its_own_shape(self):
-        # Final review: ListFullStacks gives whole Stacks, whose id is Mongo's {"$oid": ...} (list items
-        # give a plain id), and a change to a requires = "Restart" file shows as a RestartStack update.
+        # ListFullStacks ids are {"$oid": ...}; a requires = "Restart" change shows as a RestartStack update.
         oid = "6700000000000000000000a1"
         stacks = [{"_id": {"$oid": oid}, "name": "immich", "info": {
             "latest_hash": "bbbbbbbb", "deployed_hash": "aaaaaaaa", "deployed_contents": [], "remote_contents": []}}]
@@ -352,10 +341,9 @@ class Sources(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
-    """Review F4: one status's failure never holds back another's."""
+    """One status's failure never holds back another's."""
 
     def posted(self, changes):
-        """The statuses main() posts while Gotify is down."""
         cfg = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         cfg.write('{"repo": "o/r"}')
         cfg.close()
@@ -375,7 +363,7 @@ class Main(unittest.TestCase):
         self.assertEqual(self.posted(changes), [f"/repos/o/r/statuses/{B}"])
 
     def test_a_push_that_keeps_failing_lets_its_status_through(self):
-        # Final review: Gotify runs in aio, so a merge that breaks aio must still show as failure.
+        # Gotify runs in aio, so a merge that breaks aio must still show as failure.
         changes = [{"sha": A, "context": "deploy/stacks", "state": "failure", "description": "aio: unhealthy",
                     "url": None, "push": True, "since": time.time() - r.HOLD}]
         self.assertEqual(self.posted(changes), [f"/repos/o/r/statuses/{A}"])

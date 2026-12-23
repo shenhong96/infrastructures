@@ -1,6 +1,3 @@
-# Safety settings on every stack, enforced by tests/test_komodo_gate.py: a sync only creates
-# or updates the stack record. Nothing deploys until someone runs DeployStack on it.
-
 [[stack]]
 name = "monitoring-server"
 [stack.config]
@@ -15,7 +12,6 @@ branch = "main"
 git_provider = "github.com"
 run_directory = "stacks/monitoring-server"
 file_paths = ["compose.yaml"]
-# Static config bind-mounted from this folder and read at start: a change restarts only that service.
 config_files = [
   { path = "prometheus.yml", services = ["prometheus"], requires = "Restart" },
   { path = "lxc-rules.yml", services = ["prometheus"], requires = "Restart" },

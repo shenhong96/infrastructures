@@ -1,4 +1,3 @@
-"""The inventory, not a firewall-file marker, owns an enrolled CT's NIC firewall flag."""
 import contextlib
 import io
 import json

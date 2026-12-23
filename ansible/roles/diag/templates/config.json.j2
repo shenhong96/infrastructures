@@ -1,6 +1,3 @@
-{#- App bases are fixed here: Hermes can never name host, port or scheme. Keys come from
-    host_vars/diag/secrets.sops.yml. HTTP never leaves this network namespace:
-    diag-tls authenticates both network paths with pinned mutual TLS. -#}
 {{ {
   'bind': '127.0.0.1',
   'port': 8796,

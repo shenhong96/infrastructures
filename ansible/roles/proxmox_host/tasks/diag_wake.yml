@@ -1,4 +1,3 @@
-# On-demand start / idle stop for the diag LXC (CT 121). Spec 2026-11-25 §6.3.
 - name: Diag wake group (nginx in hermes-homelab-gateway gets it via group_add)
   ansible.builtin.group:
     name: diag-wake

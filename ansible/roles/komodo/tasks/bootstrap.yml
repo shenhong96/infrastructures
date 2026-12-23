@@ -1,8 +1,4 @@
-# Core is up and healthy. Keys first, then the API: the admin login, the sync, the agents'
-# keys. Every step checks before it creates, so a second run changes nothing.
-
-# Core makes a new key pair, silently, when keys/ is empty. Nothing is written back to the
-# agents here; the periphery role stops the run if the key they trust is a different one.
+# Core silently makes a new key pair when keys/ is empty.
 - name: Core's key pair is there
   ansible.builtin.stat:
     path: "{{ komodo_dir }}/keys/core.key"

@@ -1,8 +1,3 @@
-# Deploys the stacks named in komodo_deploy, one after the other, and stops at the first one
-# that fails. Nothing else deploys anything: the syncs only create stack records. Run from the
-# komodo role (the play's login is reused), e.g.
-#   ansible-playbook site.yml --tags komodo -e '{"komodo_deploy": ["canary-nextcloud"]}'
-# or alone with tasks_from: deploy. The list never lives in a committed file.
 - name: The komodo_deploy list is a list of names
   ansible.builtin.assert:
     that:

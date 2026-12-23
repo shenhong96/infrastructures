@@ -29,7 +29,7 @@ from urllib.parse import quote
 
 SOCK = '/run/diag-wake/diag.sock'
 CANARY_FILE = '/root/diag-canaries.json'
-EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')  # as in diag.py
+EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
 
 
 class UnixConn(http.client.HTTPConnection):
@@ -53,7 +53,6 @@ def get(path):
 
 
 def forms(value):
-    """The encodings a leaked value could hide in. Base64 at all 3 alignments."""
     out = {value, quote(value, safe=''), value.encode().hex(), json.dumps(value)[1:-1]}
     raw = value.encode()
     for shift in range(3):
@@ -116,7 +115,7 @@ def check():
         results.append((name, ok or warn))
         print(('PASS ' if ok else ('WARN ' if warn else 'FAIL ')) + name)
 
-    for _ in range(24):  # cold start: each app is ready after its first harvest (up to ~2 min)
+    for _ in range(24):  # cold start: the first harvest takes up to ~2 min
         status, idx = wrap(*get('/diag/'))
         if status == 200 and idx and set(idx['ready']) == set(idx['apps']):
             break
@@ -141,7 +140,7 @@ def check():
     for app, path in reads:
         status, body = get('/diag/%s%s' % (app, path))
         name = '%s %s' % (app, path.split('?')[0])
-        strict = app in ('seerr', 'bazarr')  # 200 only, and no email address in the body
+        strict = app in ('seerr', 'bazarr')
         record('%s answered (%d)' % (name, status), status == 200 if strict else status in (200, 502))
         if strict:
             record('%s holds no email address' % name, not EMAIL_RE.search(body))

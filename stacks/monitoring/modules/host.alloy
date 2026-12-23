@@ -1,6 +1,3 @@
-// The machine itself (an LXC, a VM or the Proxmox host): CPU, memory, disks, network, load,
-// pressure and uptime, from the node_exporter built into Alloy. It reads the machine's /proc, /sys
-// and / mounted under /host (compose.yaml).
 declare "host_metrics" {
 	argument "forward_to" {
 		comment = "Where the samples go."
@@ -22,9 +19,7 @@ declare "host_metrics" {
 			mount_points_exclude = "^/(dev|proc|run|sys|var/lib/docker)($|/)"
 		}
 
-		// Docker's bridges and veth pairs, traffic-shaping devices and tunnels (tailscale, wireguard):
-		// the containers' traffic is counted per container, and a tunnel's is already on eth0, so
-		// counting both would double it.
+		// Skip Docker and tunnel interfaces: their traffic is already counted per container or on eth0.
 		netdev {
 			device_exclude = "^(lo|veth.*|docker\\d+|br-.*|ifb\\d+|tailscale\\d+|wg\\d+)$"
 		}
@@ -38,8 +33,7 @@ declare "host_metrics" {
 			replacement  = argument.host.value
 		}
 
-		// The exporter would call it integrations/unix: node_exporter is the name Grafana's
-		// Linux dashboards and mixins look for.
+		// Grafana's Linux dashboards and mixins look for this job name.
 		rule {
 			target_label = "job"
 			replacement  = "integrations/node_exporter"
@@ -55,7 +49,6 @@ declare "host_metrics" {
 	prometheus.relabel "node" {
 		forward_to = argument.forward_to.value
 
-		// Only what the dashboards use: a new panel that needs more adds its metric here.
 		rule {
 			source_labels = ["__name__"]
 			regex         = "up|node_uname_info|node_os_info|node_boot_time_seconds|node_time_seconds|node_load(1|5|15)|node_cpu_seconds_total|node_memory_(MemTotal|MemAvailable|SwapTotal|SwapFree)_bytes|node_filesystem_(size|avail)_bytes|node_disk_(read|written)_bytes_total|node_network_(receive|transmit)_bytes_total|node_pressure_(cpu|memory|io)_(waiting|stalled)_seconds_total"

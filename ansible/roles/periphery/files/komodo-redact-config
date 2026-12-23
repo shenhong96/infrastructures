@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Komodo stores the output of `docker compose config` in its database. With secrets passed in
-through env files that output holds them in clear, so a stack's compose_cmd_wrapper pipes it
-through here:  docker compose ... config | komodo-redact-config secrets.env [app.env ...]
-Every value in the named env files is replaced by REDACTED. Fails closed: if a value would
-survive (or a file can't be read), nothing goes to stdout and the exit code stops the deploy.
-Installed by roles/periphery."""
+"""Redacts env-file values from `docker compose config` output before Komodo stores it; fails closed."""
 import re
 import sys
 

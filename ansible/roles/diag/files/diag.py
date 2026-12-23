@@ -31,29 +31,22 @@ NEEDS = {'qui': QBITS}
 FIELD_RE = re.compile(r'pass(word|key)?|secret|token|api_?key|rss_?key|auth|cookie|session|credential|private', re.I)
 SERVARR_DENY = ('release', 'search', 'indexer/test', 'filesystem', 'mediacover',
                 'system/backup', 'log', 'config/host', 'command', 'update', 'apikey', 'manualimport')
-# qBittorrent 5.1.4 accepts GET on every action outside webapplication.h's
-# m_allowedMethod list. Of those, these return secrets, files or browse disk, or
-# act (search/downloadTorrent fetches a torrent). Audit 2026-11-26.
+# qBittorrent answers GET on most actions; these leak secrets or files, browse disk, or act.
 QBIT_DENY = ['/api/v2/torrents/export', '/api/v2/torrents/sslparameters', '/api/v2/log', '/api/v2/app/shutdown',
              '/api/v2/app/cookies', '/api/v2/app/getdirectorycontent', '/api/v2/auth', '/api/v2/search',
              '/api/v2/torrentcreator']
 APPS = {
     'qbit': {'prefixes': ['/api/v2/'], 'deny': QBIT_DENY},
     'qbit-ubits': {'prefixes': ['/api/v2/'], 'deny': QBIT_DENY},
-    # qui v1.36.1: health is /health outside /api. The diag key holds read-only
-    # permissions (README); 'download' keeps content-file reads (Torrents: read) out;
-    # getDirectoryContent, free-space and mediainfo touch the disk at a given path.
+    # 'download' blocks content-file reads; getdirectorycontent, free-space and mediainfo touch disk paths.
     'qui': {'prefixes': ['/api/instances', '/api/version'], 'exact': ['/api/client-settings'], 'deny_contains': ['export', 'backup', 'api-keys', 'apikeys', 'auth', 'logs', 'download', 'getdirectorycontent', 'free-space', 'mediainfo']},
     'sonarr': {'prefixes': ['/api/v3/'], 'deny': ['/api/v3/' + p for p in SERVARR_DENY]},
     'radarr': {'prefixes': ['/api/v3/'], 'deny': ['/api/v3/' + p for p in SERVARR_DENY]},
-    # Prowlarr 2.7 NewznabController performs searches/downloads on these GETs.
-    # Withholding its XML/torrent response afterwards cannot undo the action.
+    # These GETs search and download; withholding the response afterwards cannot undo that.
     'prowlarr': {'prefixes': ['/api/v1/'], 'deny': ['/api/v1/' + p for p in SERVARR_DENY], 'deny_regex': [r'^/api/v1/indexer/[^/]+/(newznab|download)(/|$)']},
-    # Jellyfin 12.4: RemoteImages, RemoteSearch/Subtitles and /Packages fetch from outside.
+    # RemoteImages, RemoteSearch and /Packages fetch from outside: keep them denied.
     'jellyfin': {'prefixes': ['/system/info', '/sessions', '/scheduledtasks', '/library/virtualfolders', '/items', '/users/*/items', '/devices', '/plugins', '/health'], 'deny': ['/environment'], 'deny_regex': [r'^/items/[^/]+/(download|file|images|remoteimages|remotesearch)(/|$)', r'^/users/[^/]+/items/[^/]+/(download|file|images)(/|$)', r'^/plugins/[^/]+/configuration(/|$)']},
-    # Seerr 3.5.1 and Bazarr 1.6.2: allowlists, so a route added by an upgrade stays closed.
-    # Seerr keeps email and plexId in every nested requestedBy; the media server's item ids are
-    # 32-hex, which the hex-key tripwire would block.
+    # Seerr and Bazarr are allowlists, so a route added by an upgrade stays closed.
     'seerr': {'prefixes': [],
               'exact': ['/api/v1/' + p for p in ('status', 'request', 'request/count', 'media', 'issue', 'issue/count', 'settings/jobs', 'settings/about')],
               'allow_regex': [r'/api/v1/(request|issue|movie|tv)/[0-9]+'],
@@ -82,9 +75,7 @@ TRIPWIRES = [(name, re.compile(pattern)) for name, pattern in (
     ('slack', r'xox[baprs]-[A-Za-z0-9-]{10,}'),
     ('hex-key', r'\b[a-f0-9]{32}\b'),
 )]
-# Jellyfin item/server IDs, Etags, image tags and media source IDs are all
-# 32-hex, so hex-key would block most Jellyfin reads. Its own API key is still
-# exact-redacted (layer 1) and AccessToken fields are masked by name (layer 2).
+# Jellyfin IDs are 32-hex, so hex-key would block most reads; its own key is still exact-redacted.
 TRIPWIRE_SKIP = {'jellyfin': ('hex-key',)}
 
 
@@ -169,17 +160,12 @@ TOKEN_RE = re.compile(r'[A-Za-z0-9+=]{16,}')
 # ponytail: also masks a release name such as x264@GROUP.mkv.
 # The lookbehind tries each run once, so a long run without an address stays linear.
 EMAIL_RE = re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
-HASH_RE = re.compile(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}')  # torrent info hashes
+HASH_RE = re.compile(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}')
 JELLYFIN_ID_RE = re.compile(r'[A-Fa-f0-9]{32}')
 
 
 def looks_random(token, app=None):
-    """Shape check for secrets diag never learned (Servarr returns its own
-    credentials masked, so they cannot be harvested): 16+ chars of letters AND
-    digits with high per-character entropy. Torrent hashes, and Jellyfin's
-    32-hex IDs inside Jellyfin responses, are exempt.
-    ponytail: heuristic; a long random-looking release-name token is masked too.
-    """
+    """ponytail: heuristic; a long random-looking release-name token is masked too."""
     if HASH_RE.fullmatch(token) or (app == 'jellyfin' and JELLYFIN_ID_RE.fullmatch(token)):
         return False
     if not (re.search(r'[0-9]', token) and re.search(r'[A-Za-z]', token)):
@@ -195,8 +181,7 @@ def redact(obj, secrets, app=None):
     key_mask, mask_email = rules.get('mask'), rules.get('mask_email')
 
     def text(value):
-        # Layers 3, 1, email (per app), then the entropy layer, for every string: values AND keys
-        # (qBittorrent sync/maindata uses tracker URLs as dictionary keys).
+        # Applies to keys too: qBittorrent sync/maindata uses tracker URLs as dictionary keys.
         cleaned = clean_url(value)
         counts['url'] += cleaned != value
         cleaned, n = secrets.scrub(cleaned)
@@ -363,8 +348,7 @@ class DeadlineReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer):
-        # BufferedReader uses this for headers, chunk framing AND response bodies.
-        # Recompute the budget for every recv, not merely every response.read().
+        # Reset the budget on every recv, not per response.read(): headers and chunk framing read here too.
         self.sock.settimeout(time_left(self.deadline))
         size = self.sock.recv_into(buffer)
         time_left(self.deadline)
@@ -390,8 +374,7 @@ class DeadlineSocket(socket.socket):
     def makefile(self, mode='r', buffering=None, **kwargs):
         if mode != 'rb':
             raise ValueError('only binary response reads are supported')
-        # HTTPConnection may close its socket after parsing Connection: close.
-        # The response owns a duplicate until its buffered reader is closed.
+        # The response needs its own fd: HTTPConnection may close the socket on Connection: close.
         reader_sock = socket.socket(fileno=os.dup(self.fileno()))
         return io.BufferedReader(DeadlineReader(reader_sock, self.deadline))
 
@@ -414,8 +397,7 @@ def fetch(app, path_qs, cfg):
     try:
         config = cfg['apps'][app]
         base = urlsplit(config['base'])
-        # Only same-namespace loopback stunnel listeners are permitted. A stale
-        # LAN base must fail closed rather than leak keys on the shared bridge.
+        # Loopback stunnel only: a LAN base must fail closed, not leak keys.
         if base.scheme != 'http' or base.username is not None or base.password is not None or base.path not in ('', '/') or base.query or base.fragment:
             raise ValueError('invalid app base')
         host = str(IPv4Address(base.hostname))
@@ -439,12 +421,6 @@ def fetch(app, path_qs, cfg):
 
 
 class Readiness:
-    """Apps whose secret sources have been harvested at least once since start.
-
-    Never withdrawn: Secrets only grow, so a running or failed refresh cannot
-    weaken redaction of what was already learned. Per app, so one broken app
-    does not block reads of the others.
-    """
     def __init__(self):
         self._apps = set()
         self._cycles = 0
@@ -468,20 +444,18 @@ class Readiness:
             return self._ready(app)
 
     def wait(self, app, timeout):
-        """Block until app is ready or the first harvest cycle has finished."""
         with self._cond:
             self._cond.wait_for(lambda: self._ready(app) or self._cycles, timeout)
             return self._ready(app)
 
 
 def harvest_once(cfg, secrets, cache, ready):
-    """Harvest every source; mark each app ready when its own sources succeed."""
     complete = True
     for value in cache.values():
         secrets.add(value, 'tracker')
     for app in APPS:
         if app not in cfg['apps'] or (app not in PROVIDER_PATHS and app not in QBITS):
-            ready.mark(app)  # nothing to harvest
+            ready.mark(app)
     for app, paths in PROVIDER_PATHS.items():
         if app not in cfg['apps']:
             continue
@@ -518,9 +492,7 @@ def harvest_once(cfg, secrets, cache, ready):
                 hashes.append(torrent_hash)
             done, known = cache.done_hashes(), cache.known_hashes()
             todo = [h for h in hashes if app + ':' + h not in done]
-            # Never-seen torrents gate readiness. Stale entries are refreshed
-            # after marking ready: their old values are already in Secrets, so a
-            # cold start does not wait for re-reading every torrent.
+            # Only never-seen torrents gate readiness; stale values are already in Secrets.
             # ponytail: a passkey rotated while stopped is unknown until its refresh.
             unseen = [h for h in todo if app + ':' + h not in known]
             stale = [h for h in todo if app + ':' + h in known]
@@ -613,8 +585,7 @@ class DiagHandler(BaseHTTPRequestHandler):
 
 
 def header_secrets(headers):
-    """Each configured header value, plus the bare key Jellyfin's header wraps
-    (MediaBrowser Token="<key>"), so exact-value redaction knows the key itself."""
+    """Header values plus the bare key inside Jellyfin's Token="...", so redaction knows it."""
     out = []
     for value in headers.values():
         out.append(value)

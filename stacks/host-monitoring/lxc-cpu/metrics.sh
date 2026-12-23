@@ -1,19 +1,5 @@
 #!/bin/sh
-# Per-guest CPU and memory, from the Proxmox host's cgroups (/sys/fs/cgroup/lxc, mounted read-only at /cgroup).
-# A guest's own /proc/stat and loadavg come from lxcfs and show the host's, so the guest can't say.
-# The guest's limit is set on this cgroup, so an OOM kill that limit causes is counted here and
-# nowhere inside the guest (cAdvisor's container_oom_events_total misses it).
-# busybox httpd runs this on every scrape: nothing is cached, nothing is written.
-#   lxc_cpu_usage_seconds_total (and _user_, _system_)  CPU time the guest used
-#   lxc_pressure_cpu_*_seconds_total                    time its tasks waited (some) or all stalled (full) on a CPU
-#   lxc_cpu_cores                                       the cores it may use
-#   lxc_memory_usage_bytes, lxc_memory_limit_bytes      memory charged to the guest (page cache included), its cap
-#   lxc_memory_unreclaimable_bytes                      anon + shmem + unreclaimable slab: what the kernel can't drop while the host has no swap
-#   lxc_memory_oom_kills_total                          processes the kernel OOM-killed in the guest (at its cap, or in a host-wide OOM)
-#   lxc_memory_major_faults_total                       pages read back from disk: climbs fast when it thrashes
-#   lxc_pressure_memory_*_seconds_total, lxc_pressure_io_*  time its tasks waited (some) or all stalled (full) on memory, IO
-# host is the machine's inventory name (stacks/monitoring/hosts/): add a guest there and here.
-# A guest not listed here still shows up, as host="ct<vmid>".
+# Read from the host's cgroups: lxcfs shows a guest the host's /proc/stat and loadavg.
 echo "Content-Type: text/plain; version=0.0.4"
 echo
 cd "${CGROOT:-/cgroup}" 2>/dev/null || exit 0
@@ -26,7 +12,6 @@ function lines(path, i, n, a) {
 	close(path)
 	return n
 }
-# "1-4,6,9" is 6 cores
 function count(s, n, i, p, r) {
 	n = split(s, p, ",")
 	r = 0
@@ -77,14 +62,12 @@ BEGIN {
 	emit("lxc_pressure_io_waiting_seconds_total", "counter", "Time some of the guest tasks waited for IO (PSI some).", isome, us)
 	emit("lxc_pressure_io_stalled_seconds_total", "counter", "Time all of the guest tasks waited for IO (PSI full).", ifull, us)
 }
-# PSI file: "some ... total=<usec>" and "full ... total=<usec>" into s[v] and f[v]
 function psi(path, v, s, f, c, j, t) {
 	c = lines(path)
 	for (j = 1; j <= c; j++) {
 		if (match(out[j], /total=[0-9]+/)) { t = substr(out[j], RSTART + 6, RLENGTH - 6); if (out[j] ~ /^some/) s[v] = t; if (out[j] ~ /^full/) f[v] = t }
 	}
 }
-# "<key> <value>" lines (memory.stat, memory.events): the value, or "" when the key is missing
 function key(path, k, c, j, a) {
 	c = lines(path)
 	for (j = 1; j <= c; j++) { split(out[j], a, " "); if (a[1] == k) return a[2] }

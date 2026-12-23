@@ -1,9 +1,3 @@
-// Every Docker container on the machine: CPU, memory against its limit, network, start time and
-// OOM kills, from the cAdvisor built into Alloy. It finds the containers through docker.sock and
-// containerd.sock (it registers none without both), reads their usage from /sys/fs/cgroup, and
-// their network through the machine's processes (pid: host). Containers that share a network
-// (host, or another container's) each report that network's total. Per-container disk I/O would
-// also need the machine's devices; the machine's own totals (host.alloy) cover it for now.
 declare "docker_metrics" {
 	argument "forward_to" {
 		comment = "Where the samples go."
@@ -39,7 +33,6 @@ declare "docker_metrics" {
 			regex         = "container_.+;"
 			action        = "drop"
 		}
-		// The same names the logs carry (logs.alloy), so a panel can go from one to the other.
 		rule {
 			source_labels = ["name"]
 			target_label  = "container"

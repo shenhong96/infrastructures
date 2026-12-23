@@ -5,17 +5,13 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
-    # Heartbeat for the Hermes receiver's dead-man check: it pages when this
-    # stops arriving (15 min). Never shown as an alert.
-    # No rule pages (owner, 2026-12-11): every alert is tier warn or digest.
+    # Watchdog is the dead-man heartbeat: the Hermes receiver pages if it stops for 15 min.
     - matchers: ['alertname="Watchdog"']
       receiver: hermes
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 5m
-    # Everything else goes to `digest` (no integration): nothing is pushed.
-    # Hermes pulls firing alerts on demand via ALERTS{} on the Prometheus door
-    # (owner, 2026-12-22).
+    # `digest` has no integration on purpose: Hermes pulls firing alerts from Prometheus.
 receivers:
   - name: digest
   - name: hermes
@@ -30,10 +26,8 @@ inhibit_rules:
   - source_matchers: ['severity="critical"']
     target_matchers: ['severity="warning"']
     equal: [alertname, host]
-  # Only alerts computed from node-exporter go quiet with it; lxc-cpu alerts
-  # (OOM, memory) and guest telemetry come from other sources and must still fire.
+  # Mute only node-exporter-derived alerts; lxc-cpu and guest telemetry alerts must still fire.
   - source_matchers: ['alertname="HostTelemetryLost"']
-    # SMART and ZFS numbers come from node-exporter too: their rules' absent() branches fire with it.
     target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing|BackupOffsiteNotConfigured|SmartCollectorStale|SmartDiskMissing|ZfsCollectorStale|ZfsPoolNotOnline"']
   # The Lxc* alerts come from lxc-cpu on the host, not the guest's Alloy, so they stay live.
   - source_matchers: ['alertname="GuestTelemetryLost"']

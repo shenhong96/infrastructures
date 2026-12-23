@@ -1,6 +1,3 @@
-# Safety settings on every stack, enforced by tests/test_komodo_gate.py: a sync only creates
-# or updates the stack record. Nothing deploys until someone runs DeployStack on it.
-
 [[stack]]
 name = "proxy"
 [stack.config]

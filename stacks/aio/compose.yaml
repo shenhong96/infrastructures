@@ -1,9 +1,3 @@
-# Captured 2026-10-01 from CT 111 /opt/aio/docker-compose.yml (project aio; app data stays under /opt/aio on the machine).
-# Config that used to sit loose on the machine now comes from this folder: plain files bind-mounted as they are, and
-# the ones that hold keys (smokeping Targets and ssmtp.conf) as encrypted *.sops.yaml blobs that komodo-decrypt-files
-# turns into ./.decrypted/... before every deploy. The BLOBS_*_SHA labels (from files.env) make a changed blob recreate
-# its container. Homepage's config is plain; its keys come from secrets.sops.env as {{HOMEPAGE_VAR_*}} placeholders.
-# Relative paths made absolute, inline secrets moved to secrets.sops.env, Portainer's agent removed.
 ---
 x-lsio: &lsio
   environment:
@@ -46,7 +40,7 @@ services:
       - ./homepage/custom.css:/app/config/custom.css:ro
       - ./homepage/custom.js:/app/config/custom.js:ro
       - ./homepage/kubernetes.yaml:/app/config/kubernetes.yaml:ro
-      - /opt/aio/homepage/config/logs:/app/config/logs # homepage writes its log here
+      - /opt/aio/homepage/config/logs:/app/config/logs
       - /var/run/docker.sock:/var/run/docker.sock
       - /opt/aio/homepage/images:/app/public/images
       - /mnt/appdata:/mnt/appdata:ro
@@ -271,7 +265,6 @@ services:
       gethomepage.icon: "grafana.png"
       gethomepage.href: "http://192.168.9.151:3030"
 
-  # Was a live container missing from the captured file; definition recovered from its inspect data (2026-10-01).
   speedtest:
     restart: always
     image: frdmn/speedtest-grafana:latest

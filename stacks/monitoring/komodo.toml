@@ -1,11 +1,4 @@
-# Safety settings on every stack, enforced by tests/test_komodo_gate.py: the stack itself never
-# polls or auto-updates. The reconcile procedure (komodo/procedures.toml) still deploys every new
-# or changed stack after a merge.
-# The telemetry agent, one [[stack]] per machine, all from this folder: compose.yaml plus the
-# machine's hosts/<name>.yaml. A new machine is a hosts file and a block here (tests/test_monitoring.py
-# checks they match). The name is monitoring-<machine> and the project "monitoring", as the
-# per-machine stacks before it had: Komodo updates that record and Compose replaces that container.
-# Every file Alloy reads is a config_files entry: a change restarts Alloy only.
+# Keep name monitoring-<machine> and project "monitoring": Komodo and Compose update what exists.
 
 [[stack]]
 name = "monitoring-vpn"

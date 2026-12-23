@@ -175,7 +175,7 @@ class Redaction(unittest.TestCase):
 
     def test_field_names(self):
         out, _ = diag.redact({'apiKey': 'zzz', 'Password': 'zzz', 'rss_key': 'zzz', 'nested': [{'Cookie': 'zzz'}],
-                              'Items': [{'AccessToken': 'zzz'}]}, diag.Secrets())  # Jellyfin /Devices
+                              'Items': [{'AccessToken': 'zzz'}]}, diag.Secrets())
         self.assertNotIn('zzz', json.dumps(out))
 
     def test_name_value_pair_masked(self):

@@ -1,4 +1,3 @@
-# monitoring: CT 122, Ubuntu LXC running the monitoring server. Its labels on every series and log line.
 services:
   alloy:
     environment:

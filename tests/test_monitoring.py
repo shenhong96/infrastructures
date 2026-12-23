@@ -1,6 +1,3 @@
-"""The telemetry agent (stacks/monitoring) and the dashboards built for it: every machine is wired
-the same way, and the committed dashboard JSON is what tools/build_dashboards.py builds.
-Run from the repo root: python3 -m unittest discover tests"""
 import importlib.util
 import os
 import re
@@ -25,7 +22,6 @@ def load_builder():
 
 
 def host_file(path):
-    """HOST, HOST_KIND and VMID from a hosts/<name>.yaml (flat, so read without PyYAML)."""
     return dict(re.findall(r"^\s+(HOST|HOST_KIND|VMID):\s*\"?([\w.-]*)\"?\s*$", path.read_text(), re.M))
 
 
@@ -92,7 +88,7 @@ class LxcCpu(unittest.TestCase):
         named = dict(re.findall(r"(\d+)=([\w-]+)", re.search(r'-v map="([^"]*)"', script.read_text()).group(1)))
         want = {f["VMID"]: name for p in (AGENT / "hosts").glob("*.yaml")
                 for name, f in [(p.stem, host_file(p))] if f["HOST_KIND"] == "lxc"}
-        want["120"] = "control"  # no hosts file: the host-style Alloy package (ansible/site.yml)
+        want["120"] = "control"  # no hosts file: the host-style Alloy package
         self.assertEqual(named, want)
 
     def test_script_reads_a_guest_cgroup(self):
@@ -183,7 +179,7 @@ class ReadOnlyProxy(unittest.TestCase):
 
 
 class Probes(unittest.TestCase):
-    """The blackbox probes follow the code they probe, and no rule pages (owner, 2026-12-11)."""
+    """No rule pages, by the owner's choice."""
 
     def test_probe_list_is_every_caddy_site(self):
         caddy = (ROOT / "stacks/proxy/Caddyfile").read_text()
@@ -207,9 +203,7 @@ class Probes(unittest.TestCase):
 
 
 class HostPublishesNoPorts(unittest.TestCase):
-    """With pve-firewall on, a Docker-published port on the hypervisor is unreachable from firewall=1 guests
-    (bridge-nf sends their packets through Docker's DNAT, where they are lost). So nothing is published there:
-    every service of the host's stack is on the host's network. Plan 2026-12-10-monitoring-off-proxmox-host."""
+    """firewall=1 guests cannot reach a Docker-published port on the hypervisor: use host networking."""
 
     def test_every_service_on_the_host_network_and_none_publishes(self):
         compose = (HOST / "compose.yaml").read_text()

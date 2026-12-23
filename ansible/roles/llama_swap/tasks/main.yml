@@ -1,6 +1,4 @@
-# llama-swap as found on the PC: run.cmd, the boot task that runs it, and the tailnet-only TCP
-# forward in front of its loopback port. Not managed: the binary (D:\llm\bin\llama-swap.exe),
-# config.yaml (hand-kept; the qwen_tts role adds its own entry) and the model files.
+# The PC's config.yaml is hand-kept: never overwrite it.
 - name: Boot script
   ansible.windows.win_copy:
     src: run.cmd
@@ -19,17 +17,16 @@
     execution_time_limit: PT0S
     restart_count: 3
     restart_interval: PT1M
-    disallow_start_if_on_batteries: true # as found; a desktop never runs on battery
+    disallow_start_if_on_batteries: true # a desktop never runs on battery
     enabled: true
 
-# Tailscale keeps serve config in its own state, so this compares before it sets. Only the TCP
-# forward is compared: nothing else on this machine uses serve.
+# Only the TCP forward is compared: nothing else on this machine uses serve.
 - name: Tailnet forward matches the repo
   ansible.windows.win_command: tailscale serve status --json
   vars:
     llama_swap_serve_live: "{{ llama_swap_serve.stdout | from_json }}"
   register: llama_swap_serve
-  check_mode: false # read-only
+  check_mode: false
   changed_when: >-
     (llama_swap_serve_live.TCP | default({})) != {(llama_swap_port | string): {'TCPForward': '127.0.0.1:' ~ llama_swap_port}}
 

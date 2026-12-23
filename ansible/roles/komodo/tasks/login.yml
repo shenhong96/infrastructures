@@ -1,4 +1,3 @@
-# Core's admin login, with the first-admin credentials from SOPS. A 2FA answer is not a login.
 - name: Core API login
   ansible.builtin.include_tasks: api.yml
   vars:

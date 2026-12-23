@@ -1,4 +1,4 @@
-"""No pools, root or network: zpool's JSON is faked in the layout of OpenZFS 2.3. Serials and guids are invented."""
+# Serials and guids are invented: the repo is public.
 import importlib.util
 import json
 import tempfile

@@ -1,7 +1,5 @@
 #!/usr/bin/python3
-"""ZFS pool health as numbers for node-exporter's textfile collector (zfs-textfile.timer). Read only.
-A run that can't read the pools exits non-zero and keeps the old file. No free text from ZFS leaves the host:
-no status or action messages, paths or guids, and a vdev is named by its place in the tree, not its serial."""
+"""No free text, paths, guids or serials from ZFS may leave the host."""
 import json
 import os
 from pathlib import Path
@@ -26,7 +24,6 @@ def escape(value):
 
 
 def tree(children, prefix):
-    """(label, vdev) by position: disk0, mirror1/disk0, logs/disk0."""
     for index, vdev in enumerate(children.values()):
         kind = vdev.get('vdev_type')
         label = f'{prefix}{kind if kind in VDEV_TYPES else "other"}{index}'
@@ -39,7 +36,7 @@ def samples(pools, sizes, previous):
         labels = {'pool': name}
         for metric, text, scale in zip(('size_bytes', 'allocated_bytes', 'free_bytes', 'capacity_ratio',
                                         'fragmentation_ratio'), sizes.get(name, ()), (1, 1, 1, 100, 100)):
-            if text.isdigit():  # "-" when ZFS has no figure
+            if text.isdigit():
                 yield f'zfs_pool_{metric}', labels, int(text) if scale == 1 else int(text) / scale
         if 'error_count' in pool:  # zpool leaves it out when it can't tell, as on a broken pool
             yield 'zfs_pool_data_errors', labels, int(pool['error_count'])
@@ -68,7 +65,7 @@ def samples(pools, sizes, previous):
             if counted:
                 for kind in ('read', 'write', 'checksum'):
                     yield 'zfs_vdev_errors', {**where, 'type': kind}, int(vdev[f'{kind}_errors'])
-            if 'slow_ios' in vdev:  # leaves only
+            if 'slow_ios' in vdev:
                 yield 'zfs_vdev_slow_ios', where, int(vdev['slow_ios'])
             yield 'zfs_vdev_online', where, int(vdev['state'] in ('ONLINE', 'AVAIL', 'INUSE'))
 

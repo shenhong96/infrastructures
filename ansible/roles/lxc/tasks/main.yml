@@ -1,14 +1,11 @@
-# Runs once per container, on the Proxmox host. Adopts the container that exists and
-# never replaces one. It creates a container, empty, only when its ID has no config at
-# all (the rebuild fallback in the README), and starts one only past the start guard.
+# Adopt, never replace: create (empty) only when the ID has no config; start only past the start guard.
 
 - name: Inventory checks (every container, also in --check)
   ansible.builtin.assert:
     that:
       - vmids | unique | length == vmids | length
       - datasets | unique | length == datasets | length
-      # One dataset per container, directly under images/, which sanoid snapshots
-      # recursively (proxmox_host's sanoid.conf); so no dataset nests in another.
+      # Datasets sit directly under images/, never nested: sanoid snapshots them recursively.
       - datasets | reject('match', 'ZFS-DATA/proxmox-dataset/images/[^/]+$') | list == []
       # ZFS-DATA is the dir storage whose images/<vmid> folders are those datasets.
       - rootfses | reject('match', 'ZFS-DATA:') | list == []
@@ -37,7 +34,7 @@
         argv: [python3, -c, "{{ lookup('file', 'pct_diff.py') }}", "{{ vmid }}"]
         stdin: "{{ pct | to_json }}"
       register: lxc_pct
-      check_mode: false # read-only
+      check_mode: false
       changed_when: (lxc_pct.stdout | from_json).missing or (lxc_pct.stdout | from_json).differs | length > 0
 
     - name: Parse it
@@ -63,7 +60,7 @@
     - name: The container's own dataset
       ansible.builtin.command: zfs get -H -o value mountpoint {{ dataset }}
       register: lxc_dataset
-      check_mode: false # read-only
+      check_mode: false
       changed_when: false
       failed_when: lxc_dataset.rc != 0 and 'does not exist' not in lxc_dataset.stderr
 
@@ -81,18 +78,16 @@
     - name: Starts at boot but isn't running
       ansible.builtin.command: pct status {{ vmid }}
       register: lxc_status
-      check_mode: false # read-only
+      check_mode: false
       changed_when: pct.onboot | default('0') == '1' and 'running' not in lxc_status.stdout
       failed_when: false # a missing container
 
-    # Data comes back before a container is created or started: an app that found an
-    # empty folder would set itself up from scratch on top of it. (pct create also
-    # refuses a missing bind source, but only after the dataset exists.)
+    # Never create or start on an empty bind source: the app would set itself up from scratch on it.
     - name: Start guard, every bind-mount source has data # noqa: no-handler (must run before the start, also in --check)
       ansible.builtin.command: find {{ item }} -mindepth 1 -maxdepth 1 -print -quit
       loop: "{{ lxc_config.binds }}"
       register: lxc_guard
-      check_mode: false # read-only
+      check_mode: false
       changed_when: false
       failed_when: lxc_guard.stdout == ''
       when: lxc_status is changed or lxc_config.missing

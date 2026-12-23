@@ -3,7 +3,6 @@ Description=Episode coverage HTTP API for Hermes (only the restricted proxy may 
 After=docker.service network-online.target
 
 [Service]
-# bind, port and allowed client come from /root/coverage/config.json
 ExecStart=/usr/bin/python3 /root/coverage/coverage.py serve
 Restart=on-failure
 Environment=PYTHONUNBUFFERED=1

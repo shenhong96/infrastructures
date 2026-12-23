@@ -1,4 +1,3 @@
-# After the agents were restarted with their connect settings: every one shows Ok in Core.
 - name: Login
   ansible.builtin.include_tasks: login.yml
 

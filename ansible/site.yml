@@ -1,7 +1,4 @@
-# The only playbook; tags select one part of it. Roles for the containers (lxc, base,
-# samba, gitlab, jellyfin, nextcloud, proxy, tailscale, komodo) are added as they reach zero changes.
-# Without community.sops in ./collections (a fresh worktree, say) Ansible does not fail: secret
-# vars arrive as raw ENC[...] strings and get rendered into configs. Stop before any change.
+# Without community.sops Ansible doesn't fail: raw ENC[...] strings get rendered into configs.
 - name: Secrets decrypted
   hosts: all
   tags: always
@@ -27,11 +24,10 @@
 - name: Proxmox host
   hosts: proxmox
   tags: host
-  gather_facts: false # nothing uses facts; saves a round trip
+  gather_facts: false
   roles:
     - proxmox_host
 
-# Each container's Proxmox side (config, dataset, start guard); every task runs on the host.
 - name: Containers
   hosts: containers
   tags: lxc
@@ -42,85 +38,80 @@
 - name: Inside each machine
   hosts: proxmox:containers:!skip_inside
   tags: base
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - base
 
 - name: Samba file server
   hosts: fileserver
   tags: samba
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - samba
 
 - name: GitLab
   hosts: gitlab
   tags: gitlab
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - gitlab
 
 - name: Jellyfin
   hosts: media
   tags: jellyfin
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - jellyfin
 
 - name: Nextcloud
   hosts: nextcloud
   tags: nextcloud
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - nextcloud
 
 - name: Reverse proxy
   hosts: proxy
   tags: proxy
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - proxy
 
-# The vpn machine's Compose file and WireGuard config: laptop only (policy/gate.py's
-# LAPTOP_TAGS). The compose file sits outside stacks/, so the gate's compose rules never see it.
+# Laptop only (gate LAPTOP_TAGS): this compose file is outside the gate's stacks/ rules.
 - name: VPN stack files
   hosts: vpn
   tags: vpn
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - vpn
 
-# The read-only app API for Hermes (CT 121): laptop only (policy/gate.py's LAPTOP_TAGS). It
-# starts the stopped container first, and its keys are encrypted to the admin key alone.
+# Laptop only (gate LAPTOP_TAGS): its keys are encrypted to the admin key alone.
 - name: Diag API
   hosts: diag
   tags: diag
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - diag
 
-# Komodo Core and its database, then the agents; enrollment (agents connect) is a separate
-# deliberate run: -e komodo_enrolled=true. Core goes first so a restored or rebuilt Core
-# has its servers and their keys in place before an agent ever connects.
+# Core goes before the agents: a rebuilt Core needs their keys before any connects.
 - name: Komodo Core
   hosts: komodo
   tags: komodo
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - komodo
 
 - name: Komodo agents
   hosts: periphery
   tags: periphery
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - periphery
 
-# After the agents were restarted: when enrolled, every one has to show Ok in Core.
 - name: Komodo agents are connected
   hosts: komodo
   tags: komodo
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   tasks:
     - name: Agents connected
       ansible.builtin.include_role:
@@ -132,42 +123,37 @@
 - name: Tailscale
   hosts: tailscale
   tags: tailscale
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - tailscale
 
-# Qwen3-TTS on the Windows GPU PC: laptop only (policy/gate.py's LAPTOP_TAGS); its admin user
-# is still a placeholder in the inventory.
 - name: Qwen TTS
   hosts: windows_gpu
   tags: qwen_tts
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - qwen_tts
 
-# llama-swap's boot task and tailnet port on the same PC: laptop only, like qwen_tts.
 - name: Llama-swap
   hosts: windows_gpu
   tags: llama_swap
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - llama_swap
 
-# Semaphore, its runner and the ops keys on control: laptop only. A merge's Ansible runs there
-# but with --limit all:!proxmox:!control:!diag, so it never reaches this play's host.
+# Laptop only: a merge's Ansible runs on control, so its --limit excludes control.
 - name: Semaphore
   hosts: control
   tags: control
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   roles:
     - semaphore
 
-# control's journal and unit states, through the host's Alloy package: no Docker socket and no Komodo agent
-# on the machine that holds the ops keys. Laptop only.
+# No Docker socket and no Komodo agent on control: it holds the ops keys.
 - name: Control's telemetry agent
   hosts: control
   tags: control
-  gather_facts: false # nothing uses facts
+  gather_facts: false
   tasks:
     - name: The host's Alloy package, as control
       ansible.builtin.import_role:
@@ -177,11 +163,11 @@
         proxmox_host_alloy_host: control
         proxmox_host_alloy_kind: lxc
 
-# This repo's GitHub settings and rulesets, with your token: laptop only, never Semaphore.
+# Uses your GitHub token: laptop only, never Semaphore.
 - name: GitHub
   hosts: localhost
   connection: local
-  tags: [github, never] # only with --tags github
+  tags: [github, never]
   gather_facts: false
   roles:
     - github

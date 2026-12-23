@@ -1,14 +1,10 @@
-"""What a merge applies (Semaphore's apply template, ansible/roles/semaphore) and what only the
-laptop runs (policy/gate.py's LAPTOP_TAGS) cover every play in ansible/site.yml, and never
-overlap: a new role in site.yml has to pick a side. Run from the repo root:
-python3 -m unittest discover tests"""
 import sys
 import unittest
 from pathlib import Path
 
 try:
     import yaml
-except ImportError:  # ci always has it
+except ImportError:
     yaml = None
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,8 +25,7 @@ class ApplyScope(unittest.TestCase):
 
 
     def test_merge_limit_skips_hosts_whose_secrets_ops_cannot_read(self):
-        """The SOPS vars plugin decrypts host_vars for every host in the limit, so an admin-only
-        secrets file on an included host aborts the whole merge run before any play."""
+        """An admin-only secrets file on a host in the merge limit aborts the whole merge run."""
         rules = yaml.safe_load((ROOT / ".sops.yaml").read_text())["creation_rules"]
         ops = next(r for r in rules if "group_vars/all" in r.get("path_regex", ""))["age"].split(",")[1].strip()
         limit = yaml.safe_load((ROOT / "ansible/roles/semaphore/defaults/main.yml").read_text())["semaphore_apply_limit"]

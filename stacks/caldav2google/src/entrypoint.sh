@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run caldav2google once per $SYNC_INTERVAL. One run == one full reconcile
-# (adds/updates/deletes mirrored from the Nextcloud calendar into Google).
 set -euo pipefail
 
 cd /data

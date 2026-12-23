@@ -1,6 +1,3 @@
-"""The opaque-blob tooling: komodo-decrypt-files (the pre-deploy helper) and the pre-commit hook that keeps the
-plaintext twin out of the public repo. Needs sops, age-keygen (helper) and gitleaks (hook); a test skips without its tool.
-Run from the repo root: python3 -m unittest discover tests"""
 import os
 import re
 import shutil
@@ -57,8 +54,8 @@ class DecryptFiles(unittest.TestCase):
         self.assertNotIn("SECRET", out.stdout + out.stderr + (self.run_dir / "files.env").read_text())
         before = dict(stamp)
         self.helper_run("-m", "0644", *self.plain)
-        self.assertEqual(dict(l.split("=") for l in (self.run_dir / "files.env").read_text().split()), before)  # stable
-        self.assertEqual([p.name for p in self.run_dir.iterdir() if p.name.startswith(".decrypt.")], [])  # no temp left
+        self.assertEqual(dict(l.split("=") for l in (self.run_dir / "files.env").read_text().split()), before)
+        self.assertEqual([p.name for p in self.run_dir.iterdir() if p.name.startswith(".decrypt.")], [])
 
     def test_default_mode_is_root_only(self):
         self.helper_run(*self.plain)

@@ -2,8 +2,7 @@
 # mounts anything. When a disk is replaced, prepare it by hand (LUKS, mkfs), then rerun;
 # add an initialisation step here if that ever needs to be repeatable.
 
-# Read-only, so it also runs in --check. (Ansible's mount facts leave out FUSE mounts
-# such as MergerFS, hence mountpoint(1).)
+# mountpoint(1), because Ansible's mount facts leave out FUSE mounts such as MergerFS.
 - name: Every managed mount point is mounted
   ansible.builtin.command: mountpoint -q {{ item.mount_point }}
   changed_when: false
@@ -12,8 +11,7 @@
   loop_control:
     label: "{{ item.mount_point }}"
 
-# The disk key is binary, so it's kept base64-encoded. Compare with what's on the host
-# rather than rewriting it; a difference shows as `changed` in --check too.
+# The key is binary (base64 in SOPS): compare first, so --check shows a difference without writing.
 - name: Disk key is current
   ansible.builtin.slurp:
     src: /etc/cryptkey
@@ -92,10 +90,7 @@
     src: storage.cfg
     dest: /etc/pve/storage.cfg
 
-# The weekly guest dump (Sundays 01:00, stop mode, keeps 6 weekly, to the WD My Passport drive),
-# adopted as set in the web UI. jobs.cfg holds every scheduled job of the node; it has only this one.
-# Which guests it covers is the `vmid` line: CTs 120, 121, 122 and VMs 107, 401 are not in it.
-# /etc/pve is Proxmox's cluster filesystem: it sets owners and modes itself.
+# jobs.cfg holds every scheduled job of the node: one added in the web UI is overwritten.
 - name: Proxmox backup job # noqa: risky-file-permissions
   ansible.builtin.copy:
     src: jobs.cfg

@@ -1,7 +1,3 @@
-// Every Docker container's stdout and stderr, labelled with the same container, compose_project
-// and compose_service as its metrics (docker.alloy), plus service_name and group. Loki finds each
-// line's level by itself (detected_level), so nothing is parsed here. A container opts out with
-// the label homelab.logs=false (a chatty one, or one that logs secrets).
 declare "docker_logs" {
 	argument "forward_to" {
 		comment = "Where the log lines go."
@@ -11,8 +7,7 @@ declare "docker_logs" {
 		host = "unix:///var/run/docker.sock"
 	}
 
-	// Dropped here, before tailing starts: a drop in relabel_rules below would only strip the
-	// labels and still ship the lines.
+	// Drop opt-outs here: a drop in relabel_rules would still ship their lines.
 	discovery.relabel "opted_in" {
 		targets = discovery.docker.containers.targets
 
@@ -42,7 +37,6 @@ declare "docker_logs" {
 			target_label  = "compose_service"
 		}
 
-		// What Grafana's Logs Drilldown lists lines by: the compose service, else the container.
 		rule {
 			source_labels = ["__meta_docker_container_name"]
 			regex         = "/(.*)"
@@ -55,7 +49,6 @@ declare "docker_logs" {
 			target_label  = "service_name"
 		}
 
-		// An optional grouping of your own across stacks (media, infra, ...): the label homelab.group.
 		rule {
 			source_labels = ["__meta_docker_container_label_homelab_group"]
 			target_label  = "group"

@@ -1,13 +1,4 @@
-"""logdoor: Hermes' read-only door to journal and container lines in Loki, secrets scrubbed.
-
-GET /logs/v1/units[?host=H][&since=6h]                 per unit: lines, journal err, app-level err;
-                                                       per container: lines, err, readable
-GET /logs/v1/lines?host=H&unit=U[&since][&limit=200][&level=err][&app_level=err][&before=NS]
-GET /logs/v1/patterns?host=H[&unit=U][&since][&level][&app_level][&group=shape][&before=C]   events grouped
-lines and patterns also take container=C instead of unit=U, for C in CONTAINERS only (no level=).
-
-No LogQL or text search from the caller: a free-text filter is a yes/no oracle over hidden text.
-"""
+"""Scrubbed read-only door to Loki. Never accept LogQL or search text: a filter is a yes/no oracle over hidden text."""
 import json
 import math
 import os
@@ -22,22 +13,18 @@ LOKI = os.environ.get('LOKI_URL', 'http://loki:3100')
 MAX_RESPONSE = 262144
 MAX_UPSTREAM = 16 * 1024 * 1024
 MAX_LINE = 4096  # longer lines are cut before any regex runs
-MAX_INFLIGHT = 4  # concurrent Loki queries; more get 503
+MAX_INFLIGHT = 4
 MAX_SINCE = 24 * 3600
 MAX_LIMIT = 500
 NAME = re.compile(r'[A-Za-z0-9@._:-]{1,128}')  # no quote, backslash or brace: nothing can escape the selector
 LEVELS = ('emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug')
-# Fixed server-side filters for levels that apps write into the text (logfmt, JSON) while journald says info.
 APP_LEVELS = {
     'err': r'(?i)\b(?:level|lvl|severity)"?\s*[=:]\s*"?(?:emerg|alert|crit|critical|fatal|panic|err|error)\b',
     'warning': r'(?i)\b(?:level|lvl|severity)"?\s*[=:]\s*"?(?:emerg|alert|crit|critical|fatal|panic|err|error|warn|warning)\b',
 }
 JOURNAL_ERR = 'emerg|alert|crit|err'
-# Container lines have no journald level; app_level reads Loki's guess (structured metadata) instead.
 CONTAINER_LEVELS = {'err': 'error|fatal|critical', 'warning': 'error|fatal|critical|warn'}
-# The containers whose lines the caller may read, per host. Default deny: a new one stays unreadable until a
-# reviewed change adds it, after somebody read its lines. Kept out on purpose: request paths, identities and
-# usernames, photos, calendar, DNS names, secrets printed at start, desktop sessions, databases.
+# Security: default deny. Add a container only after reading its lines (no identities, paths, DNS or secrets).
 CONTAINERS = {host: frozenset(names.split()) for host, names in (
     ('apps', 'monitoring-alloy-1 speedtest aio-influxdb-1 gotify uptime-kuma traefik-traefik-1 traefik-certs-1 '
              'immich_redis immich_machine_learning wallabag_redis komodo-core'),
@@ -49,8 +36,8 @@ CONTAINERS = {host: frozenset(names.split()) for host, names in (
     ('media', 'monitoring-alloy-1'),
     ('nextcloud', 'monitoring-alloy-1'),
 )}
-MAX_SCAN = 5000  # lines a patterns call reads (Loki's default per-query cap)
-LINES_BUDGET = MAX_RESPONSE - 16384  # lines fills up to this, newest first, so render never cuts
+MAX_SCAN = 5000  # Loki's default per-query cap
+LINES_BUDGET = MAX_RESPONSE - 16384  # headroom so render() never cuts a lines reply
 SINCE = re.compile(r'(\d{1,5})([smhd])')
 UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 
@@ -58,43 +45,38 @@ R = '[REDACTED]'
 ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')  # colour codes split key=value shapes
 KEYS = (r'pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|'
         r'private[_-]?key|signing[_-]?key|(?:rss|auth)[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id')
-VALUE = r'''("[^"]*"|'[^']*'|\S+)'''  # a quoted value whole, else one token
-# A quoted string with its escapes. The closing quote is optional: MAX_LINE may have cut it off.
+VALUE = r'''("[^"]*"|'[^']*'|\S+)'''
+# The closing quote is optional: MAX_LINE may have cut it off.
 STRING = r'''"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?'''
 SHAPES = [re.compile(p) for p in (
-    # Whole header value: any auth scheme (Bearer, Token, PVEAPIToken...) and every cookie.
     r'''(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$''',
     r'''(?i)\b(?:bearer|basic|token|digest|negotiate|pveapitoken)[\s=+]+["']?([A-Za-z0-9._~+/=!@:-]{8,})''',
-    r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*"([^"]*)"''',  # quoted: up to the closing quote, spaces included
+    r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*"([^"]*)"''',
     r"(?i)(?:" + KEYS + r")[\"']?\s*[:=]\s*'([^']*)'",
     r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*([^\s"'&,;}]+)''',
-    r'(?i)--(?:' + KEYS + r')(?:[\s=]+)' + VALUE,  # CLI flags: --password x, --token=x
-    # Prose: "A temporary password is provided for this session: x", "password is x".
+    r'(?i)--(?:' + KEYS + r')(?:[\s=]+)' + VALUE,
     r'(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*' + VALUE,
     r'(?i)\b(?:password|passwd)\b[^:\n]{0,60}\bfor this session:\s*' + VALUE,
     r'(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?' + VALUE,
     r'://[^/\s:@]+:([^/\s@]+)@',
     r'''(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)''',
-    # JSON inside a JSON string, {\"password\":\"x\"}: the value ends at the next escaped quote.
     r'''(?i)(?:''' + KEYS + r''')\\+["']\s*[:=]\s*\\+["']((?:[^\\"]|\\+[^\\"])+)''',
-    # Lines of particular containers. uptime-kuma: WireGuard monitors are named after people.
+    # uptime-kuma: WireGuard monitor names are people.
     r"""Monitor #\d+ 'WG - (.*?)'(?=[:\s]|$)""",
-    # prowlarr: what was searched for; an empty Term: [] stays.
+    # prowlarr: search terms are private.
     r'for Term: \[([^\]].*?)\](?=, Offset| for Season| \| ID\(s\))',
-    # flaresolverr: the cookies and form data of the request it was asked to make.
+    # flaresolverr: a request's cookies and form data.
     r'''["'](?:cookies|postData)["']\s*:\s*(\[(?:[^\]"']|''' + STRING + r''')*\]?|''' + STRING + r''')''',
 )]
 # Trace and span ids are 16 or 32 hex: the hex-key tripwire would drop every traced line.
 TRACE_ID = re.compile(r'(?i)\b((?:trace|span)_?id=)[0-9a-f]{16,32}\b')
 URL = re.compile(r'''\b([a-z][a-z0-9+.-]*://)([^/\s?#"'<>]+)([^\s"'<>]*)''', re.I)
-# A relative URL's query string is what somebody typed (search terms, ids). URL covers scheme:// ones.
-# The path stops before a =/ or '/ (a later match starts there), so hostile lines stay linear.
+# The path stops before =/ or '/ (a later match starts there), so hostile lines stay linear.
 QUERY = re.compile(r'''((?:^|[\s"'=])/(?:[^\s"'=?]|['=](?!/))*)\?(?!\[query removed\])[^\s"']+''')
-# The local part of an address names a person; the domain stays. systemd's user@1000.service and
-# friends are units, not addresses. The lookbehind tries each run once, so long runs stay linear.
+# Keep domains and systemd units (user@1000.service); the lookbehind keeps long runs linear.
 EMAIL = re.compile(r'(?<![\w.%+-])[\w.%+-]+(?=@(?![\w.\\-]*\.(?:service|timer|socket|scope|mount|slice|target|'
                    r'path|device|swap|automount)(?!\.?[\w-]))[A-Za-z0-9.-]+\.[A-Za-z]{2,})')
-TOKEN = re.compile(r'[A-Za-z0-9+=/_-]{20,}')  # diag's TOKEN_RE plus base64 and URL-safe characters
+TOKEN = re.compile(r'[A-Za-z0-9+=/_-]{20,}')
 # Hex is exempt only after a digest or commit marker: a bare 40/64-hex string may be a key.
 HASH_CONTEXT = re.compile(r'(?i)(?:sha(?:1|256|512)?[:=]|digest[:= ]|commit |@)$')
 TRIPWIRES = [(name, re.compile(p)) for name, p in (
@@ -102,7 +84,7 @@ TRIPWIRES = [(name, re.compile(p)) for name, p in (
     ('telegram', r'\b\d{8,10}:[A-Za-z0-9_-]{35}\b'),
     ('jwt', r'eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}'),
     ('private-key', r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----'),
-    ('pem-body', r'^\s*[A-Za-z0-9+/]{32,}={0,2}\s*$'),  # a bare base64 line, e.g. inside a key block
+    ('pem-body', r'^\s*[A-Za-z0-9+/]{32,}={0,2}\s*$'),
     ('aws', r'(?:AKIA|ASIA)[0-9A-Z]{16}'),
     ('age', r'AGE-SECRET-KEY-1[A-Z0-9]{58}'),
     ('slack', r'xox[baprs]-[A-Za-z0-9-]{10,}'),
@@ -111,8 +93,7 @@ TRIPWIRES = [(name, re.compile(p)) for name, p in (
 
 
 def looks_random(token, before=''):
-    """diag's shape check: letters and digits and >= 3.3 bits/char. Hex after a digest marker exempt.
-    ponytail: heuristic; a long random-looking file or image name is masked too."""
+    """ponytail: heuristic; a long random-looking file or image name is masked too."""
     if re.fullmatch(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}', token) and HASH_CONTEXT.search(before):
         return False
     if re.search(r'\d{4}-\d{2}-\d{2}', token):  # snapshot and file names carry dates; keys don't
@@ -125,8 +106,7 @@ def looks_random(token, before=''):
 
 
 def scrub(line, counts):
-    """The line with secrets masked, or None when a tripwire fires on the raw or the masked line
-    (the whole line is dropped: a known token shape means the line is not worth the risk)."""
+    """Masked line, or None: a line with a known token shape is dropped whole, not masked."""
     line = TRACE_ID.sub(r'\1[id]', ANSI.sub('', line[:MAX_LINE]))
     if any(regex.search(line) for _, regex in TRIPWIRES):
         counts['tripwire'] += 1
@@ -204,11 +184,10 @@ def units(params):
             m = r['metric']
             row = out.setdefault(m.get('host', ''), {}).setdefault(m.get('unit', ''), {'lines': 0, 'err': 0, 'app_err': 0})
             row[key] = int(float(r['value'][1]))
-    # Freshness: a host that logged in the window but not in the last 30 min may have lost its collector.
     recent = loki('/loki/api/v1/query', {'query': 'sum by (host) (count_over_time({job="integrations/journal"%s}[30m]))'
                                          % (f',host="{host}"' if host else ''), 'time': str(time.time())})
     fresh = {r['metric'].get('host', ''): int(float(r['value'][1])) for r in recent['data']['result']}
-    # Every container that logged is named (Prometheus names them already); only readable ones can be read.
+    # Unreadable containers are listed by name on purpose: Prometheus exposes the names already.
     containers = {}
     sel = 'job="integrations/docker"' + (f',host="{host}"' if host else '')
     for key, query in (('lines', '{%s}' % sel),
@@ -227,8 +206,7 @@ def units(params):
 
 
 def query(params, unit_required=True):
-    """The LogQL for lines and patterns, built only from validated names and fixed filters.
-    Returns (host, target, q); target is {'unit': U} for the journal or {'container': C}."""
+    """Build LogQL only from validated names and fixed filters."""
     host, container = name(params, 'host'), name(params, 'container', required=False)
     unit = name(params, 'unit', required=unit_required and not container)
     level, app = params.get('level', [''])[0], params.get('app_level', [''])[0]
@@ -252,8 +230,7 @@ def query(params, unit_required=True):
 
 
 def window_ns(params):
-    """(start, end, clamped) in ns. `before` is a reply's next_before, START.END: paging keeps the first
-    page's start, so a slow walk doesn't lose the window's oldest part. clamped: that start aged past 24 h."""
+    """Paging keeps the first page's start, so a slow walk does not lose the window's oldest lines."""
     now = time.time_ns()
     before = params.get('before', [''])[0]
     if not before:
@@ -271,11 +248,10 @@ def fetch(q, start, end, limit):
     rows = []
     for stream in data['data']['result']:
         m = stream['stream']
-        # A container's level is Loki's guess, and its name stands where the journal has a unit.
         level, unit = ((m.get('detected_level', ''), m['container']) if 'container' in m
                        else (m.get('level', ''), m.get('unit', '')))
         rows += [(int(ts), level, unit, text) for ts, text in stream['values']]
-    rows.sort(reverse=True)  # newest first
+    rows.sort(reverse=True)
     return rows
 
 
@@ -312,22 +288,19 @@ def lines(params):
     body = {'host': host, **target, 'returned': len(out),
             'window': {'from': iso(start), 'to': iso(end)}, 'redacted': counts, 'untrusted_data': out}
     if more and oldest:
-        # Older lines exist in the window: nothing before `oldest` was read.
         body.update(complete=False, covers_from=iso(oldest), next_before=f'{start}.{oldest}')
     else:
         body['complete'] = True
     if clamped:
-        body['window_clamped'] = True  # the first page's oldest part is past 24 h and gone
+        body['window_clamped'] = True
     return body
 
 
 def shape_of(line):
-    """A line with its volatile parts (numbers, hex, ids) folded, so repeats group together."""
     line = re.sub(r'\b[0-9a-fA-F]{8,}\b|\d+', '#', line)
     return re.sub(r'#(?:[#.:/-]+#)*', '#', line)[:300]
 
 
-# Structured message: JSON "msg"/"message", or logfmt msg="..." / msg=word.
 EVENT = re.compile(r'''(?:^|[\s{,])"?(?:msg|message)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"|(?:^|\s)msg=([^\s"]+)''')
 MAX_GROUPS = 40
 
@@ -362,7 +335,7 @@ def patterns(params):
         g['first'] = iso(ns)
         if len(g['shapes']) < 1000:
             g['shapes'].add(shape)
-    # One slot per unit first (its biggest group), so a rare unit isn't buried under a noisy one; then by count.
+    # One slot per unit first, so a noisy unit cannot bury a rare one.
     ranked = sorted(groups.values(), key=lambda g: -g['count'])
     top, seen = [], set()
     for g in ranked:

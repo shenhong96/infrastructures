@@ -1,6 +1,3 @@
-# Opens the recovery gate: the automation sync is created and run once, so the scheduled
-# procedures arrive. Only from the command line (-e komodo_open_gate=true).
-# The stack and canary checks are added with Phase 3 step 5 (nothing is adopted yet).
 - name: Agents are enrolled
   ansible.builtin.assert:
     that: komodo_enrolled | bool

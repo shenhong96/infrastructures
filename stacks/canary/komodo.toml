@@ -1,7 +1,3 @@
-# Safety settings on every stack, enforced by tests/test_komodo_gate.py: a sync only creates
-# or updates the stack record. Nothing deploys until someone runs DeployStack on it.
-# Same folder on every agent machine: the canary proves the path on each.
-
 [[stack]]
 name = "canary-proxmox"
 [stack.config]

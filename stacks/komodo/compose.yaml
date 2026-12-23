@@ -1,8 +1,4 @@
-# Komodo Core and its MongoDB. Ansible deploys this one (roles/komodo), never Komodo itself:
-# there is no komodo.toml next to it, so no sync ever sees it.
-# Everything is pinned (tag and digest) and nothing secret is in this file: the secrets are
-# files under /opt/komodo/secrets, written from secrets.sops.env.
-# KOMODO_LISTEN_IP is the machine's LAN address; Ansible sets it, the default is apps.
+# Ansible deploys this (roles/komodo): never add a komodo.toml, Komodo must not manage itself.
 name: komodo
 
 services:
@@ -14,8 +10,7 @@ services:
     restart: unless-stopped
     init: true
     command: --quiet --wiredTigerCacheSizeGB 0.5
-    # Not published: Core reaches it as mongo:27017 on the project network.
-    # The credentials only create the root user on an empty data folder; after that they are ignored.
+    # Only read on an empty data folder: changing these secrets does not change the existing password.
     environment:
       MONGO_INITDB_ROOT_USERNAME_FILE: /run/secrets/KOMODO_DATABASE_USERNAME
       MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/KOMODO_DATABASE_PASSWORD
@@ -23,8 +18,7 @@ services:
     volumes:
       - /opt/komodo/mongo/data:/data/db
       - /opt/komodo/mongo/configdb:/data/configdb
-    # Through the container's own address, not loopback: the image runs a temporary
-    # loopback-only mongod while it creates the root user, and that must not count as healthy.
+    # Not loopback: the temporary loopback-only mongod that creates the root user must not count as healthy.
     healthcheck:
       test:
         - CMD-SHELL
@@ -53,7 +47,7 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
-    # The LAN address only, so Core is not on the tailnet interface this machine also has.
+    # LAN address only, so Core is not exposed on the tailnet interface.
     ports:
       - "${KOMODO_LISTEN_IP:-192.168.9.151}:9120:9120"
     environment:
@@ -63,7 +57,7 @@ services:
       KOMODO_DATABASE_ADDRESS: mongo:27017
       KOMODO_DATABASE_USERNAME_FILE: /run/secrets/KOMODO_DATABASE_USERNAME
       KOMODO_DATABASE_PASSWORD_FILE: /run/secrets/KOMODO_DATABASE_PASSWORD
-      # The first admin is made only while the database has no users; later changes are ignored.
+      # KOMODO_INIT_ADMIN_* only apply while the database has no users; later changes are ignored.
       KOMODO_LOCAL_AUTH: "true"
       KOMODO_INIT_ADMIN_USERNAME_FILE: /run/secrets/KOMODO_INIT_ADMIN_USERNAME
       KOMODO_INIT_ADMIN_PASSWORD_FILE: /run/secrets/KOMODO_INIT_ADMIN_PASSWORD
@@ -73,11 +67,9 @@ services:
       KOMODO_DISABLE_NON_ADMIN_CREATE: "true"
       KOMODO_JWT_SECRET_FILE: /run/secrets/KOMODO_JWT_SECRET
       KOMODO_WEBHOOK_SECRET_FILE: /run/secrets/KOMODO_WEBHOOK_SECRET
-      # Part of the recovery gate: without it Core creates three scheduled procedures
-      # itself on an empty database (a daily update, a backup and a daily key rotation).
+      # Without this, Core creates its own update, backup and key rotation procedures on an empty database.
       KOMODO_DISABLE_INIT_RESOURCES: "true"
-      # Never set: KOMODO_FIRST_SERVER_*, KOMODO_PERIPHERY_PUBLIC_KEY, KOMODO_PASSKEY,
-      # KOMODO_PRIVATE_KEY (the default key file below is what we want).
+      # Never set KOMODO_FIRST_SERVER_*, KOMODO_PERIPHERY_PUBLIC_KEY, KOMODO_PASSKEY or KOMODO_PRIVATE_KEY.
       KOMODO_MONITORING_INTERVAL: 1-min
       KOMODO_KEEP_STATS_FOR_DAYS: "7"
       KOMODO_RESOURCE_POLL_INTERVAL: 1-hr
@@ -89,7 +81,7 @@ services:
       - KOMODO_JWT_SECRET
       - KOMODO_WEBHOOK_SECRET
     volumes:
-      # core.key and core.pub; Core makes them if the folder is empty, so Ansible checks first.
+      # Core generates a new core.key and core.pub if this folder is empty.
       - /opt/komodo/keys:/config/keys
     healthcheck:
       test: [CMD-SHELL, "curl -fsS http://127.0.0.1:9120/version"]

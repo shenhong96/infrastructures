@@ -1,4 +1,3 @@
-"""No production mounts, runner configuration or network access required."""
 import contextlib
 import importlib.util
 import io

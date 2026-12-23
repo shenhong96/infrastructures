@@ -1,6 +1,3 @@
-# Compares one container's Proxmox config with its inventory `pct` (JSON on stdin) and
-# prints, as JSON, what `pct set` or `pct create` needs to make them match. Read-only.
-# Usage on the host: python3 pct_diff.py <vmid> < want.json
 import json
 import os
 import re
@@ -14,7 +11,7 @@ binds = [v.split(",")[0] for k, v in want.items() if re.fullmatch(r"mp\d+", k) a
 if not os.path.exists(path):
     plain = {k: v for k, v in want.items() if not k.startswith("lxc.")}
     plain.setdefault("unprivileged", "0")  # pct create would make it unprivileged; an absent key means privileged
-    # A new root volume: "ZFS-DATA:101/vm-101-disk-1.raw,size=8G" becomes "ZFS-DATA:8".
+    # pct create takes a new root volume as "<storage>:<GiB>".
     plain["rootfs"] = plain["rootfs"].split(":")[0] + ":" + re.search(r"size=(\d+)G", plain["rootfs"]).group(1)
     raw = [f"{k}: {v}" for k, vs in want.items() if k.startswith("lxc.") for v in (vs if isinstance(vs, list) else [vs])]
     print(json.dumps({"missing": True, "args": [a for k, v in plain.items() for a in (f"--{k}", v)], "raw": raw, "binds": binds}))

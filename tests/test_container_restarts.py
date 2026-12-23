@@ -1,5 +1,3 @@
-"""container_restarts.py with every pct and docker command faked, and the scrape setting its labels need.
-Run from the repo root: python3 -m unittest tests.test_container_restarts"""
 import importlib.util
 import re
 import subprocess
@@ -11,7 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'ansible/roles/proxmox_host/files/container_restarts.py'
-sys.path.insert(0, str(SOURCE.parent))  # it imports apt_evidence, installed beside it
+sys.path.insert(0, str(SOURCE.parent))
 
 PCT_LIST = '''VMID       Status     Lock         Name
 111        running                 Portainer

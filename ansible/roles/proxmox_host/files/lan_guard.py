@@ -159,8 +159,7 @@ def desired_fw(vmid, nics):
     lines = ['# managed by proxmox lan_guard', '[OPTIONS]', 'enable: 1', 'policy_in: ACCEPT',
              'policy_out: ACCEPT', 'macfilter: 1', 'ipfilter: 1', 'dhcp: ' + str(int(dhcp)), '']
     for nic, spec in sorted(nics.items()):
-        # Explicit probe exception only for reviewed DHCP behavior. It does not
-        # authorize any other IPv4 address; required later live renew/reboot tests.
+        # Zero-source ARP probe exception: only for reviewed DHCP NICs, never widen it.
         addresses = spec['ipv4'] + spec['ipv6'] + (['0.0.0.0/32'] if spec.get('allow_arp_probe') is True else [])
         lines += [f'[IPSET ipfilter-{nic}]', *sorted(addresses), '']
     return '\n'.join(lines)
@@ -177,7 +176,7 @@ def plan(manifest, declared):
             original = cfg[nic]
             fields = nic_fields(original)
             expected = nic_fields(spec['config'])
-            # Idempotent after the sole permitted NIC change; every other field stays exact.
+            # `firewall` is the sole permitted NIC change; every other field must match exactly.
             fields.pop('firewall', None)
             expected.pop('firewall', None)
             if fields != expected or mac_of(fields, family).lower() != spec['mac'].lower():
@@ -219,7 +218,7 @@ def plan(manifest, declared):
 
 
 def compile_proposed(declared):
-    # Installed compiler, in-memory override ONLY. Never writes /etc/pve or invokes apply.
+    # In-memory override ONLY: never write /etc/pve or invoke apply here.
     perl = ('PVE::Firewall::set_verbose(0); my $c=PVE::Firewall::load_clusterfw_conf(); '
             '$c->{options}->{ebtables}=1; my ($v4,$sets,$v6,$eb)=PVE::Firewall::compile($c,undef,undef); '
             'for my $r ($v4->{filter},$v6->{filter},$eb) { '
@@ -266,8 +265,7 @@ def backup(changes):
 
 
 def write_changes(changes):
-    # pmxcfs disallows chmod/rename/temp-file writes. Direct write matches the
-    # existing role's tee pattern; full preflight and backups precede every write.
+    # pmxcfs forbids chmod, rename and temp files, so write directly.
     for ch in changes:
         if 'nic' in ch:
             run(['pct' if ch['kind'] == 'ct' else 'qm', 'set', ch['vmid'], '--' + ch['nic'], ch['after']])

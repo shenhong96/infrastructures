@@ -1,5 +1,3 @@
-# Captured 2026-10-01 from CT 111 /opt/firefly/docker-compose.yml (project firefly; the app's .env is app.sops.env, the database's credentials are secrets.sops.env).
-# Relative paths made absolute, inline secrets moved to secrets.sops.env.
 version: '3.3'
 
 services:

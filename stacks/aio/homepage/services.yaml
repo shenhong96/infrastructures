@@ -27,11 +27,6 @@
         siteMonitor: https://adguard.ahlooii.com
         server: my-docker
         container: adguard
-        # widget:
-        #   type: adguard
-        #   url: https://adguard.ahlooii.com
-        #   username: CHANGE_ME
-        #   password: CHANGE_ME
     - Omada Controller:
         icon: omada.png
         href: http://192.168.9.3
@@ -42,11 +37,6 @@
         href: http://192.168.9.155:81
         description: Reverse proxy management
         siteMonitor: http://192.168.9.155:81
-        # widget:
-        #   type: npm
-        #   url: http://192.168.9.155:81
-        #   username: CHANGE_ME
-        #   password: CHANGE_ME
     - Traefik:
         icon: traefik.png
         href: http://192.168.9.151:8080
@@ -64,10 +54,6 @@
         href: http://192.168.9.148:8123
         description: Home automation
         siteMonitor: http://192.168.9.148:8123
-        # widget:
-        #   type: homeassistant
-        #   url: http://192.168.9.148:8123
-        #   key: CHANGE_ME
     - Pocket-ID:
         icon: pocket-id.png
         href: http://192.168.9.151:1411
@@ -82,10 +68,6 @@
         siteMonitor: http://192.168.9.151:8384
         server: my-docker
         container: syncthing
-        # widget:
-        #   type: syncthing
-        #   url: http://192.168.9.151:8384
-        #   key: CHANGE_ME
     - Komodo:
         icon: komodo.png
         href: http://192.168.9.151:9120
@@ -116,10 +98,6 @@
         href: http://192.168.9.156:8085
         description: Usenet downloader
         siteMonitor: http://192.168.9.156:8085
-        # widget:
-        #   type: sabnzbd
-        #   url: http://192.168.9.156:8085
-        #   key: CHANGE_ME
     - Prowlarr:
         icon: prowlarr.png
         href: http://192.168.9.156:9696
@@ -157,10 +135,6 @@
         href: http://192.168.9.156:8686
         description: Music auto-grabber
         siteMonitor: http://192.168.9.156:8686
-        # widget:
-        #   type: lidarr
-        #   url: http://192.168.9.156:8686
-        #   key: CHANGE_ME
     - Readarr:
         icon: readarr.png
         href: http://192.168.9.156:8787
@@ -207,10 +181,6 @@
         href: http://192.168.9.156:5055
         description: Media request management
         siteMonitor: http://192.168.9.156:5055
-        # widget:
-        #   type: jellyseerr
-        #   url: http://192.168.9.156:5055
-        #   key: CHANGE_ME
     - Audiobookshelf:
         icon: audiobookshelf.png
         href: http://192.168.9.151:13378
@@ -305,11 +275,6 @@
         siteMonitor: http://192.168.9.162:3000
         server: my-docker
         container: aio-grafana-1
-        # widget:
-        #   type: grafana
-        #   url: http://192.168.9.162:3000
-        #   username: admin
-        #   password: CHANGE_ME
     - Grafana Speedtest:
         icon: grafana.png
         href: http://192.168.9.151:3030
@@ -383,11 +348,6 @@
         href: https://nextcloud.ahlooii.com
         description: File sync & collaboration
         siteMonitor: https://nextcloud.ahlooii.com
-        # widget:
-        #   type: nextcloud
-        #   url: https://nextcloud.ahlooii.com
-        #   username: CHANGE_ME
-        #   password: CHANGE_ME
     - Firefly III:
         icon: firefly-iii.png
         href: http://192.168.9.151:8096

@@ -1,5 +1,4 @@
-# Grafana datasources (monitoring-server Grafana; same Docker network). Same names, uids and urls as the ones that lived only in grafana.db,
-# so existing dashboards keep working; a rebuilt Grafana gets them from here.
+# Do not change uids: existing dashboards reference them.
 apiVersion: 1
 
 datasources:

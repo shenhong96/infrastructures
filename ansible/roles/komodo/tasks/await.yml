@@ -1,5 +1,4 @@
-# Waits for update_id (a started operation) to finish, and fails unless it succeeded. HTTP 200
-# from an execute call only means "started".
+# HTTP 200 from an execute call only means "started".
 - name: Wait for the update to finish
   ansible.builtin.uri:
     url: "{{ komodo_url }}/read/GetUpdate"

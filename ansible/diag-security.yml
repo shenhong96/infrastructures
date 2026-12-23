@@ -1,5 +1,4 @@
-# LAPTOP ONLY. No site.yml import, no merge-triggered apply, and no --limit.
-# prepare deliberately takes diag offline; activate is a separate maintenance-window run.
+# LAPTOP ONLY, never merge-applied or imported by site.yml: prepare takes diag offline.
 - name: Validate complete security operation before any host changes
   hosts: proxmox
   gather_facts: false
@@ -66,8 +65,6 @@
       ansible.builtin.include_role:
         name: diag_transport
       when: diag_security_action in ['prepare', 'activate']
-    # qbit sits behind gluetun, so through stunnel it sees the Docker gateway, not .158. A
-    # subnet-whitelist login bypass would then 403 every diag read. Fail before any cutover.
     - name: Both qBittorrents answer without login on the exact loopback path stunnel uses
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ item }}/api/v2/app/version"
@@ -160,8 +157,7 @@
         proxmox_host_lan_guard_mode: "{{ diag_security_action | regex_replace('^guard-', '') }}"
       when: diag_security_action in ['guard-inspect', 'guard-check', 'guard-apply', 'guard-enable']
 
-# The playbook's own `pct start` is outside diag-ct.service, so the idle stop would never apply.
-# Hand CT 121 back to the socket-activated lifecycle (same shutdown as diag-wake-stop).
+# This playbook's `pct start` bypasses diag-ct.service, so the idle stop would never apply.
 - name: Return CT 121 to the on-demand lifecycle
   hosts: proxmox
   gather_facts: false

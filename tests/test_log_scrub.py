@@ -1,6 +1,3 @@
-"""The secret scrub every Alloy runs before Loki (loki.process "scrub"): the guests' and the host's
-copies match, and canary secrets in common shapes don't survive it. Python's re stands in for RE2;
-the expressions use only syntax both share. Run from the repo root: python3 -m unittest tests.test_log_scrub"""
 import re
 import unittest
 from pathlib import Path
@@ -11,7 +8,7 @@ BLOCK = re.compile(r'^loki\.process "scrub" \{.*?^\}', re.M | re.S)
 
 C = "Zq7Xw2Lp9Rt4Kv8M"  # canary: random-looking
 SHORT = "hunter22"  # canary: short and low-entropy
-FAKE = "fakePw123"  # canary: the shapes below slipped past every stage
+FAKE = "fakePw123"
 
 LEAKY = [
     f"\x1b[32mpassword\x1b[0m={FAKE}",

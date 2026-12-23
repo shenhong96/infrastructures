@@ -1,7 +1,5 @@
 #!/usr/bin/python3
-"""Per-disk SMART as numbers for node-exporter's textfile collector (smart-prom.timer), with each disk's role.
-Read only: no self-test is ever started, and -n standby leaves a spun-down disk asleep. Of a disk's identity
-only the model and the last four serial characters leave the host."""
+"""Never start a self-test or wake a sleeping disk; only the model and last four serial characters leave the host."""
 import json
 import os
 from pathlib import Path
@@ -14,7 +12,7 @@ TEXTFILE = Path('/var/lib/node_exporter/textfile/smart.prom')
 STATE = Path('/var/lib/node_exporter/smart-state.json')
 SNAPRAID_CONF = Path('/etc/snapraid.conf')
 MOUNTS = {'/mnt/cache': ('cache', 'cache'), '/mnt/ext_WD_My_Passport': ('passport', 'backup-usb')}
-# Only the attributes the drive reports are exported; vendor-packed ones (1, 188) are left out.
+# 1 and 188 are left out on purpose: their raw values are vendor-packed.
 ATA = {5: 'reallocated_sectors', 187: 'reported_uncorrect', 197: 'pending_sectors',
        198: 'offline_uncorrectable', 199: 'udma_crc_errors'}
 NVME = {'critical_warning': 'nvme_critical_warning', 'media_errors': 'nvme_media_errors',
@@ -42,7 +40,7 @@ def disks():
 
 
 def roles(found):
-    """{device: (disk label, role, mountpoint)}, derived afresh each run: sdX names move across reboots."""
+    # Derived afresh each run: sdX names move across reboots.
     mounted = {mount: disk['name'] for disk in found for mount in disk['mounts']}
     result = {}
 
@@ -84,7 +82,6 @@ def roles(found):
 
 
 def read(device):
-    """(status, values). status: ok (full reading), standby (left asleep) or failed."""
     kind = 'nvme' if device.startswith('nvme') else 'sat'
     try:
         # smartctl's exit status carries health flags (bits 3-7), so only its JSON decides.
@@ -152,7 +149,7 @@ def main():
         current = {**entry['values'], 'collect_success': int(status != 'failed'), 'standby': int(status == 'standby')}
         if 'last_read' in entry:
             current['last_read_timestamp_seconds'] = entry['last_read']
-        else:  # asleep or unreadable at every run so far: the age SmartDiskUnread goes by
+        else:  # SmartDiskUnread ages a never-read disk by this
             current['first_seen_timestamp_seconds'] = entry['first_seen']
         samples += [(name, {'disk': label}, value) for name, value in current.items()]
     lines = []

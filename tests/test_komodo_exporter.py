@@ -1,6 +1,3 @@
-"""komodo-exporter (stacks/monitoring-server/komodo-exporter): a fake Komodo Core with secrets in every
-place it can hold one; none of them is served or logged, only allowed reads are asked, and the metrics
-say what is deployed, pending and failed, and why. Run: python3 -m unittest tests.test_komodo_exporter"""
 import contextlib
 import importlib.util
 import io
@@ -62,7 +59,6 @@ def update(uid, stack, start, success, operation="DeployStack", status="Complete
 
 
 def komodo():
-    """What each read answers, in Komodo 2.2's shapes."""
     return {
         "ListServers": [{"id": SERVER, "name": "apps", "info": {
             "state": "NotOk", "version": "2.2.0", "err": {"error": c("server err")}, "address": c("address"),
@@ -198,7 +194,6 @@ class Metrics(WithCore):
             self.assertNotIn(bad.lower(), (text + self.logged).lower())
 
     def paged(self, *pages):
-        """ListUpdates as Core pages it, newest first; the last page given repeats for ever."""
         self.pages = []
 
         def answer(sent):
@@ -327,7 +322,6 @@ class Pending(unittest.TestCase):
                 self.assertEqual(exporter.pending(info), reporter.pending(info))
 
 
-# The role's include of api.yml, with Core's answers given and every request printed.
 FAKE_API = """- ansible.builtin.debug:
     msg: "ASKED {{ api_path }}"
 - ansible.builtin.set_fact:
@@ -338,9 +332,6 @@ FAKE_API = """- ansible.builtin.debug:
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is needed")
 class ServiceUsers(unittest.TestCase):
-    """metrics.yml and reporter.yml (ansible/roles/komodo/tasks): who gets their read permissions."""
-
-    # task file and user name -> how many resource types it may read
     USERS = {"metrics": 4, "reporter": 2}
 
     def run_tasks(self, name, found):
@@ -378,7 +369,6 @@ class ServiceUsers(unittest.TestCase):
 
 
 def user(name, kind):
-    """Komodo 2.2's User, as ListUsers and CreateServiceUser give it."""
     return {"_id": {"$oid": "a" * 24}, "username": name, "admin": False, "config": {"type": kind, "data": {}}}
 
 

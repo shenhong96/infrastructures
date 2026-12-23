@@ -6,8 +6,7 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/periphery --config-path /etc/komodo/periphery.config.toml
-# Before enrollment there is nothing to connect to, so the process makes its keys and exits
-# with 0; RemainAfterExit keeps the unit "active" so Ansible sees no change on every run.
+# Unenrolled, it makes its keys and exits 0; this keeps the unit "active" so Ansible sees no change.
 RemainAfterExit=yes
 Restart=on-failure
 RestartSec=5

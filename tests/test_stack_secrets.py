@@ -1,5 +1,3 @@
-"""Phase 3 step 3 and 5: how a stack gets its secrets, and that a captured compose file carries
-none. Run from the repo root: python3 -m unittest discover tests"""
 import re
 import tomllib
 import unittest
@@ -24,7 +22,6 @@ PLAINTEXT_CONFIG = re.compile(r"(^|/)(\.decrypted/|homepage/[^/]*\.bak|smokeping
 
 
 def komodo_command(command):
-    """Komodo's multiline command: comments dropped, `\\` joins lines, the remaining lines chained with &&."""
     lines = [l.strip() for l in command.split("\n")]
     joined = "\n".join(l.split(" #")[0] for l in lines if l and not l.startswith("#"))
     flat = "".join(" " + part.strip() for part in joined.split(" \\"))
@@ -32,7 +29,6 @@ def komodo_command(command):
 
 
 def is_blob(path):
-    """An opaque blob is one encrypted value (`data: ENC[..]`), not a SOPS tree whose key names stay readable."""
     return path.read_text().startswith("data: ENC[")
 
 
@@ -85,8 +81,7 @@ class StackSecrets(unittest.TestCase):
                     self.assertEqual(config["compose_cmd_wrapper_include"], ["config"])
 
     def test_every_file_mounted_from_the_clone_is_tracked(self):
-        # A bind of ./file only works if a change to it is noticed: it must be a config_files entry that
-        # restarts (plain file) or redeploys (blob, through its .sops.yaml) just the services that mount it.
+        # A ./file bind needs a config_files entry that restarts or redeploys the services mounting it.
         for folder, name, config in stacks():
             compose = folder / "compose.yaml"
             if not compose.exists():
@@ -144,7 +139,6 @@ class StackSecrets(unittest.TestCase):
         self.assertFalse(list(STACKS.rglob("*.bak*")))
 
     def test_secret_files_are_encrypted_for_the_lab_key(self):
-        # The agent opens them with the lab key.
         for sops in sorted(STACKS.glob("*/*.sops.env")):
             if sops.parent.name == NOT_KOMODO_STACKS.copy().pop():
                 continue
