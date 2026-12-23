@@ -1,0 +1,34 @@
+# Gym logbook
+
+A personal gym log as an installable web app. After the first load it opens with no connection; every tap saves on the phone first and syncs when the server is reachable. On a clash, the newer edit of that day wins.
+
+- `web/`: the app (Preact 10.29.8 and htm 3.1.1, copied unchanged from their npm packages into `vendor/`), the service worker and icons.
+- `server/server.js`: a dependency-free Node server for `web/` and the sync API, one JSON file per day in the `gymlog-data` volume.
+- `test/selfcheck.js`: checks the merge rule and the server; `tests/test_gymlog.py` runs it in CI.
+
+## Use it
+
+Open the site in Safari on the iPhone, tap Share, then Add to Home Screen, and use it from that icon. The home-screen app keeps its own storage, which iOS does not clear the way it can for a Safari tab.
+
+## Load or restore days
+
+POST the day files to the API; each is kept only if it is newer than the server's copy:
+
+```sh
+jq -s '{docs: .}' path/to/days/*.json | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- https://<site>/api/sessions
+```
+
+A written log can also be pasted in the app: History, the ⋯ menu, Import a written log.
+
+## Sync
+
+- `GET /api/sessions?since=<ms>` returns the days changed since then. `POST /api/sessions` with `{"docs": [...]}` stores each day unless the server has a newer edit, and sends that copy back.
+- Set `GYMLOG_TOKEN` to require a sync key, then enter it once in the app's Settings.
+- The phone's clock stamps each edit, so keep phones on automatic time.
+- Back up with the `gymlog-data` volume, or copy everything as text from History.
+
+## Changing the app
+
+Edit `web/` or `server/` and merge. Komodo restarts the container, the server hashes `web/` into the service worker's cache name, and phones offer a reload on their next open. A new file in `web/` also needs an entry in `komodo.toml`'s `config_files` and in `SHELL` in `web/sw.js`.
+
+Run the checks with `node test/selfcheck.js`, or the app locally with `PORT=8080 DATA_DIR=./data node server/server.js`.

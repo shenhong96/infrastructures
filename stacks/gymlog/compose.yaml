@@ -1,0 +1,33 @@
+# Gym logbook PWA and its sync API. The code is bind-mounted from this folder; data is one JSON file per day.
+services:
+  gymlog:
+    image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+    container_name: gymlog
+    command: node /app/server/server.js
+    init: true
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    ports:
+      - 8790:8080
+    environment:
+      DATA_DIR: /home/node
+    volumes:
+      - ./server:/app/server:ro
+      - ./web:/app/web:ro
+      # Mounted on the image's own /home/node so the new volume starts owned by the node user.
+      - gymlog-data:/home/node
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  gymlog-data:

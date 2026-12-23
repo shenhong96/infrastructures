@@ -1,0 +1,27 @@
+# Safety settings on every stack, enforced by tests/test_komodo_gate.py: a sync only creates
+# or updates the stack record. Nothing deploys until someone runs DeployStack on it.
+
+[[stack]]
+name = "gymlog"
+[stack.config]
+server = "apps"
+auto_pull = false
+poll_for_updates = false
+auto_update = false
+webhook_enabled = false
+project_name = "gymlog"
+repo = "shenhong96/infrastructures"
+branch = "main"
+git_provider = "github.com"
+run_directory = "stacks/gymlog"
+file_paths = ["compose.yaml"]
+# The app is bind-mounted from this folder and read at start: a change restarts the service.
+config_files = [
+  { path = "server/server.js", services = ["gymlog"], requires = "Restart" },
+  { path = "web/index.html", services = ["gymlog"], requires = "Restart" },
+  { path = "web/app.css", services = ["gymlog"], requires = "Restart" },
+  { path = "web/app.js", services = ["gymlog"], requires = "Restart" },
+  { path = "web/merge.js", services = ["gymlog"], requires = "Restart" },
+  { path = "web/sw.js", services = ["gymlog"], requires = "Restart" },
+  { path = "web/manifest.webmanifest", services = ["gymlog"], requires = "Restart" },
+]

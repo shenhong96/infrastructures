@@ -185,8 +185,13 @@ uptime.ahlooii.com {
 
 wallabag.ahlooii.com {
     reverse_proxy 192.168.9.151:8765 {
-        
+
     }
+    import headers
+}
+
+gymlog.ahlooii.com {
+    reverse_proxy 192.168.9.151:8790
     import headers
 }
 
