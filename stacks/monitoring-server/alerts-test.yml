@@ -342,3 +342,59 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "SnapRAID scrub is off (or 0 percent) in the runner config"}
+  - name: no off-site backup job configured alerts after an hour
+    interval: 1m
+    input_series:
+      - series: 'offsite_backup_configured_jobs{job="node-exporter",host="proxmox"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupOffsiteNotConfigured
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: BackupOffsiteNotConfigured
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "No off-site backup job is configured"}
+      - eval_time: 70m
+        alertname: BackupOffsiteOverdue
+        exp_alerts: []
+  - name: a missing off-site config file counts as not configured
+    interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: BackupOffsiteNotConfigured
+        exp_alerts:
+          - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "No off-site backup job is configured"}
+  - name: a stale or never successful off-site job alerts; a fresh one and other batches don't
+    interval: 1m
+    input_series:
+      - series: 'offsite_backup_configured_jobs{job="node-exporter",host="proxmox"}'
+        values: '3x90'
+      - series: 'offsite_backup_job_max_age_seconds{job="node-exporter",host="proxmox",batch="offsite-dumps"}'
+        values: '691200x90'
+      - series: 'offsite_backup_job_max_age_seconds{job="node-exporter",host="proxmox",batch="offsite-set-a"}'
+        values: '691200x90'
+      - series: 'offsite_backup_job_max_age_seconds{job="node-exporter",host="proxmox",batch="offsite-check-proxmox"}'
+        values: '3024000x90'
+      # dumps succeeded as the test starts; set-a just over 8 days before it; the check never
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="offsite-dumps"}'
+        values: '0x90'
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="offsite-set-a"}'
+        values: '-700000x90'
+      # no allowed age, so never an off-site alert however old
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="sanoid"}'
+        values: '-9000000x90'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: BackupOffsiteNotConfigured
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: BackupOffsiteOverdue
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, batch: offsite-set-a, severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "offsite-set-a has not succeeded within its allowed time"}
+          - exp_labels: {job: node-exporter, host: proxmox, batch: offsite-check-proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "offsite-check-proxmox has not succeeded within its allowed time"}

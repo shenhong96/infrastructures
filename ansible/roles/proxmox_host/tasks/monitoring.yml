@@ -57,9 +57,24 @@
     group: root
     mode: "0644"
 
+# vzdump stays in the house. This says how many off-site jobs exist and how old each one's last
+# success may get; BackupOffsiteNotConfigured and BackupOffsiteOverdue (alerts.yml) read it.
+- name: Off-site backup jobs the alerts expect
+  ansible.builtin.copy:
+    content: |
+      offsite_backup_configured_jobs {{ proxmox_host_offsite_backup_jobs | length }}
+      {% for job in proxmox_host_offsite_backup_jobs %}
+      offsite_backup_job_max_age_seconds{batch="{{ job.batch }}"} {{ job.max_age_seconds }}
+      {% endfor %}
+    dest: /var/lib/node_exporter/textfile/offsite-config.prom
+    owner: root
+    group: root
+    mode: "0644"
+
 # Batch jobs report their last success the same way (job-prom). SnapRAID's weekly run (sync, then
 # scrub) is wrapped in root's crontab (secret_crontabs_b64, it holds a ping URL); sanoid's timer
-# reports through a drop-in. No restic job runs (autorestic is retired, see roles/samba).
+# reports through a drop-in. No restic job runs yet (autorestic is retired, see roles/samba); see
+# offsite-config.prom.
 - name: Install patch for building the observed runner
   ansible.builtin.apt:
     name: patch
