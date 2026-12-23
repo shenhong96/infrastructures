@@ -19,6 +19,12 @@ LEAKY = [
     f"A temporary password is provided for this session: {FAKE}",
     f"Your initial password is {FAKE}",
     f"default admin passwd is: {FAKE}",
+    # A quoted value is masked whole, not only its first word.
+    f'Your initial password is "correct {SHORT}"',
+    f"default admin passwd is: 'battery {FAKE}'",
+    f'A temporary password is provided for this session: "horse {SHORT}"',
+    f"password is provided for this session: {FAKE}",
+    f"A password was set for this session: 'staple {SHORT}'",
     f"password={SHORT}",
     f'{{"password": "{SHORT}"}}',
     f"login ok passwd: {SHORT} user=bob",
@@ -53,6 +59,8 @@ CLEAN = [
     "sanoid-prune.service: Main process exited, code=exited, status=1/FAILURE",
     "GET /api/v1/query?query=up 200 tokens=5",
     "known password issue, see the changelog",
+    "Failed password for root from 192.168.9.5 port 51000 ssh2",
+    "password authentication failed for user admin: connection refused",
 ]
 
 

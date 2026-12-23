@@ -134,6 +134,16 @@ class AppMasks(unittest.TestCase):
         self.assertEqual(diag.redact(data, diag.Secrets(), 'sonarr')[0], data)
 
 
+class EmailPattern(unittest.TestCase):
+    def test_a_long_run_without_an_address_is_linear(self):
+        started = time.perf_counter()
+        self.assertEqual(diag.EMAIL_RE.subn('x', 'a' * 200_000 + '@localhost'), ('a' * 200_000 + '@localhost', 0))
+        self.assertLess(time.perf_counter() - started, 0.2)
+
+    def test_addresses_are_still_masked(self):
+        self.assertEqual(diag.EMAIL_RE.subn('x', 'a.b+c@mail.example.com, <d_e%f@example.org>'), ('x, <x>', 2))
+
+
 class Redaction(unittest.TestCase):
     def setUp(self):
         self.s = diag.Secrets()

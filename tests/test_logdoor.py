@@ -30,6 +30,12 @@ LEAKY = [
     f"A temporary password is provided for this session: {FAKE}",
     f"Your initial password is {FAKE}",
     f"default admin passwd is: {FAKE}",
+    # A quoted value is masked whole, not only its first word.
+    f'Your initial password is "correct {SHORT}"',
+    f"default admin passwd is: 'battery {FAKE}'",
+    f'A temporary password is provided for this session: "horse {SHORT}"',
+    f"password is provided for this session: {FAKE}",
+    f"A password was set for this session: 'staple {SHORT}'",
     f"GET /search?query={SEARCH} HTTP/1.1",
     f'{{"path":"/search?query={SEARCH}"}}',
     f"path=/api/v1/search?q={SEARCH} status=200",
@@ -82,6 +88,8 @@ CLEAN = [
     "ifup@vmbr0.service pve-container@111.service zfs-scrub-monthly@tank.timer",
     "Accepted publickey for root from 192.168.9.5 port 51000, root@192.168.9.9",
     "known password issue, see the changelog",
+    "Failed password for root from 192.168.9.5 port 51000 ssh2",
+    "password authentication failed for user admin: connection refused",
     "why? see /usr/share/doc and retry",
 ]
 

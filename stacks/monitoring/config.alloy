@@ -62,12 +62,17 @@ loki.process "scrub" {
 	}
 
 	stage.replace {
-		expression = `(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*(\S+)`
+		expression = `(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*("[^"]*"|'[^']*'|\S+)`
 		replace    = "[REDACTED]"
 	}
 
 	stage.replace {
-		expression = `(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?(\S+)`
+		expression = `(?i)\b(?:password|passwd)\b[^:\n]{0,60}\bfor this session:\s*("[^"]*"|'[^']*'|\S+)`
+		replace    = "[REDACTED]"
+	}
+
+	stage.replace {
+		expression = `(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?("[^"]*"|'[^']*'|\S+)`
 		replace    = "[REDACTED]"
 	}
 

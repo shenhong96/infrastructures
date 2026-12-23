@@ -167,7 +167,8 @@ def clean_url(s):
 
 TOKEN_RE = re.compile(r'[A-Za-z0-9+=]{16,}')
 # ponytail: also masks a release name such as x264@GROUP.mkv.
-EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
+# The lookbehind tries each run once, so a long run without an address stays linear.
+EMAIL_RE = re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
 HASH_RE = re.compile(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}')  # torrent info hashes
 JELLYFIN_ID_RE = re.compile(r'[A-Fa-f0-9]{32}')
 

@@ -58,6 +58,7 @@ R = '[REDACTED]'
 ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')  # colour codes split key=value shapes
 KEYS = (r'pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|'
         r'private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id')
+VALUE = r'''("[^"]*"|'[^']*'|\S+)'''  # a quoted value whole, else one token
 SHAPES = [re.compile(p) for p in (
     # Whole header value: any auth scheme (Bearer, Token, PVEAPIToken...) and every cookie.
     r'''(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$''',
@@ -67,8 +68,9 @@ SHAPES = [re.compile(p) for p in (
     r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*([^\s"'&,;}]+)''',
     r'(?i)--(?:' + KEYS + r')(?:[\s=]+)(\S+)',  # CLI flags: --password x, --token=x
     # Prose: "A temporary password is provided for this session: x", "password is x".
-    r'(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*(\S+)',
-    r'(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?(\S+)',
+    r'(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*' + VALUE,
+    r'(?i)\b(?:password|passwd)\b[^:\n]{0,60}\bfor this session:\s*' + VALUE,
+    r'(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?' + VALUE,
     r'://[^/\s:@]+:([^/\s@]+)@',
     r'''(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)''',
 )]
