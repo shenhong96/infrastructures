@@ -187,9 +187,7 @@ class AptEvidence(unittest.TestCase):
     def test_machine_names_match_the_lxc_metrics(self):
         script = (ROOT / 'stacks/host-monitoring/lxc-cpu/metrics.sh').read_text()
         named = dict(re.findall(r'(\d+)=([\w-]+)', re.search(r'-v map="([^"]*)"', script)[1]))
-        # CT 120 has no telemetry agent, so metrics.sh may not name it yet.
-        self.assertLessEqual(named.items(), self.a.NAMES.items())
-        self.assertLessEqual(set(self.a.NAMES) - set(named), {'120'})
+        self.assertEqual(named, self.a.NAMES)
 
 
 if __name__ == '__main__':

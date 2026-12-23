@@ -18,7 +18,7 @@ ROOT = Path('/var/lib/node_exporter/textfile')
 BOOT = Path('/boot')
 # In the order proxmox-boot-tool reads them: a one-time pin beats the permanent one.
 PINS = (Path('/etc/kernel/next-boot-pin'), Path('/etc/kernel/proxmox-boot-pin'))
-# The names in stacks/host-monitoring/lxc-cpu/metrics.sh, plus CT 120, which has no telemetry agent.
+# The `host` label of the guest's other metrics and log lines (stacks/host-monitoring/lxc-cpu/metrics.sh).
 NAMES = {'101': 'fileserver', '104': 'proxy', '110': 'media', '111': 'apps', '112': 'nextcloud',
          '116': 'gitlab', '118': 'vpn', '120': 'control', '122': 'monitoring'}
 NOTABLE = re.compile(r'pve-manager|proxmox-kernel-[0-9]+\.[0-9]+|pve-container|lxc-pve|qemu-server|zfsutils-linux|'
