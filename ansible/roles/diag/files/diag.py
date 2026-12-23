@@ -51,8 +51,20 @@ APPS = {
     'prowlarr': {'prefixes': ['/api/v1/'], 'deny': ['/api/v1/' + p for p in SERVARR_DENY], 'deny_regex': [r'^/api/v1/indexer/[^/]+/(newznab|download)(/|$)']},
     # Jellyfin 12.4: RemoteImages, RemoteSearch/Subtitles and /Packages fetch from outside.
     'jellyfin': {'prefixes': ['/system/info', '/sessions', '/scheduledtasks', '/library/virtualfolders', '/items', '/users/*/items', '/devices', '/plugins', '/health'], 'deny': ['/environment'], 'deny_regex': [r'^/items/[^/]+/(download|file|images|remoteimages|remotesearch)(/|$)', r'^/users/[^/]+/items/[^/]+/(download|file|images)(/|$)', r'^/plugins/[^/]+/configuration(/|$)']},
+    # Seerr 3.5.1 and Bazarr 1.6.2: allowlists, so a route added by an upgrade stays closed.
+    # Seerr keeps email and plexId in every nested requestedBy; the media server's item ids are
+    # 32-hex, which the hex-key tripwire would block.
+    'seerr': {'prefixes': [],
+              'exact': ['/api/v1/' + p for p in ('status', 'request', 'request/count', 'media', 'issue', 'issue/count', 'settings/jobs', 'settings/about')],
+              'allow_regex': [r'/api/v1/(request|issue|movie|tv)/[0-9]+'],
+              'mask': r'email|avatar|plexid|jellyfinuserid|jellyfinmediaid(4k)?|ratingkey(4k)?', 'mask_email': True},
+    'bazarr': {'prefixes': [],
+               'exact': ['/api/' + p for p in ('system/status', 'system/health', 'system/tasks', 'system/jobs', 'system/languages', 'system/languages/profiles',
+                                               'badges', 'providers', 'history/stats', 'series', 'movies', 'episodes', 'episodes/wanted', 'movies/wanted',
+                                               'episodes/history', 'movies/history', 'episodes/blacklist', 'movies/blacklist')],
+               'mask_email': True},
 }
-PAGING = {'qbit': 'limit, offset, filter, category', 'qbit-ubits': 'limit, offset, filter, category', 'qui': 'limit, offset', 'sonarr': 'pageSize, page', 'radarr': 'pageSize, page', 'prowlarr': 'pageSize, page', 'jellyfin': 'Limit, StartIndex'}
+PAGING = {'qbit': 'limit, offset, filter, category', 'qbit-ubits': 'limit, offset, filter, category', 'qui': 'limit, offset', 'sonarr': 'pageSize, page', 'radarr': 'pageSize, page', 'prowlarr': 'pageSize, page', 'jellyfin': 'Limit, StartIndex', 'seerr': 'take, skip', 'bazarr': 'start, length'}
 PROVIDER_PATHS = {
     app: [f'/api/{version}/{name}' for name in names]
     for app, version, names in (
@@ -100,7 +112,7 @@ def check_path(app, path):
     for pattern in rules.get('deny_regex', []):
         if re.match(pattern, path):
             return 'deny:' + pattern
-    if path in rules.get('exact', []):
+    if path in rules.get('exact', []) or any(re.fullmatch(p, path) for p in rules.get('allow_regex', [])):
         return None
     prefixes = rules['prefixes']
     if not any((re.match(r'^/users/[^/]+/items(?:/|$)', path) if p == '/users/*/items' else _matches(path, p)) for p in prefixes):
@@ -154,6 +166,8 @@ def clean_url(s):
 
 
 TOKEN_RE = re.compile(r'[A-Za-z0-9+=]{16,}')
+# ponytail: also masks a release name such as x264@GROUP.mkv.
+EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
 HASH_RE = re.compile(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}')  # torrent info hashes
 JELLYFIN_ID_RE = re.compile(r'[A-Fa-f0-9]{32}')
 
@@ -175,15 +189,20 @@ def looks_random(token, app=None):
 
 
 def redact(obj, secrets, app=None):
-    counts = {'exact': 0, 'field': 0, 'url': 0, 'entropy': 0}
+    counts = {'exact': 0, 'field': 0, 'url': 0, 'email': 0, 'entropy': 0}
+    rules = APPS.get(app, {})
+    key_mask, mask_email = rules.get('mask'), rules.get('mask_email')
 
     def text(value):
-        # Layers 3, 1, then the entropy layer, for every string: values AND keys
+        # Layers 3, 1, email (per app), then the entropy layer, for every string: values AND keys
         # (qBittorrent sync/maindata uses tracker URLs as dictionary keys).
         cleaned = clean_url(value)
         counts['url'] += cleaned != value
         cleaned, n = secrets.scrub(cleaned)
         counts['exact'] += n
+        if mask_email and '@' in cleaned:
+            cleaned, n = EMAIL_RE.subn('[REDACTED:email]', cleaned)
+            counts['email'] += n
         def mask(match):
             if not looks_random(match.group(0), app):
                 return match.group(0)
@@ -200,7 +219,7 @@ def redact(obj, secrets, app=None):
                 base, i = safe_key, 2
                 while safe_key in out:  # two keys can clean to the same text
                     safe_key, i = f'{base} ({i})', i + 1
-                if FIELD_RE.search(key) or (key == 'value' and named):
+                if FIELD_RE.search(key) or (key == 'value' and named) or (key_mask and re.fullmatch(key_mask, key, re.I)):
                     out[safe_key] = '[REDACTED]'
                     counts['field'] += 1
                 else:
@@ -556,9 +575,9 @@ class DiagHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
         stats = getattr(self, 'stats', {})
-        logging.info('app=%s status=%d bytes=%d exact=%d field=%d url=%d entropy=%d tripwire=%s',
-                     getattr(self, 'app', '-'), status, len(raw), stats.get('exact', 0),
-                     stats.get('field', 0), stats.get('url', 0), stats.get('entropy', 0), stats.get('tripwire', '-'))
+        logging.info('app=%s status=%d bytes=%d exact=%d field=%d url=%d email=%d entropy=%d tripwire=%s',
+                     getattr(self, 'app', '-'), status, len(raw), stats.get('exact', 0), stats.get('field', 0),
+                     stats.get('url', 0), stats.get('email', 0), stats.get('entropy', 0), stats.get('tripwire', '-'))
 
     def do_GET(self):
         if self.client_address[0] != self.server.cfg['allow_client']:

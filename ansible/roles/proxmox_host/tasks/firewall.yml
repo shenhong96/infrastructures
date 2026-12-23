@@ -70,7 +70,7 @@
     - proxmox_host_diag_security_activation_ack | bool
     - "'content' in proxmox_host_fw_current.results[1]"
 
-# The origin/main (plaintext-port) 121.fw is known-reviewed; anything else needs the owner's hash.
+# The previous repo version (121.fw.previous) is known-reviewed; anything else needs the owner's hash.
 - name: Never overwrite an unreviewed diag firewall
   ansible.builtin.assert:
     that:

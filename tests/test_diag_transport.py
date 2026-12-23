@@ -178,13 +178,13 @@ class StunnelTransport(unittest.TestCase):
         self.client_identity = self.cert('client')
         self.server_identity = self.cert('server')
 
-    def test_template_maps_all_seven_services_and_forbids_non_loopback_diag(self):
+    def test_template_maps_all_nine_services_and_forbids_non_loopback_diag(self):
         clients = [s for host in self.defaults['diag_transport_services'].values() for s in host if s['client']]
         servers = [s for host in self.defaults['diag_transport_services'].values() for s in host if not s['client']]
-        self.assertEqual(len(clients), 8)  # seven diag upstreams plus proxmox->diag
+        self.assertEqual(len(clients), 10)  # nine diag upstreams plus proxmox->diag
         diag_clients = {s['name']: s for s in self.defaults['diag_transport_services']['diag'] if s['client']}
-        self.assertEqual(set(diag_clients), {'qbit', 'qbit-ubits', 'qui', 'sonarr', 'radarr', 'prowlarr', 'jellyfin'})
-        self.assertEqual(len(servers), 8)
+        self.assertEqual(set(diag_clients), {'qbit', 'qbit-ubits', 'qui', 'sonarr', 'radarr', 'prowlarr', 'jellyfin', 'seerr', 'bazarr'})
+        self.assertEqual(len(servers), 10)
         server_listeners = {s['accept'] for s in servers}
         for service in clients:
             self.assertIn(service['connect'], server_listeners, service['name'])

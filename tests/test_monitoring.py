@@ -165,6 +165,13 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertRegex(conf, r"(?m)^\s*error_log /dev/null;")
         self.assertNotRegex(conf, r"access_log\s+\S+\s+(?!json;)\w+;")
 
+    def test_diag_log_names_every_diag_app(self):
+        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        logged = re.search(r"\(\?<a>([\w|-]+)\)", conf).group(1).split("|")
+        config = (ROOT / "ansible/roles/diag/templates/config.json.j2").read_text()
+        apps = re.findall(r"^\s+'([\w-]+)': \{'base':", config, re.M)
+        self.assertEqual(sorted(logged), sorted(apps))
+
     def test_diag_socket_mounted_read_only(self):
         compose = (HOST / "compose.yaml").read_text()
         mounts = re.findall(r"^\s*-\s*(/run/diag-wake\S*)", compose, re.M)

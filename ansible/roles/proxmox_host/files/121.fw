@@ -17,5 +17,5 @@ radv: 0
 [RULES]
 
 IN ACCEPT -source 192.168.9.152 -p tcp -dport 18796 -log nolog
-OUT ACCEPT -dest 192.168.9.156 -p tcp -dport 18080,18090,18081,18989,17878,19696 -log nolog
+OUT ACCEPT -dest 192.168.9.156 -p tcp -dport 18080,18090,18081,18989,17878,19696,15055,16767 -log nolog
 OUT ACCEPT -dest 192.168.9.154 -p tcp -dport 18096 -log nolog
