@@ -1,7 +1,3 @@
-"""Who can open which secret file: the first matching rule in .sops.yaml, as sops picks it. The
-ops key (control's runner) opens exactly the six files a merge's Ansible needs, and every
-encrypted file carries the keys its rule names (a missed `sops updatekeys` fails here).
-Run from the repo root: python3 -m unittest discover tests"""
 import re
 import subprocess
 import unittest
@@ -9,7 +5,7 @@ from pathlib import Path
 
 try:
     import yaml
-except ImportError:  # ci always has it
+except ImportError:
     yaml = None
 
 ROOT = Path(__file__).resolve().parent.parent

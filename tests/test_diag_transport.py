@@ -1,4 +1,3 @@
-"""Real stunnel/diag transport integration tests; all state stays in tempdirs."""
 import importlib.util
 import json
 import os
@@ -17,7 +16,7 @@ from unittest.mock import patch
 try:
     import yaml
     from jinja2 import Environment
-except ImportError:  # match the repository's declared test dependencies
+except ImportError:
     yaml = None
     Environment = None
 
@@ -255,8 +254,7 @@ class StunnelTransport(unittest.TestCase):
         local, _, _ = self.tunnel_pair(client_identity=expired, tag='expired')
         cfg = {'apps': {'sonarr': {'base': f'http://127.0.0.1:{local}', 'headers': {}}}}
         self.assertEqual(diag.fetch('sonarr', '/api/v3/health', cfg)[0], 502)
-        # Connect without presenting any client identity; the rendered server
-        # must abort the TLS handshake before its plaintext backend is touched.
+        # No client identity: the server must abort the handshake before its backend is touched.
         tls_port = free_port()
         server_conf = self.render(False, f'127.0.0.1:{tls_port}', f'127.0.0.1:{self.backend.server_port}', name='missing-client-server')
         server_proc = self.start(server_conf)
@@ -267,8 +265,7 @@ class StunnelTransport(unittest.TestCase):
         self.assertEqual(self.seen_headers, [])
 
     def test_handshake_stall_and_trickle_body_obey_diag_absolute_deadline(self):
-        # The remote port accepts TCP but never starts TLS; fetch's deadline must
-        # bound the request even though stunnel's own connect timeout is longer.
+        # The port never starts TLS: fetch's deadline must beat stunnel's longer connect timeout.
         stalled = socket.socket()
         stalled.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         stalled.bind(('127.0.0.1', 0))
@@ -296,8 +293,7 @@ class StunnelTransport(unittest.TestCase):
             self.assertEqual(diag.fetch('sonarr', '/api/v3/health', cfg)[0], 502)
             self.assertLess(time.monotonic() - start, .8)
 
-        # A valid TLS path with a response body that trickles beyond the same
-        # absolute budget must fail rather than reset its timeout per read.
+        # A trickling body must fail on the absolute budget, not reset the timeout per read.
         owner = self
         class Trickle(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -360,7 +356,6 @@ class PKIGenerator(unittest.TestCase):
             key.chmod(0o644)
             self.assertNotEqual(run(sys.executable, PKI_PATH, 'check', directory, check=False).returncode, 0)
             key.chmod(0o600)
-            # Replace the first certificate with a validly parseable but untrusted leaf.
             cert = directory / 'diag/cert.pem'
             original = cert.read_bytes()
             cert.write_bytes(original.replace(b'BEGIN CERTIFICATE', b'BEGIN XERTIFICATE', 1))

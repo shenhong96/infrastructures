@@ -3,4 +3,4 @@ enable_list:
   - no-log-password
 exclude_paths:
   - collections/
-  - "**/*.sops.yml" # ciphertext: nothing to lint
+  - "**/*.sops.yml"

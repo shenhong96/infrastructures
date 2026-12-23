@@ -1,6 +1,3 @@
-"""policy/gate.py on pull requests built from this repo's HEAD: what blocks, what passes,
-and what the summary flags. Needs PyYAML (policy/requirements.txt); the PR tests also need
-gitleaks. Run from the repo root: python3 -m unittest discover tests"""
 import importlib.util
 import json
 import posixpath
@@ -45,8 +42,6 @@ file_paths = ["compose.yaml"]
 
 
 class PR:
-    """A copy of main (this repo's HEAD) with a PR branch: edit files, then check()."""
-
     def __init__(self, test, base):
         self.dir = Path(tempfile.mkdtemp()) / "pr"
         test.addCleanup(shutil.rmtree, self.dir.parent, True)

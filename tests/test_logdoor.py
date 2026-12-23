@@ -1,6 +1,3 @@
-"""logdoor (stacks/monitoring-server/logdoor): fake canary secrets in every common shape never leave,
-ordinary journal lines pass, and nothing Hermes sends can widen the Loki selector.
-Run from the repo root: python3 -m unittest tests.test_logdoor"""
 import importlib.util
 import json
 import threading
@@ -20,7 +17,7 @@ spec.loader.exec_module(logdoor)
 C = "Zq7Xw2Lp9Rt4Kv8M"  # random-looking
 SHORT = "hunter22"  # short, low entropy: only the shape layers catch it
 SPLIT_A, SPLIT_B = "Qm4Rz8Tw", "Lx2Vp7Ky"  # one secret logged across two lines
-FAKE = "fakePw123"  # these shapes once passed unchanged
+FAKE = "fakePw123"
 SEARCH = "my+salary"  # what somebody typed into a search box
 MAILBOX = "zq.canary+home"  # the local part of an address
 
@@ -205,8 +202,6 @@ class Scrub(unittest.TestCase):
                 self.assertNotIn(FAKE, out or "")
 
     def test_split_secret_is_a_known_gap(self):
-        # 8+8 characters per line slip under the 16-character entropy mask. The Alloy scrub and the
-        # shape layers are the only answer; documented, not fixed.
         self.assertEqual(logdoor.scrub(SPLIT_A, counts()), SPLIT_A)
 
 
@@ -301,7 +296,6 @@ class Requests(unittest.TestCase):
         for names in logdoor.CONTAINERS.values():
             self.assertFalse(names & {"firefly-firefly-app-1", "pocket-id", "immich_server", "photoprism_wife",
                                       "wallabag", "caldav2google", "qbittorrent", "scrutiny", "loki",
-                                      # the canary is done.
                                       "logdoor-canary"})
 
     def test_container_lines_are_scrubbed_and_levelled_by_loki(self):

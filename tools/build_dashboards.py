@@ -1,28 +1,15 @@
 #!/usr/bin/env python3
-"""Builds the Grafana dashboards that stacks/monitoring-server provisions, from code: one function per
-panel kind, so every panel looks the same and a new one is a few lines. Run from the repo root
-after a change, and commit the JSON it writes (tests/test_monitoring.py fails if they differ):
-
-    python3 tools/build_dashboards.py
-
-The data comes from the Alloy agent in stacks/monitoring: every series and log line carries host,
-host_kind and vmid. Metrics come as jobs integrations/node_exporter, integrations/cadvisor and
-integrations/self, logs as integrations/docker. Collection is every 60s; panels draw at no finer
-than 5 minutes."""
+"""Writes the Grafana dashboard JSON; tests/test_monitoring.py fails if the committed files differ."""
 import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "stacks/monitoring-server/grafana-dashboards"
 
-# The datasources stacks/monitoring-server/grafana-datasources/datasources.yaml provisions.
 PROM = {"type": "prometheus", "uid": "ceog2753mbr40d"}
 LOKI = {"type": "loki", "uid": "ceofts4g1tkw0e"}
 
-# Colours: a categorical palette checked for colour-blind separation on Grafana's dark surface,
-# used in this fixed order, and status colours kept for good/bad only. Series that are an entity
-# (a host, a container) take palette-classic-by-name instead: a name keeps its colour whatever
-# else is on screen.
+# Entities use palette-classic-by-name so a name keeps its colour; green/red status colours mean good/bad only.
 BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN, VIOLET = "#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9"
 GOOD, WARN, SERIOUS, CRIT, MUTED = "#0ca30c", "#fab219", "#ec835a", "#d03b3b", "#8e8e8e"
 INTERVAL = "5m"  # the finest step a panel draws
@@ -33,8 +20,7 @@ NODE = f'job="integrations/node_exporter", {H}'
 DOCKER = f'job="integrations/cadvisor", {H}'
 ALLOY = f'job="integrations/self", {H}'
 ERRORS = 'detected_level=~"error|fatal|critical"'
-# Every log panel on $host shows the lines that pass Search and Level. Grafana adds the Filters
-# bar's labels (set from the bar, or from a log line's details) to every Loki query by itself.
+# Grafana adds the Filters bar's labels to every Loki query by itself.
 LOGS = f'{{{H}}} |~ "(?i)$search" | detected_level=~"$level"'
 LEVELS = ("critical", "error", "warn", "info", "debug", "trace", "unknown")  # what Loki detects
 FILTER_KEYS = ("compose_project", "compose_service", "container", "stream", "group")
@@ -42,12 +28,11 @@ DRILLDOWN = "/a/grafana-lokiexplore-app/explore"
 
 
 def steps(*pairs):
-    """Thresholds: the base colour, then (value, colour) pairs."""
     base, *rest = pairs
     return {"mode": "absolute", "steps": [{"color": base, "value": None}] + [{"color": c, "value": v} for v, c in rest]}
 
 
-USAGE = steps(GOOD, (0.7, WARN), (0.85, SERIOUS), (0.95, CRIT))  # a share of something used up
+USAGE = steps(GOOD, (0.7, WARN), (0.85, SERIOUS), (0.95, CRIT))
 FIXED = lambda colour: {"mode": "fixed", "fixedColor": colour}  # noqa: E731
 BY_NAME = {"mode": "palette-classic-by-name"}
 
@@ -73,8 +58,6 @@ def override(name, **props):
 
 
 class Layout:
-    """Places panels left to right on Grafana's 24-column grid, wrapping to a new line."""
-
     def __init__(self):
         self.panels, self.x, self.y, self.line, self.next_id = [], 0, 0, 0, 1
 
@@ -124,7 +107,6 @@ def stat(title, target, unit="none", colour=None, thresholds=None, desc="", text
 
 def series(title, targets, unit="none", colour=BY_NAME, stack=False, fill=12, desc="", overrides=(), max_=None,
            bars=False, legend_calcs=("mean", "max"), min_=None, negative=()):
-    """A time series: thin lines, a soft gradient, a table legend with mean and max."""
     custom = {"drawStyle": "bars" if bars else "line", "lineWidth": 2, "fillOpacity": 70 if bars else fill, "barWidthFactor": 0.6,
               "gradientMode": "none" if bars else "opacity", "showPoints": "never", "spanNulls": 360000,
               "lineInterpolation": "smooth", "axisSoftMin": 0, "axisBorderShow": False, "barAlignment": 0,
@@ -146,7 +128,6 @@ def series(title, targets, unit="none", colour=BY_NAME, stack=False, fill=12, de
 
 
 def table(title, targets, columns, desc="", overrides=(), sort=None):
-    """Instant queries joined into one row per entity. columns: query refId -> (header, unit, cell)."""
     ovs = []
     rename = {}
     for ref, (header, unit, cell, thresholds) in columns.items():
@@ -178,14 +159,12 @@ def table(title, targets, columns, desc="", overrides=(), sort=None):
 
 
 def topk(expr, by, k=5):
-    """The k biggest over the whole time range, drawn over time: the set doesn't change from point to point."""
     return f"{expr} and on({by}) topk({k}, sum by ({by}) (avg_over_time(({expr})[$__range:{INTERVAL}] @ end())))"
 
 
 def hosts_dashboard():
     L = Layout()
 
-    # ---- Fleet: every machine at a glance; grows by itself as machines are added.
     L.row("Fleet")
     L.add(stat("Machines reporting", prom('count(up{job="integrations/node_exporter"} == 1)', instant=True),
                desc="Machines whose agent sent their metrics in the last scrape."), 4, 4)
@@ -229,7 +208,6 @@ def hosts_dashboard():
     L.add(series("Memory by machine", [prom("1 - max by (host) (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)", "{{host}}")],
                  unit="percentunit", max_=1), 12, 7)
 
-    # ---- The machine picked in $host.
     L.row("Machine · $host")
     L.add(stat("Uptime", prom(f"max(node_time_seconds{{{NODE}}} - node_boot_time_seconds{{{NODE}}})", instant=True), unit="s", colour=BLUE, no_value="–"), 4, 4)
     L.add(stat("CPU cores", prom(f'count(node_cpu_seconds_total{{{NODE}, mode="idle"}})', instant=True), colour=BLUE, no_value="–"), 4, 4)
@@ -280,7 +258,6 @@ def hosts_dashboard():
     ], unit="percentunit", colour=FIXED(BLUE), fill=0, overrides=[override("Memory", color=FIXED(ORANGE)), override("I/O", color=FIXED(AQUA))],
         desc="Share of time some task waited for CPU, memory or I/O (Linux PSI): the clearest sign a machine is short of something."), 12, 7)
 
-    # ---- The containers on $host.
     L.row("Containers · $host")
     by = "container"
     L.add(table("Containers", [
@@ -314,8 +291,6 @@ def hosts_dashboard():
     L.add(series("Network · top 5", [prom(topk(f"sum by (container) (rate(container_network_receive_bytes_total{{{DOCKER}}}[$__rate_interval]) + rate(container_network_transmit_bytes_total{{{DOCKER}}}[$__rate_interval])) * 8", by), "{{container}}")],
                  unit="bps", desc="The five busiest over the time range, in and out together. Containers that share a network each show its total."), 24, 8)
 
-    # ---- Logs on $host: Filters, Level and Search narrow all three panels, so the charts count what
-    # the Logs panel shows.
     L.row("Logs · $host")
     levels = [override(n, color=FIXED(c)) for n, c in (("error", CRIT), ("critical", CRIT), ("fatal", CRIT), ("warn", WARN), ("info", BLUE), ("debug", MUTED), ("trace", MUTED), ("unknown", MUTED))]
     L.add(series("Log lines by level", [loki(f"sum by (detected_level) (count_over_time({LOGS} [$__auto]))", "{{detected_level}}")],
@@ -331,7 +306,6 @@ def hosts_dashboard():
                     "showControls": True, "showLevel": True, "syntaxHighlighting": True, "detailsMode": "sidebar", "fontSize": "default"},
     }, 24, 14)
 
-    # ---- The agent on $host: is the data getting through. Collapsed: look here when something is missing.
     def agent():
         L.add(stat("Alloy", prom(f"max by (version) (alloy_build_info{{{ALLOY}}})", "{{version}}", instant=True), colour=BLUE, text_mode="name", no_value="Not reporting"), 6, 4)
         L.add(stat("Config loaded", prom(f"min(alloy_config_last_load_successful{{{ALLOY}}})", instant=True),

@@ -1,4 +1,3 @@
-"""Offline contract tests: no LAN, Telegram, Docker or real Sonarr writes."""
 import copy
 import importlib.util
 import json
@@ -30,7 +29,6 @@ NAMES = SimpleNamespace(season=coverage._season, episodes=coverage._episodes, sp
 
 
 def episodes_of(seasons, specials=0):
-    """{season: length} -> Sonarr episode rows with TVDB-style absolute numbers."""
     out, n = [], 0
     for season, length in ([(0, specials)] if specials else []) + sorted(seasons.items()):
         for number in range(1, length + 1):
@@ -48,7 +46,7 @@ def scan_item(path, **extra):
 
 
 class Mapping(unittest.TestCase):
-    """File name -> episode, for the layouts seen in real packs. None = skipped, never guessed."""
+    """None = skipped, never guessed."""
     def map(self, rels, seasons, specials=0, eps=None, **items):
         eps = eps or episodes_of(seasons, specials)
         files = [("/data/downloads/" + r, r) for r in rels]
@@ -154,7 +152,6 @@ class Mapping(unittest.TestCase):
 
 
 class Collect(unittest.TestCase):
-    """Torrent -> files, with the real path translation and only Docker/HTTP stubbed."""
     SERIES = {"id": 124, "title": "Example Show", "path": "/data/media/Example Show"}
     MOUNTS = {"sonarr": [("/mnt/pool", "/data")], "qbittorrent": [("/mnt/pool/downloads", "/downloads")],
               "second": [("/mnt/pool/downloads", "/downloads")]}
@@ -227,7 +224,6 @@ class Collect(unittest.TestCase):
 
 
 class ManualImportWorkflow(unittest.TestCase):
-    """60 files in one torrent through the real API, database, bot and approval code."""
     COUNT = 60
 
     def setUp(self):

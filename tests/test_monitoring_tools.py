@@ -1,7 +1,3 @@
-"""Run the monitoring server's own validators on its config, with the images the stack pins:
-promtool on the alert rules and their tests, Loki on its config. And every Komodo stack's compose
-files merged as Komodo merges them (ci.yml checks each compose.yaml alone).
-Needs a Docker daemon; skipped without one. Run from the repo root: python3 -m unittest discover tests"""
 import re
 import subprocess
 import tomllib
@@ -20,7 +16,6 @@ def docker_up():
 
 
 def image(name):
-    """The image line of a service in monitoring-server's compose.yaml, so the check runs what deploys."""
     return re.search(rf"^\s+image: ({re.escape(name)}:\S+)", (SERVER / "compose.yaml").read_text(), re.M).group(1)
 
 

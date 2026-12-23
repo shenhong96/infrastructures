@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-"""Run the test suite in parallel shards: `python tests/parallel.py [shards]`.
-Each gate test shells out to git and gitleaks, so one process is 80 s; four are 25 s.
-Same as `python -m unittest discover tests`, run from the repo root, exit code included."""
 import os
 import subprocess
 import sys

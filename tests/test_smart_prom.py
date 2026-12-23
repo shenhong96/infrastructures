@@ -1,4 +1,4 @@
-"""No disks, root or network: lsblk, zpool, smartctl and the files are faked. Serials and WWNs are invented."""
+# Serials and WWNs are invented: the repo is public.
 import importlib.util
 import json
 import re
