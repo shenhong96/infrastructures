@@ -131,3 +131,34 @@
   notify: Reload systemd
 
 # No seeded results. Until a real run reports, BatchJobUnreported is intentional.
+
+# Docker restart counts per container (container-restarts.prom): cAdvisor has none. One collector on the
+# host asks every running container with pct, so no guest gets a package or a timer.
+- name: Container restart collector
+  ansible.builtin.copy:
+    src: container_restarts.py
+    dest: /usr/local/bin/container_restarts.py
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Container restart units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - container-restarts.service
+    - container-restarts.timer
+  register: proxmox_host_restart_units
+
+- name: Container restarts are collected every 5 minutes
+  ansible.builtin.systemd_service:
+    name: container-restarts.timer
+    enabled: true
+    state: "{{ 'restarted' if proxmox_host_restart_units.changed else 'started' }}"
+    daemon_reload: "{{ proxmox_host_restart_units.changed }}"
+  # ponytail: in --check the unit files are not really copied, so the timer is unknown.
+  when: not (ansible_check_mode and proxmox_host_restart_units.changed)
