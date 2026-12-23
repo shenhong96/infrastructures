@@ -140,6 +140,70 @@ class Scrub(unittest.TestCase):
     def test_colour_codes_do_not_hide_a_known_token(self):
         self.assertIsNone(logdoor.scrub("ghp_\x1b[0m" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", counts()))
 
+    def test_container_shapes_mask_names_searches_and_bodies(self):
+        search = "Searching indexer(s): [IndexerA, IndexerB] for Term: [%s]"
+        page = ", Offset: 0, Limit: 100, Categories: [5000, 5030]"
+        for line, want in (
+                ("Monitor #23 'WG - Alex HP': Failing", "Monitor #23 'WG - [REDACTED]': Failing"),
+                ("Monitor #4 'WG - Alex's HP' is down", "Monitor #4 'WG - [REDACTED]' is down"),
+                # Every way Prowlarr ends a search term.
+                (search % "Example Show" + " for Season / Episode:[S01E02]",
+                 search % "[REDACTED]" + " for Season / Episode:[S01E02]"),
+                (search % "Example Show" + page, search % "[REDACTED]" + page),
+                (search % "[Grp] Example" + " | ID(s): TVDbId:[1] for Season / Episode:[S01]" + page,
+                 search % "[REDACTED]" + " | ID(s): TVDbId:[1] for Season / Episode:[S01]" + page),
+                # FlareSolverr logs request bodies as a Python dict.
+                ("body: {'cmd': 'request.get', 'cookies': [{'name': 'sid', 'value': 'a]fakePw123'}], 'maxTimeout': 1}",
+                 "body: {'cmd': 'request.get', 'cookies': [REDACTED], 'maxTimeout': 1}"),
+                ("{'postData': 'user=alex&q=fakePw123', 'a': 1}", "{'postData': [REDACTED], 'a': 1}"),
+                ('{"postData": "q=fakePw123"}', '{"postData": [REDACTED]}'),
+                (r"{'postData': 'q=it\'s \"fakePw123'}", "{'postData': [REDACTED]}"),
+                # A body cut off by MAX_LINE has no closing quote or bracket.
+                ("{'cookies': [{'name': 'sid', 'value': 'fakePw123", "{'cookies': [REDACTED]"),
+                ("{'postData': 'q=fakePw123", "{'postData': [REDACTED]")):
+            with self.subTest(line):
+                self.assertEqual(logdoor.scrub(line, counts()), want)
+        for line in (search % "" + page, search % "" + " for Season / Episode:[S01E02]" + page,
+                     "Monitor #5 'Grafana': Failing"):
+            with self.subTest(line):
+                self.assertEqual(logdoor.scrub(line, counts()), line)
+
+    def test_secrets_in_escaped_json_and_tracker_keys_are_masked(self):
+        for line, want in (
+                (r'body={\"password\":\"fakePw123\"}', r'body={\"password\":\"[REDACTED]\"}'),
+                (r'{\"apiKey\": \"fakePw123\", \"a\": 1}', r'{\"apiKey\": \"[REDACTED]\", \"a\": 1}'),
+                (r'{\\\"token\\\":\\\"fakePw123\\\"}', r'{\\\"token\\\":\\\"[REDACTED]\\\"}'),
+                # Go writes & as \u0026, and an apostrophe stays as it is: neither ends the value.
+                (r"""{\"password\":\"fake\u0026it'sPw\"}""", r'{\"password\":\"[REDACTED]\"}'),
+                ("rsskey=abc123", "rsskey=[REDACTED]"),
+                ("authkey=abc123", "authkey=[REDACTED]"),
+                ("RSS_KEY: abc123 auth-key=abc123", "RSS_KEY: [REDACTED] auth-key=[REDACTED]")):
+            with self.subTest(line):
+                self.assertEqual(logdoor.scrub(line, counts()), want)
+
+    def test_trace_ids_do_not_drop_the_line(self):
+        head = 'level=error msg="failed to send batch" '
+        line = head + "trace_id=" + "0123456789abcdef" * 2 + " spanID=" + "0123456789abcdef"
+        self.assertEqual(logdoor.scrub(line, counts()), head + "trace_id=[id] spanID=[id]")
+        # Only after the marker: the same hex elsewhere still drops the line.
+        self.assertIsNone(logdoor.scrub(line + " " + "0123456789abcdef" * 2, counts()))
+
+    def test_new_shapes_are_linear_on_hostile_lines(self):
+        for head, unit in (
+                ("Monitor #1 'WG - fakePw123': up ", "Monitor #1 'WG - "),
+                ("for Term: [fakePw123], Offset ", "for Term: [x"),
+                (r'password\":\"fakePw123\" ', r'password\"'),
+                (r'password\":\"fakePw123\" password\":', "\\"),
+                ("rsskey=fakePw123 ", "auth-"),
+                ("'postData': 'fakePw123' ", "'cookies': ["),
+                ("'postData': 'fakePw123' 'cookies': [", "'\\")):
+            with self.subTest(unit):
+                line = (head + unit * logdoor.MAX_LINE)[:logdoor.MAX_LINE]
+                start = time.perf_counter()
+                out = logdoor.scrub(line, counts())
+                self.assertLess(time.perf_counter() - start, 0.5)
+                self.assertNotIn(FAKE, out or "")
+
     def test_split_secret_is_a_known_gap(self):
         # 8+8 characters per line slip under the 16-character entropy mask. The Alloy scrub and the
         # shape layers are the only answer; documented, not fixed.
@@ -236,7 +300,9 @@ class Requests(unittest.TestCase):
     def test_private_containers_are_not_readable(self):
         for names in logdoor.CONTAINERS.values():
             self.assertFalse(names & {"firefly-firefly-app-1", "pocket-id", "immich_server", "photoprism_wife",
-                                      "wallabag", "caldav2google", "qbittorrent", "scrutiny", "loki"})
+                                      "wallabag", "caldav2google", "qbittorrent", "scrutiny", "loki",
+                                      # the canary is done.
+                                      "logdoor-canary"})
 
     def test_container_lines_are_scrubbed_and_levelled_by_loki(self):
         with mock.patch.object(logdoor, "loki", lambda p, q: loki_reply(LEAKY + DROPPED, SPEEDTEST)):

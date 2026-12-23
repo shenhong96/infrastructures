@@ -40,7 +40,7 @@ CONTAINER_LEVELS = {'err': 'error|fatal|critical', 'warning': 'error|fatal|criti
 # usernames, photos, calendar, DNS names, secrets printed at start, desktop sessions, databases.
 CONTAINERS = {host: frozenset(names.split()) for host, names in (
     ('apps', 'monitoring-alloy-1 speedtest aio-influxdb-1 gotify uptime-kuma traefik-traefik-1 traefik-certs-1 '
-             'immich_redis immich_machine_learning wallabag_redis komodo-core logdoor-canary'),
+             'immich_redis immich_machine_learning wallabag_redis komodo-core'),
     ('monitoring', 'prometheus alertmanager blackbox grafana scrutiny-influxdb pve-exporter'),
     ('vpn', 'monitoring-alloy-1 sonarr radarr prowlarr bazarr sabnzbd qui jackett flaresolverr'),
     ('proxy', 'monitoring-alloy-1 caddy'),
@@ -57,8 +57,10 @@ UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 R = '[REDACTED]'
 ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')  # colour codes split key=value shapes
 KEYS = (r'pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|'
-        r'private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id')
+        r'private[_-]?key|signing[_-]?key|(?:rss|auth)[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id')
 VALUE = r'''("[^"]*"|'[^']*'|\S+)'''  # a quoted value whole, else one token
+# A quoted string with its escapes. The closing quote is optional: MAX_LINE may have cut it off.
+STRING = r'''"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?'''
 SHAPES = [re.compile(p) for p in (
     # Whole header value: any auth scheme (Bearer, Token, PVEAPIToken...) and every cookie.
     r'''(?i)\b(?:proxy-)?(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*(.+)$''',
@@ -73,7 +75,17 @@ SHAPES = [re.compile(p) for p in (
     r'(?i)\b(?:password|passwd)\s+is\b\s*(?::\s*)?' + VALUE,
     r'://[^/\s:@]+:([^/\s@]+)@',
     r'''(?i)[?&][a-z0-9_-]*(?:key|token|sig|signature|secret|pass)[a-z0-9_-]*=([^&\s"']+)''',
+    # JSON inside a JSON string, {\"password\":\"x\"}: the value ends at the next escaped quote.
+    r'''(?i)(?:''' + KEYS + r''')\\+["']\s*[:=]\s*\\+["']((?:[^\\"]|\\+[^\\"])+)''',
+    # Lines of particular containers. uptime-kuma: WireGuard monitors are named after people.
+    r"""Monitor #\d+ 'WG - (.*?)'(?=[:\s]|$)""",
+    # prowlarr: what was searched for; an empty Term: [] stays.
+    r'for Term: \[([^\]].*?)\](?=, Offset| for Season| \| ID\(s\))',
+    # flaresolverr: the cookies and form data of the request it was asked to make.
+    r'''["'](?:cookies|postData)["']\s*:\s*(\[(?:[^\]"']|''' + STRING + r''')*\]?|''' + STRING + r''')''',
 )]
+# Trace and span ids are 16 or 32 hex: the hex-key tripwire would drop every traced line.
+TRACE_ID = re.compile(r'(?i)\b((?:trace|span)_?id=)[0-9a-f]{16,32}\b')
 URL = re.compile(r'''\b([a-z][a-z0-9+.-]*://)([^/\s?#"'<>]+)([^\s"'<>]*)''', re.I)
 # A relative URL's query string is what somebody typed (search terms, ids). URL covers scheme:// ones.
 # The path stops before a =/ or '/ (a later match starts there), so hostile lines stay linear.
@@ -115,7 +127,7 @@ def looks_random(token, before=''):
 def scrub(line, counts):
     """The line with secrets masked, or None when a tripwire fires on the raw or the masked line
     (the whole line is dropped: a known token shape means the line is not worth the risk)."""
-    line = ANSI.sub('', line[:MAX_LINE])
+    line = TRACE_ID.sub(r'\1[id]', ANSI.sub('', line[:MAX_LINE]))
     if any(regex.search(line) for _, regex in TRIPWIRES):
         counts['tripwire'] += 1
         return None
