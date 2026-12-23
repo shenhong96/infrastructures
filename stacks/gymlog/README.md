@@ -29,6 +29,6 @@ A written log can also be pasted in the app: History, the ⋯ menu, Import a wri
 
 ## Changing the app
 
-Edit `web/` or `server/` and merge. Komodo restarts the container, the server hashes `web/` into the service worker's cache name, and phones offer a reload on their next open. A new file in `web/` also needs an entry in `komodo.toml`'s `config_files` and in `SHELL` in `web/sw.js`.
+Edit `web/` or `server/` and merge. Komodo restarts the container, the server hashes `web/` into the service worker's cache name, and phones offer a reload on their next open. A new file in `web/` needs an entry in `komodo.toml`'s `config_files` and in `SHELL` in `web/sw.js`.
 
 Run the checks with `node test/selfcheck.js`, or the app locally with `PORT=8080 DATA_DIR=./data node server/server.js`.
