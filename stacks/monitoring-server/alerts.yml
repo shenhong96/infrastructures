@@ -119,6 +119,20 @@ groups:
         for: 1h
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
         annotations: {summary: "No backup job has finished for 8 days"}
+      # Off-site copies (offsite-config.prom, written by Ansible). Each job reports through job-prom as
+      # batch offsite-*, so BatchJobFailed covers a failed run. A new job alerts until its first success.
+      - alert: BackupOffsiteNotConfigured
+        expr: offsite_backup_configured_jobs == 0 or absent(offsite_backup_configured_jobs)
+        for: 1h
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "No off-site backup job is configured"}
+      - alert: BackupOffsiteOverdue
+        expr: |
+          (time() - batch_job_last_success_timestamp_seconds > on(batch) group_left offsite_backup_job_max_age_seconds)
+          or (offsite_backup_job_max_age_seconds unless on(batch) batch_job_last_success_timestamp_seconds)
+        for: 1h
+        labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
       # Batch jobs on the host (job-prom, node-exporter textfile). Allowed lateness: SnapRAID 8 d (weekly
       # sync and scrub), sanoid 2 d (every 15 min).
       # 20 min: sanoid runs every 15, so one failed run alone doesn't alert; SnapRAID's lasts a week.

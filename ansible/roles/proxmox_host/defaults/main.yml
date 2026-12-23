@@ -2,3 +2,7 @@
 proxmox_host_lan_guard_mode: "off" # off | inspect | check | apply | enable
 proxmox_host_lan_guard_manifest: {} # entire reviewed JSON object produced by inspect
 proxmox_host_diag_security_activation_ack: false
+# Off-site backup jobs the BackupOffsite* alerts expect (monitoring.yml writes offsite-config.prom).
+# Empty: there is none, and BackupOffsiteNotConfigured says so. Add a job in the change that enables it:
+# - {batch: offsite-dumps, max_age_seconds: 691200} # its job-prom name; 8 days
+proxmox_host_offsite_backup_jobs: []
