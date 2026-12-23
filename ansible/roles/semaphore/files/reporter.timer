@@ -1,5 +1,4 @@
-# Managed by Ansible (roles/semaphore). Off: systemctl disable --now reporter.timer (until the next
-# laptop run with --tags control).
+# Managed by Ansible (roles/semaphore).
 [Unit]
 Description=Run the deploy reporter every minute
 

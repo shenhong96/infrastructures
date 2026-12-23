@@ -1,10 +1,4 @@
-# The project as Semaphore's database holds it: what a merge applies, and how. It lives in the
-# database, not in git, so no PR changes it; this file is a gate file.
-
-# Registration leaves the runner non-default (2.19.12 api/runners RegisterRunner), and a template
-# with no runner tag runs only on default runners (services/tasks/RemoteJob.go): every task would
-# fail "no runners available". The rest is written back as it is, `active` above all: switching
-# the runner off is the emergency stop.
+# Registration leaves it non-default, so no task runs. Write the rest back: `active` is the emergency stop.
 - name: Runners
   ansible.builtin.include_tasks: api.yml
   vars:
@@ -54,7 +48,7 @@
 - name: Project resources (in --check, a new project has none to compare)
   when: semaphore_project_id | int != 0
   block:
-    # Ansible logs in with the runner's own key (/home/runner/.ssh/id_ed25519): Semaphore holds none.
+    # Ansible uses the runner's own SSH key: Semaphore holds none.
     - name: The key
       ansible.builtin.include_tasks: resource.yml
       vars:
@@ -116,9 +110,7 @@
             skip_tags: []
             skip_galaxy_install: true
 
-    # Every 5 minutes, Semaphore runs apply only if main's commit changed (repository_id).
-    # /project/<id>/schedules leaves out schedules tied to a repository (2.19.12
-    # db/sql/schedule.go GetProjectSchedules): only the template's list shows this one.
+    # 2.19.12's /project/<id>/schedules omits repository-tied schedules: list via the template.
     - name: The schedule that applies each merge
       ansible.builtin.include_tasks: resource.yml
       vars:
@@ -147,10 +139,7 @@
         if not semaphore_apply_on_merge | bool else [] }}"
       when: not ansible_check_mode
 
-    # Who can start a task is the boundary: a task's own extra variables can't be switched off
-    # (2.19.12 merges its `environment` into --extra-vars), and an admin can edit the template
-    # anyway. So: you are the only admin and the only member who can run tasks; the reporter
-    # only reads. Anyone else stops the run; the reporter's role is put back to guest.
+    # Who can start a task is the boundary: a task's extra variables can't be switched off (2.19.12).
     - name: Users
       ansible.builtin.include_tasks: api.yml
       vars:

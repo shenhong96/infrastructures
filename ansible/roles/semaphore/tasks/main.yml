@@ -1,7 +1,3 @@
-# Semaphore on control: three users that can't read each other's homes, the server, the runner
-# (every task runs there, as `runner`), the ops keys (made here, never leave control), and the
-# logins. Not managed: Semaphore's database beyond what project.yml sets (task history, your TOTP).
-
 - name: Users
   ansible.builtin.user:
     name: "{{ item }}"
@@ -11,8 +7,7 @@
     shell: /usr/sbin/nologin
   loop: [semaphore, runner, reporter]
 
-# Runner's home is root's: merged Ansible runs as runner, and anything it could write there (an
-# ssh config, a key) would outlive a revert. It writes only to tmp, which a restart wipes.
+# runner's home is root's: whatever merged Ansible wrote there would outlive a revert.
 - name: Homes only their owner can read (runner's, root owns)
   ansible.builtin.file:
     path: /home/{{ item.user }}
@@ -25,20 +20,18 @@
     - {user: runner, owner: root, mode: "0750"}
     - {user: reporter, owner: reporter, mode: "0700"}
 
-# Semaphore gives each template its own HOME and ANSIBLE_HOME under tmp; this one was a laptop proof's.
 - name: No Ansible folder in the runner's home
   ansible.builtin.file:
     path: /home/runner/.ansible
     state: absent
 
-# sudo: become_user (the CLI runs as semaphore).
+# sudo: become_user needs it.
 - name: Packages
   ansible.builtin.apt:
     name: [python3-venv, sudo]
     update_cache: true
     cache_valid_time: 86400
 
-# The checksum is checked after the download.
 - name: Semaphore package file
   ansible.builtin.get_url:
     url: "{{ semaphore_deb_url }}"
@@ -47,7 +40,6 @@
     mode: "0644"
   register: semaphore_deb
 
-# The server restarts below; the runner at the end of the play (its unit comes later).
 - name: Semaphore installed (git comes with it)
   ansible.builtin.apt:
     deb: /root/semaphore_community_{{ semaphore_version }}.deb
@@ -108,8 +100,7 @@
     virtualenv_command: python3 -m venv
     extra_args: "--require-hashes --only-binary :all:"
 
-# The collections from the laptop's ansible/requirements.yml, never from a task: Semaphore's
-# per-run Galaxy install is off (project.yml), so a PR's requirements.yml waits for a laptop run.
+# Installed only from the laptop: Semaphore's per-run Galaxy install is off (project.yml).
 - name: The collections list
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/requirements.yml"
@@ -126,9 +117,7 @@
   when: semaphore_collections is changed and not ansible_check_mode
   changed_when: true
 
-# Made here once, never leave control; made even in --check (random, and nothing else changes).
-# Semaphore's key store holds no secret (its key is "none"), so losing this file costs a new
-# runner registration and new logins, nothing more.
+# Never leaves control; made even in --check (random, and nothing else changes).
 - name: Server keys
   ansible.builtin.shell: |
     set -euo pipefail
@@ -159,7 +148,7 @@
     - {path: /home/semaphore/tmp, owner: semaphore}
     - {path: /home/runner/tmp, owner: runner}
 
-# Listens on the LAN address only. use_remote_runner: the server never runs a task itself.
+# LAN only; use_remote_runner keeps the server from ever running a task itself.
 - name: Server config
   ansible.builtin.copy:
     content: "{{ config | to_nice_json }}\n"
@@ -207,8 +196,7 @@
     state: started
   when: not (semaphore_unit is changed and ansible_check_mode) # the unit isn't there yet in --check
 
-# Now, not in a handler: the runner registers and the API is used next. (A handler flush here
-# would also restart the runner, whose unit a first run hasn't written yet.)
+# Not a handler: a flush here would also restart the runner, whose unit may not exist yet.
 - name: Restart the server for a new package, config or unit
   ansible.builtin.systemd:
     name: semaphore
@@ -222,8 +210,7 @@
     timeout: 60
   when: not ansible_check_mode
 
-# The runner reads its config but can't change it. It holds no secret: the runner's token is
-# in its own home, written by the registration below.
+# Root-owned: the runner reads its config but can't change it.
 - name: Runner config folder
   ansible.builtin.file:
     path: /etc/semaphore-runner
@@ -247,8 +234,7 @@
       env_vars: "{{ semaphore_runner_env }}"
   notify: Restart semaphore-runner
 
-# --enabled=true: without the flag, the config's missing `enabled` registers the runner inactive.
-# Only at registration: a later run never switches it back on (the emergency stop is that switch).
+# --enabled=true: else it registers inactive. Never re-enable later: that is the emergency stop.
 - name: Register the runner (once; its token stays in its home)
   ansible.builtin.command:
     argv: [semaphore, runner, register, --stdin-registration-token, --name, control, --enabled=true,
@@ -280,8 +266,7 @@
     state: started
   when: not (semaphore_runner_unit is changed and ansible_check_mode)
 
-# The ops keys: made here, in runner's home, never copied anywhere; root's, so runner can only
-# read them. Their public halves go into the repo by hand (.sops.yaml, group_vars/all ops_ssh_pubkey).
+# Ops keys never leave control; root-owned, so runner can only read them.
 - name: The ops key folders
   ansible.builtin.file:
     path: "{{ item }}"
@@ -332,8 +317,7 @@
   ansible.builtin.debug:
     msg: ["{{ semaphore_ops_ssh.stdout }}", "{{ semaphore_ops_age.stdout }}"]
 
-# Logins, through Semaphore's CLI (straight to its database, as semaphore: files it makes must
-# stay its own).
+# The CLI runs as semaphore: database files it creates must stay its own.
 - name: Your login exists
   ansible.builtin.command:
     argv: [semaphore, user, get, --login, "{{ semaphore_admin }}", --config, "{{ semaphore_config }}"]
@@ -365,7 +349,7 @@
   changed_when: false
   failed_when: semaphore_reporter_user.rc != 0 and 'not found' not in semaphore_reporter_user.stdout
 
-# Not admin; `guest` on the project (project.yml). Its password is thrown away: API token only.
+# Not admin; its password is thrown away (API token only).
 - name: The reporter's login
   ansible.builtin.command:
     argv: [semaphore, user, add, --login, reporter, --name, reporter, --email, reporter@localhost,

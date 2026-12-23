@@ -1,5 +1,3 @@
-# This repo's settings and rulesets on GitHub (the desired state is in defaults/main.yml).
-# Laptop only: it runs on localhost with your token, which gh hands over at run time.
 - name: Your GitHub token, from gh (never stored)
   ansible.builtin.set_fact:
     github_token: "{{ lookup('ansible.builtin.pipe', 'gh auth token --user ' ~ github_admin) }}"
@@ -12,7 +10,6 @@
     loop_var: setting
     label: "{{ setting.label }}"
 
-# The label that acks a change to the gate's own files; the gate checks that you added it.
 - name: Read the gate-change label
   ansible.builtin.include_tasks: api.yml
   vars:
@@ -33,7 +30,7 @@
   changed_when: true
   when: github_api_result.status == 404 and ansible_check_mode
 
-# The environment that holds the App's key: only workflows running as main can read it.
+# Holds the App's key: only workflows running as main may read it.
 - name: Read the gate environment
   ansible.builtin.include_tasks: api.yml
   vars:
@@ -91,7 +88,6 @@
     api_body: { name: main, type: branch }
   when: github_env_branches == [] and not ansible_check_mode
 
-# The bot: a collaborator with Write, or an invitation it hasn't accepted yet.
 - name: The bot's access
   when: github_bot | length > 0
   block:
