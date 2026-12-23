@@ -1,6 +1,3 @@
-# Qwen3-TTS behind an OpenAI-style /v1/audio/speech (files/qwen_tts_server.py), started on demand by
-# the PC's llama-swap as model "qwen-tts" in its media group. Nothing listens on its own: clients
-# go through llama-swap.
 - name: NVIDIA driver present (the GPU is the point)
   ansible.windows.win_command: nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
   changed_when: false
@@ -16,7 +13,6 @@
   args:
     creates: "{{ qwen_tts_dir }}\\venv\\Scripts\\python.exe"
 
-# pip has no check mode and always runs; this compares versions first so a rerun is "ok".
 - name: CUDA torch, qwen-tts, faster-qwen3-tts and the server's packages at the pinned versions
   ansible.windows.win_powershell:
     script: |
@@ -49,8 +45,7 @@
     state: directory
   loop: ["{{ qwen_tts_model_revision }}", "{{ qwen_tts_clone_model_revision }}"]
 
-# win_get_url fetches again to compare checksums even with force: false (3.8 GB each run), so
-# curl with creates: a file already there is kept; the pinned revision fixes its content.
+# Not win_get_url: it fetches 3.8 GB again each run to compare checksums, even with force: false.
 - name: Model weights at the pinned revisions (VoiceDesign, Base)
   vars:
     repo: "{{ item.0.repo }}"
@@ -85,8 +80,7 @@
     dest: "{{ qwen_tts_dir }}\\qwen_tts_server.py"
   # ponytail: a running qwen-tts keeps the old code until llama-swap next unloads it (TTL or a swap)
 
-# D:\llm\config.yaml is the PC's own hand-kept file (llama-swap reloads it on save): this adds only
-# the qwen-tts entry (rewritten each run) and its media-group membership, and leaves the rest alone.
+# config.yaml is the PC's hand-kept file: touch only the qwen-tts entry and its group membership.
 - name: Llama-swap model qwen-tts in the media group
   ansible.windows.win_powershell:
     script: |

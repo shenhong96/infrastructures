@@ -1,3 +1,2 @@
-# llama-swap on the Windows GPU PC: the boot task that starts it and the tailnet port in front of it.
-llama_swap_dir: D:\llm # binary in bin\, config.yaml, logs\
-llama_swap_port: 1234 # loopback; the same port on the tailnet
+llama_swap_dir: D:\llm
+llama_swap_port: 1234

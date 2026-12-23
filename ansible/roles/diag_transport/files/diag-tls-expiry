@@ -1,6 +1,5 @@
 #!/bin/sh
-# Fail visibly (systemctl --failed, journal) when any deployed diag-tls certificate expires
-# within 30 days. Peer bundles are CA + pinned leaf, so every certificate in each file counts.
+# Peer bundles are CA + pinned leaf, so check every certificate in each file.
 set -u
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT

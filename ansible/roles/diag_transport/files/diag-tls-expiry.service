@@ -1,5 +1,3 @@
-# Daily expiry check for the pinned diag-tls certificates (identity and peers).
-# A failure shows in `systemctl --failed`; CT 121 only checks while it is awake.
 [Unit]
 Description=diag-tls certificate expiry check (30 days)
 
