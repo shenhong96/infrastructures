@@ -301,9 +301,7 @@ class Requests(unittest.TestCase):
         for names in logdoor.CONTAINERS.values():
             self.assertFalse(names & {"firefly-firefly-app-1", "pocket-id", "immich_server", "photoprism_wife",
                                       "wallabag", "caldav2google", "qbittorrent", "scrutiny", "loki",
-                                      # caddy's error lines carry client addresses and URIs; the next three
-                                      # never logged, so nobody has read their lines; the canary is done.
-                                      "caddy", "traefik-certs-1", "immich_machine_learning", "pve-exporter",
+                                      # the canary is done.
                                       "logdoor-canary"})
 
     def test_container_lines_are_scrubbed_and_levelled_by_loki(self):

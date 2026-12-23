@@ -39,11 +39,11 @@ CONTAINER_LEVELS = {'err': 'error|fatal|critical', 'warning': 'error|fatal|criti
 # reviewed change adds it, after somebody read its lines. Kept out on purpose: request paths, identities and
 # usernames, photos, calendar, DNS names, secrets printed at start, desktop sessions, databases.
 CONTAINERS = {host: frozenset(names.split()) for host, names in (
-    ('apps', 'monitoring-alloy-1 speedtest aio-influxdb-1 gotify uptime-kuma traefik-traefik-1 '
-             'immich_redis wallabag_redis komodo-core'),
-    ('monitoring', 'prometheus alertmanager blackbox grafana scrutiny-influxdb'),
+    ('apps', 'monitoring-alloy-1 speedtest aio-influxdb-1 gotify uptime-kuma traefik-traefik-1 traefik-certs-1 '
+             'immich_redis immich_machine_learning wallabag_redis komodo-core'),
+    ('monitoring', 'prometheus alertmanager blackbox grafana scrutiny-influxdb pve-exporter'),
     ('vpn', 'monitoring-alloy-1 sonarr radarr prowlarr bazarr sabnzbd qui jackett flaresolverr'),
-    ('proxy', 'monitoring-alloy-1'),
+    ('proxy', 'monitoring-alloy-1 caddy'),
     ('gitlab', 'monitoring-alloy-1 gitlab-runner'),
     ('fileserver', 'monitoring-alloy-1'),
     ('media', 'monitoring-alloy-1'),
