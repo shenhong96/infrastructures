@@ -327,7 +327,7 @@ class Pending(unittest.TestCase):
                 self.assertEqual(exporter.pending(info), reporter.pending(info))
 
 
-# metrics.yml's include of api.yml, with Core's answers given and every request printed.
+# The role's include of api.yml, with Core's answers given and every request printed.
 FAKE_API = """- ansible.builtin.debug:
     msg: "ASKED {{ api_path }}"
 - ansible.builtin.set_fact:
@@ -337,43 +337,49 @@ FAKE_API = """- ansible.builtin.debug:
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is needed")
-class MetricsUser(unittest.TestCase):
-    """ansible/roles/komodo/tasks/metrics.yml: who gets the exporter's read permissions."""
+class ServiceUsers(unittest.TestCase):
+    """metrics.yml and reporter.yml (ansible/roles/komodo/tasks): who gets their read permissions."""
 
-    def run_tasks(self, users):
+    # task file and user name -> how many resource types it may read
+    USERS = {"metrics": 4, "reporter": 2}
+
+    def run_tasks(self, name, found):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            shutil.copy(ROOT / "ansible/roles/komodo/tasks/metrics.yml", tmp)
+            tasks = (ROOT / f"ansible/roles/komodo/tasks/{name}.yml").read_text()
+            # reporter.yml goes on to make a key on control: not run here.
+            (tmp / "tasks.yml").write_text(tasks.split("- name: The reporter's key file on control")[0])
             (tmp / "api.yml").write_text(FAKE_API)
             (tmp / "play.yml").write_text("- hosts: localhost\n  gather_facts: false\n  tasks:\n"
-                                          "    - ansible.builtin.include_tasks: metrics.yml\n")
-            given = {"users": users, "created": user("Service")}
+                                          "    - ansible.builtin.include_tasks: tasks.yml\n")
+            given = {"users": found, "created": user(name, "Service")}
             done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", json.dumps(given),
                                    "play.yml"], cwd=tmp, capture_output=True, text=True, timeout=120)
         asked = re.findall(r"ASKED (\S+?)\"", done.stdout)
         return done.returncode, done.stdout, asked
 
     def test_a_service_user_gets_the_permissions_found_or_new(self):
-        grants = ["/write/UpdatePermissionOnResourceType"] * 4
-        for users, asked in (([user("Service")], ["/read/ListUsers", *grants]),
-                             ([], ["/read/ListUsers", "/write/CreateServiceUser", *grants])):
-            with self.subTest(asked):
-                code, out, got = self.run_tasks(users)
-                self.assertEqual((code, got), (0, asked), out)
+        for name, count in self.USERS.items():
+            grants = ["/write/UpdatePermissionOnResourceType"] * count
+            for found, asked in (([user(name, "Service")], ["/read/ListUsers", *grants]),
+                                 ([], ["/read/ListUsers", "/write/CreateServiceUser", *grants])):
+                with self.subTest((name, asked)):
+                    code, out, got = self.run_tasks(name, found)
+                    self.assertEqual((code, got), (0, asked), out)
 
-    def test_a_person_or_an_unknown_shape_called_metrics_gets_nothing(self):
-        for found in (user("Local"), user("Oidc"), {"_id": {"$oid": "a" * 24}, "username": "metrics"}):
-            with self.subTest(found):
-                code, out, asked = self.run_tasks([found])
-                self.assertNotEqual(code, 0, out)
-                self.assertIn("is not a service user", out)
-                self.assertEqual(asked, ["/read/ListUsers"])
+    def test_a_person_or_an_unknown_shape_with_the_name_gets_nothing(self):
+        for name in self.USERS:
+            for found in (user(name, "Local"), user(name, "Oidc"), {"_id": {"$oid": "a" * 24}, "username": name}):
+                with self.subTest(found):
+                    code, out, asked = self.run_tasks(name, [found])
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("is not a service user", out)
+                    self.assertEqual(asked, ["/read/ListUsers"])
 
 
-def user(kind):
+def user(name, kind):
     """Komodo 2.2's User, as ListUsers and CreateServiceUser give it."""
-    return {"_id": {"$oid": "a" * 24}, "username": "metrics", "admin": False,
-            "config": {"type": kind, "data": {}}}
+    return {"_id": {"$oid": "a" * 24}, "username": name, "admin": False, "config": {"type": kind, "data": {}}}
 
 
 if __name__ == "__main__":
