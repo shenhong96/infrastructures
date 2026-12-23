@@ -170,6 +170,12 @@ groups:
         for: 3m
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: dns}
         annotations: {summary: "AdGuard DNS probe failed"}
+      # No `host` label: GuestTelemetryLost inhibits by host, and this probe doesn't depend on the guest's Alloy.
+      - alert: VpnAppPortClosed
+        expr: probe_success{job="vpn-ports"} == 0
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: media-stack}
+        annotations: {summary: "{{ $labels.service }}: {{ $labels.instance }} refuses connections"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 7 * 86400
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: certificate}

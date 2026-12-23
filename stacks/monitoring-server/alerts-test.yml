@@ -255,3 +255,19 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}
+  - name: a VPN app port closed for ten minutes alerts, not before; an open one never does
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="vpn-ports",instance="192.168.9.156:6767",service="bazarr"}'
+        values: '0x15'
+      - series: 'probe_success{job="vpn-ports",instance="192.168.9.156:8989",service="sonarr"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: VpnAppPortClosed
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: VpnAppPortClosed
+        exp_alerts:
+          - exp_labels: {job: vpn-ports, instance: "192.168.9.156:6767", service: bazarr, severity: warning, tier: warn, parent_host: proxmox, runbook: media-stack}
+            exp_annotations: {summary: "bazarr: 192.168.9.156:6767 refuses connections"}
