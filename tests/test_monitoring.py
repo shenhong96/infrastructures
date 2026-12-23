@@ -92,6 +92,7 @@ class LxcCpu(unittest.TestCase):
         named = dict(re.findall(r"(\d+)=([\w-]+)", re.search(r'-v map="([^"]*)"', script.read_text()).group(1)))
         want = {f["VMID"]: name for p in (AGENT / "hosts").glob("*.yaml")
                 for name, f in [(p.stem, host_file(p))] if f["HOST_KIND"] == "lxc"}
+        want["120"] = "control"  # no hosts file: the host-style Alloy package (ansible/site.yml)
         self.assertEqual(named, want)
 
     def test_script_reads_a_guest_cgroup(self):
