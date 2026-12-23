@@ -125,7 +125,7 @@ groups:
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: backup}
         annotations: {summary: "No backup job has finished for 8 days"}
       # Batch jobs on the host (job-prom, node-exporter textfile). Allowed lateness: SnapRAID 8 d (weekly
-      # sync and scrub), sanoid 2 d (every 15 min).
+      # sync and scrub), sanoid 2 d (every 15 min), apt-evidence 2 d (daily).
       # 20 min: sanoid runs every 15, so one failed run alone doesn't alert; SnapRAID's lasts a week.
       - alert: BatchJobFailed
         expr: batch_job_last_exit_code != 0
@@ -153,7 +153,8 @@ groups:
       - alert: BatchJobOverdue
         expr: |
           time() - batch_job_last_success_timestamp_seconds{batch="snapraid"} > 8 * 86400 or
-          time() - batch_job_last_success_timestamp_seconds{batch="sanoid"} > 2 * 86400
+          time() - batch_job_last_success_timestamp_seconds{batch="sanoid"} > 2 * 86400 or
+          time() - batch_job_last_success_timestamp_seconds{batch="apt-evidence"} > 2 * 86400
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
       - alert: BatchJobUnreported
