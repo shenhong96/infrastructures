@@ -92,6 +92,7 @@ class LxcCpu(unittest.TestCase):
         named = dict(re.findall(r"(\d+)=([\w-]+)", re.search(r'-v map="([^"]*)"', script.read_text()).group(1)))
         want = {f["VMID"]: name for p in (AGENT / "hosts").glob("*.yaml")
                 for name, f in [(p.stem, host_file(p))] if f["HOST_KIND"] == "lxc"}
+        want["120"] = "control"  # no hosts file: the host-style Alloy package (ansible/site.yml)
         self.assertEqual(named, want)
 
     def test_script_reads_a_guest_cgroup(self):
@@ -146,7 +147,10 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertEqual(sorted(paths), sorted(["/", "/api/v1/query", "/api/v1/query_range", "/api/v1/series",
                                                 "/api/v1/labels", "/api/v1/metadata",
                                                 "^/api/v1/label/[^/]+/values$", "/homepage/", "/coverage/",
-                                                "/diag/", "/logs/v1/lines", "/logs/v1/patterns", "/logs/v1/units"]))
+                                                "/diag/", "/logs/v1/lines", "/logs/v1/patterns", "/logs/v1/units",
+                                                "/api/v1/rules", "/api/v1/alerts", "/api/v1/targets"]))
+        # everything else, /api/v1/admin/ and /api/v1/status/ included, stays refused
+        self.assertIn("location / { return 403; }", conf)
 
     def test_diag_logs_never_carry_the_path(self):
         conf = (HOST / "readonly-proxy/default.conf.template").read_text()

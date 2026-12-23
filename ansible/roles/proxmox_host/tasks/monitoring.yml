@@ -35,6 +35,23 @@
     group: root
     mode: "0755"
 
+# The coverage contract (alerts.yml HostTelemetryMissing and GuestNotBackedUp): every machine that should send
+# telemetry and every guest vzdump should cover, from the inventory, so a new container is expected by itself.
+# diag (CT 121) is stopped unless in use and rebuilt from this repo; the VMs are not managed.
+- name: Expected machines and backups
+  ansible.builtin.copy:
+    content: |
+      {% for host in ['proxmox'] + groups['containers'] | reject('eq', 'diag') %}
+      homelab_expected_host{host="{{ host }}"} 1
+      {% endfor %}
+      {% for host in groups['containers'] | reject('eq', 'diag') %}
+      homelab_expected_backup{vmid="{{ hostvars[host].vmid }}"} 1
+      {% endfor %}
+    dest: /var/lib/node_exporter/textfile/expected.prom
+    owner: root
+    group: root
+    mode: "0644"
+
 # Until the first run ends, "now" stands in for the last one, so a job that never runs alerts after 8 days.
 - name: First job timestamp
   ansible.builtin.shell: |

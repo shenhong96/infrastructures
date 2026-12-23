@@ -83,6 +83,51 @@ tests:
       - eval_time: 25h
         alertname: GuestTelemetryLost
         exp_alerts: []
+  - name: coverage contract names a silent expected machine and a guest vzdump never covered
+    interval: 5m
+    input_series:
+      - series: 'homelab_expected_host{host="apps",job="node-exporter",instance="pve"}'
+        values: '1x300'
+      - series: 'homelab_expected_host{host="control",job="node-exporter",instance="pve"}'
+        values: '1x300'
+      - series: 'node_systemd_unit_state{host="apps",name="docker.service",state="active",job="integrations/systemd"}'
+        values: '1x300'
+      - series: 'homelab_expected_backup{vmid="101",host="proxmox",job="node-exporter",instance="pve"}'
+        values: '1x300'
+      - series: 'homelab_expected_backup{vmid="120",host="proxmox",job="node-exporter",instance="pve"}'
+        values: '1x300'
+      - series: 'vzdump_backup_last_success_timestamp_seconds{vmid="101",host="proxmox",job="node-exporter",instance="pve"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: HostTelemetryMissing
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: HostTelemetryMissing
+        exp_alerts:
+          - exp_labels: {host: control, job: node-exporter, instance: pve, severity: warning, tier: warn, parent_host: proxmox, runbook: host-telemetry}
+            exp_annotations: {summary: "control is expected to send telemetry and sends no systemd states"}
+      - eval_time: 23h
+        alertname: GuestNotBackedUp
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: GuestNotBackedUp
+        exp_alerts:
+          - exp_labels: {vmid: "120", host: proxmox, job: node-exporter, instance: pve, severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
+            exp_annotations: {summary: "Guest 120 has no vzdump backup on record"}
+  - name: control has no Komodo agent, so it is not missing a required unit
+    interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{host="control",name="docker.service",state="active",type="notify"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{host="proxy",name="docker.service",state="active",type="notify"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: SystemdRequiredUnitMissing
+        exp_alerts:
+          - exp_labels: {host: proxy, severity: warning, tier: warn, parent_host: proxmox, runbook: systemd-unit}
+            exp_annotations: {summary: "proxy: a required systemd unit is not loaded"}
   - name: a Caddy site failing its probe for five minutes alerts, not before
     interval: 1m
     input_series:
