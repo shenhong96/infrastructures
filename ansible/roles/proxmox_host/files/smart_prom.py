@@ -144,12 +144,16 @@ def main():
             entry = {'values': values, 'last_read': now}
         else:
             entry = {**previous, 'values': {**previous.get('values', {}), **values}}
+            if 'last_read' not in entry:
+                entry.setdefault('first_seen', now)
         state[f'{label}:{tail}'] = entry
         samples.append(('disk_info', {'disk': label, 'device': disk['name'], 'role': role, 'mount': mount,
                                       'model': disk['model'], 'serial_tail': tail}, 1))
         current = {**entry['values'], 'collect_success': int(status != 'failed'), 'standby': int(status == 'standby')}
         if 'last_read' in entry:
             current['last_read_timestamp_seconds'] = entry['last_read']
+        else:  # asleep or unreadable at every run so far: the age SmartDiskUnread goes by
+            current['first_seen_timestamp_seconds'] = entry['first_seen']
         samples += [(name, {'disk': label}, value) for name, value in current.items()]
     lines = []
     for name, labels, value in sorted(samples, key=lambda sample: sample[0]):

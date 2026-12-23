@@ -212,6 +212,7 @@ groups:
         expr: |
           (absent(batch_job_last_start_timestamp_seconds{batch="snapraid"}) and absent(batch_job_last_exit_code{batch="snapraid"}))
           or absent(batch_job_last_exit_code{batch="sanoid"})
+          or absent(batch_job_last_exit_code{batch="apt-evidence"})
         for: 1h
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }}: its result file is missing on the host"}
@@ -299,7 +300,9 @@ groups:
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
         annotations: {summary: "No SMART collection for two hours"}
       - alert: SmartDiskUnread
-        expr: smart_collect_success == 0 or time() - smart_last_read_timestamp_seconds > 8 * 86400
+        expr: |
+          smart_collect_success == 0 or time() - smart_last_read_timestamp_seconds > 8 * 86400 or
+          time() - smart_first_seen_timestamp_seconds > 8 * 86400
         for: 3h
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
         annotations: {summary: "{{ $labels.disk }} cannot be read, or has not been for 8 days"}

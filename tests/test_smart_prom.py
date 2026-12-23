@@ -136,6 +136,18 @@ class SmartProm(unittest.TestCase):
         self.assertEqual(self.m.STATE.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.m.TEXTFILE.stat().st_mode & 0o777, 0o644)
 
+    def test_a_disk_never_read_says_since_when_until_it_is_read(self):
+        self.smart['sda'] = ASLEEP
+        self.collect(at=1000)
+        text = self.collect(at=5000)
+        self.assertEqual(self.value(text, 'first_seen_timestamp_seconds', 'd1'), 1000)
+        self.assertIsNone(self.value(text, 'last_read_timestamp_seconds', 'd1'))
+        self.assertIsNone(self.value(text, 'first_seen_timestamp_seconds', 'd2'))  # read at once
+        self.smart['sda'] = ata({})
+        text = self.collect(at=9000)
+        self.assertIsNone(self.value(text, 'first_seen_timestamp_seconds', 'd1'))
+        self.assertEqual(self.value(text, 'last_read_timestamp_seconds', 'd1'), 9000)
+
     def test_a_replaced_disk_inherits_nothing(self):
         self.collect()
         self.disks[0]['serial'] = 'FAKESERIALNEW9'

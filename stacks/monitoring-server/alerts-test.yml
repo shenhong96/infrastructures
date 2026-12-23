@@ -347,6 +347,22 @@ tests:
         exp_alerts:
           - exp_labels: {job: node-exporter, host: proxmox, batch: sanoid, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
             exp_annotations: {summary: "sanoid has not succeeded within its allowed time"}
+  - name: an apt evidence job that never reported alerts after an hour; reporting ones don't
+    interval: 1m
+    input_series:
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="snapraid"}'
+        values: '0x70'
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="sanoid"}'
+        values: '0x70'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: BatchJobUnreported
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: BatchJobUnreported
+        exp_alerts:
+          - exp_labels: {batch: apt-evidence, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "apt-evidence: its result file is missing on the host"}
   - name: a VPN app port closed for ten minutes alerts, not before; an open one never does
     interval: 1m
     input_series:
@@ -589,6 +605,15 @@ tests:
         values: '-777600x200'
       - series: 'smart_last_read_timestamp_seconds{disk="d2",host="proxmox"}'
         values: '0x200'
+      # in standby at every run, so never read: d4 for 9 days, d5 since the test began
+      - series: 'smart_collect_success{disk="d4",host="proxmox"}'
+        values: '1x200'
+      - series: 'smart_first_seen_timestamp_seconds{disk="d4",host="proxmox"}'
+        values: '-777600x200'
+      - series: 'smart_collect_success{disk="d5",host="proxmox"}'
+        values: '1x200'
+      - series: 'smart_first_seen_timestamp_seconds{disk="d5",host="proxmox"}'
+        values: '0x200'
     alert_rule_test:
       - eval_time: 1h
         alertname: SmartCollectorStale
@@ -605,6 +630,8 @@ tests:
             exp_annotations: {summary: "d1 cannot be read, or has not been for 8 days"}
           - exp_labels: {disk: d3, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
             exp_annotations: {summary: "d3 cannot be read, or has not been for 8 days"}
+          - exp_labels: {disk: d4, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d4 cannot be read, or has not been for 8 days"}
   - name: a disk that stops being reported alerts; so does a collector that never ran
     interval: 1m
     input_series:
