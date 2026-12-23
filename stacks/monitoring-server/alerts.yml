@@ -84,6 +84,19 @@ groups:
         for: 10m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: host-alloy}
         annotations: {summary: "The Proxmox host's Alloy sends no systemd states"}
+      # Coverage contract (expected.prom, written by roles/proxmox_host from the inventory): absences that no
+      # other rule sees, a machine that never sent telemetry and a guest that vzdump never covered. Every
+      # machine's Alloy sends systemd states, control's included.
+      - alert: HostTelemetryMissing
+        expr: homelab_expected_host unless on (host) node_systemd_unit_state
+        for: 30m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: host-telemetry}
+        annotations: {summary: "{{ $labels.host }} is expected to send telemetry and sends no systemd states"}
+      - alert: GuestNotBackedUp
+        expr: homelab_expected_backup unless on (vmid) vzdump_backup_last_success_timestamp_seconds
+        for: 1d
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
+        annotations: {summary: "Guest {{ $labels.vmid }} has no vzdump backup on record"}
       # The guests running on 2026-12-11 (pve job). A guest stopped or gone alerts; none pages.
       - alert: ProxmoxGuestDown
         expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122)"} == 0) * on (id) group_left (name) pve_guest_info

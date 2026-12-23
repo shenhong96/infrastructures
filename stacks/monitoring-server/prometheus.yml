@@ -36,6 +36,9 @@ scrape_configs:
       - targets: ["192.168.9.152:9101"]
 
   - job_name: "node-exporter"
+    # The host's textfile metrics name the machine they are about in `host`. Without this the target's own
+    # host label wins and theirs is renamed exported_host.
+    honor_labels: true
     static_configs:
       - targets: ["192.168.9.152:9100"]
         labels: {host: proxmox}
