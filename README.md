@@ -24,6 +24,14 @@ git config core.hooksPath .githooks   # every clone: turns on the secret checks
 cd ansible && ansible-galaxy collection install -r requirements.yml -p collections
 ```
 
+## SSH host keys and new containers
+
+Ansible trusts only the keys pinned in `ansible/known_hosts`; none is learned on first use.
+
+- **After rebuilding a container** (new host key): read the new key over the already trusted channel (`ssh proxmox 'pct exec <vmid> -- cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub'`), replace that machine's key in `ansible/known_hosts`, check the diff and commit.
+- **The Windows PC's line** doesn't come from Proxmox: regenerate it by hand with `ssh <pc> type C:\ProgramData\ssh\ssh_host_ed25519_key.pub`.
+- **A new container** has no key to pin yet, so bootstrap it through the host with `-e container_connection=pct` (needs `paramiko`). Normal runs use each container's own sshd, which is much faster per task.
+
 ## Secret checks
 
 `.githooks/pre-commit` refuses a commit when:
@@ -49,7 +57,9 @@ Two age keys, set in `.sops.yaml` (the first matching rule wins):
 
 **Editing a secret:** `sops <file>` opens it decrypted in your editor and encrypts it again on save. Create a new secrets file the same way, at its final path, so the right rule picks its keys.
 
-**Opaque config files:** a whole config file that names things or holds keys is committed as one encrypted value, `NAME.sops.yaml` (`tools/sops-blob new|edit`). The Komodo agent decrypts it before a deploy (`komodo-decrypt-files`) into `.decrypted/`, which the compose file bind-mounts read-only. The hook and the tests refuse the plaintext twin.
+**Opaque config files:** a whole config file that names things or holds keys is committed as one encrypted value, `NAME.sops.yaml` (`tools/sops-blob new|edit`). The Komodo agent decrypts it before a deploy (`komodo-decrypt-files`) into `.decrypted/`, which the compose file bind-mounts read-only. The hook and the tests refuse the plaintext twin. Change a blob with `tools/sops-blob edit FILE.sops.yaml`, not `sops`; `tools/sops-blob new FILE.sops.yaml` reads the plaintext on stdin. The generated `files.env` carries a `BLOBS_<FOLDER>_SHA` value: put it in a label on the container that mounts the blob, so a changed blob recreates it.
+
+**Env secrets in stacks:** before every deploy `komodo-decrypt-env` writes `secrets.env` next to the compose file, and a failed decrypt stops the deploy. The encrypted file is tracked, so a secret-only change redeploys the stack.
 
 **Where the secrets came from:** moved from ansible-vault on 2026-09-29, with values unchanged: 58 keys, the disk key (`cryptkey_b64`, base64), AdGuard's config (encrypted) and `crypttab` (plaintext: device paths and a key-file path only). 33 keys weren't carried over: Oracle-Arm, the workstation, thanos and kubernetes groups, `mysql_db`, and values nothing uses or that belong to guests that no longer exist. App values are provisional until Phase 3 compares them with what's running.
 
@@ -68,9 +78,10 @@ The `gitlab`, `jellyfin` and `nextcloud` roles put the software and its config f
 
 ## Proxy: what a rebuild gives back
 
-The `proxy` and `base` roles put the files Caddy reads back; Komodo runs the stack (`stacks/proxy/compose.yaml` and `Dockerfile`, from its own clone), so Ansible places neither.
+The `proxy` and `base` roles put the files Caddy reads back; Komodo runs the stack (`stacks/proxy/compose.yaml` and `Dockerfile`, from its own clone), so Ansible places neither. A deploy never builds, because the image already exists: rebuilding it is a deliberate `docker compose build`. The `caddy2-filter` plugin is what injects the theme-park CSS.
 
 - **What Ansible delivers:** under `/opt/caddy/` the `conf/Caddyfile` from `stacks/proxy/`, the empty `data/` and `config/` folders, and `.env` (from `host_vars/proxy/secrets.sops.yml`, root-only). The Caddyfile holds no secret: the Cloudflare token and the ACME email come from `.env` as `{env.CF_API_TOKEN}` and `{env.ACME_EMAIL}`.
+- **Private sites:** extra sites that don't belong in a public file come from the SOPS value `proxy_private_caddy_b64`, written to `conf/private.caddy`.
 - **First start (one-off, ad hoc, before Komodo owns it):** from a clone of the repo, `cd stacks/proxy && docker compose -p proxy up -d --build` (the compose file's `.env` is `/opt/caddy/.env`, an absolute path). It builds the pinned Caddy 2.8.4 with the Cloudflare DNS and caddy2-filter plugins. With an empty `data/` Caddy asks Let's Encrypt for a new `*.ahlooii.com` wildcard by DNS-01, which takes one to three minutes.
 - **Changing the Caddyfile:** run `--tags proxy`; the handler reloads Caddy in the running container. A changed `.env` (a new token) needs a Komodo redeploy of `proxy` (or `up -d` from its clone): an env file is read only when the container is created.
 - **Secrets:** the two keys in `.env` are `CF_API_TOKEN` and `ACME_EMAIL`. Caddy's certificate and ACME account (`/opt/caddy/data`) are not in the repo; they are re-issued on their own.
@@ -80,9 +91,10 @@ The `proxy` and `base` roles put the files Caddy reads back; Komodo runs the sta
 
 The media stack on `vpn` (CT 118: the `vpn` WireGuard container, qBittorrent and the arr apps in its network, and their neighbours) is Komodo's `vpn` stack in files-on-server mode: Komodo deploys `/root/docker-compose.yml` on the machine (project `root`). The `vpn` role puts that file and the tunnel config in place; it never restarts a container.
 
-- **What Ansible delivers:** `/root/docker-compose.yml` from `ansible/roles/vpn/files/` (as it ran on 2026-10-24, byte for byte; outside `stacks/` because a files-on-server folder holds only `komodo.toml`), and `/root/wireguard/config/wg0.conf` (the container's `/config/wg0.conf`) from `templates/wg0.conf.j2`. The keys and the tunnel address are `vpn_wg_*` in `host_vars/vpn/secrets.sops.yml`; the routes and the kill-switch in `PostUp`/`PreDown` are plain in the template.
+- **What Ansible delivers:** `/root/docker-compose.yml` from `ansible/roles/vpn/templates/docker-compose.yml.j2` (outside `stacks/` because a files-on-server folder holds only `komodo.toml`), and `/root/wireguard/config/wg_confs/wg0.conf` (the container's `/config/wg_confs/wg0.conf`) from `templates/wg0.conf.j2`. The keys and the tunnel address are `vpn_wg_*` in `host_vars/vpn/secrets.sops.yml`; the routes and the kill-switch in `PostUp`/`PreDown` are plain in the template.
 - **Changing them:** edit the file in git, then `ansible-playbook site.yml --tags vpn` from the laptop (a merge doesn't apply it). Then redeploy `vpn` in Komodo for a compose change, or restart the `vpn` container for a tunnel change (that restarts everything in its network too). An edit made on the machine is overwritten by the next `--tags vpn` run.
 - **Not in git:** the apps' own config under `/root/<app>`, and the rest of `/root/wireguard/config` (`myannonymous.sh` is one of `base`'s secret files).
+- **Outside the repo:** the second torrent client runs outside the tunnel, so its torrent port must be forwarded on the router. Compose still reads `/root/.env` on the machine for interpolation.
 
 ## Monitoring: the telemetry agent
 
@@ -91,9 +103,10 @@ Every machine runs the same Grafana Alloy agent from `stacks/monitoring/`; it se
 - **What it collects:** the machine (CPU, memory, disks, network, load, pressure, from the node_exporter built into Alloy: no separate exporter), each Docker container (CPU, memory against its limit, network, uptime, OOM kills), every container's logs, and its own health. Every series and log line carries `host`, `host_kind` and `vmid`.
 - **Why it runs with the machine's network, processes, `/proc`, `/sys` and `/`:** so the numbers are the machine's, not the Alloy container's. Inside an LXC the `/proc` bind carries lxcfs, so memory and CPU are the LXC's share. Containers that share a network (host, or another container's) each show that network's total.
 - **Why every 60s when the panels draw at 5 minutes:** Prometheus forgets a series 5 minutes after its last sample, so a 5-minute scrape would leave gaps.
-- **Adding a machine:** add `stacks/monitoring/hosts/<name>.yaml` and a `[[stack]]` named `monitoring-<name>` in `stacks/monitoring/komodo.toml`; `tests/test_monitoring.py` checks the two match.
+- **Adding a machine:** add `stacks/monitoring/hosts/<name>.yaml` and a `[[stack]]` named `monitoring-<name>` in `stacks/monitoring/komodo.toml`; `tests/test_monitoring.py` checks the two match. For a container, also add it to the map in `stacks/host-monitoring/lxc-cpu/metrics.sh`.
 - **Adding a signal:** a new file in `stacks/monitoring/modules/` with one `declare` block, one block in `config.alloy`, and its `config_files` entry on every stack.
 - **Changing a dashboard:** edit `tools/build_dashboards.py`, run it, commit the JSON. Grafana won't save an edit made in its UI.
+- **A new metric:** the relabel rule in `stacks/monitoring/modules/host.alloy` is an allowlist. A panel or alert that needs another metric must add it there.
 - **Finding log lines:** in the dashboard's Logs row, **Filters** narrows by any label (compose project or service, container, stdout/stderr, group). Add one from the bar, or from a line's details with the magnifier on a label. **Level** narrows by the level Loki detected, and **Search** by a case-insensitive regex. All three panels follow them. **Open in Logs Drilldown** (the Logs panel's link) takes the same machine and filters to Grafana's Logs Drilldown, which groups lines into patterns. Every line also carries `service_name` (the compose service, else the container), which Drilldown lists lines by.
 - **Grouping containers across stacks:** give a container the label `homelab.group=<name>` (say `media` or `infra`) and its lines carry `group`, which Filters offers. Keep to a handful of names: each one adds streams to Loki.
 - **Keeping a container's logs out:** give it the label `homelab.logs=false`.
@@ -112,6 +125,7 @@ A change to the gate's own files needs the owner's `gate-change` label or `/gate
 - The API token and the Access email lists are workspace variables in Terraform Cloud. Proxied-origin IPs, emails and tokens always come from variables, never from code.
 - The tunnel token and the Access service token are sensitive outputs: read them from the workspace's latest state in Terraform Cloud.
 - The tunnel is the only way in to what it fronts: don't add a direct route around it.
+- The `kasm` Access application is deliberately not in Terraform: it lives only in the dashboard.
 
 ## Deploys: results and the emergency stop
 
@@ -132,6 +146,17 @@ From the phone, over Tailscale. Both switches are in the lab, so they work even 
 2. **Semaphore:** switch off the runner `control` on the Runners page. Switching off the `apply` schedule doesn't stop it (2.19.12). Tasks then fail with "no runners available", and their commits get `error`.
 
 Switching back on applies everything merged in the meantime, so check `main` first, then tap Run on `apply`: a failed task isn't retried by itself. After reverting a bad merge, restart `semaphore-runner` on `control`; that wipes what the bad run left in its tmp.
+
+## Things the code doesn't show
+
+- **Users and keys:** `base` manages no users and no SSH keys beyond Ansible's login keys. One-off fixes run as ad-hoc commands.
+- **Proxmox dumps:** `__backup.changelog` lives in the dump folder on purpose, so restic backs it up with the dumps.
+- **Samba:** a rebuild doesn't restore the shared data. `samba_smbpasswd` (SOPS) holds one `pdbedit -L -w` line per user.
+- **Tailscale:** the role doesn't manage a node's identity; that comes back only from a CT dump.
+- **GitLab runner:** the `gitlab` role doesn't manage the runner container.
+- **AdGuard** writes its own config on the machine. That live copy isn't in this repo, so a repo change doesn't reach it.
+- **PhotoPrism:** no memory or swap limit is set, on purpose: indexing large files can crash it. Keep its database off USB sticks and network shares.
+- **canary-secret:** its fake value must appear nowhere in Komodo's update logs or stored config.
 
 ## Not working yet
 

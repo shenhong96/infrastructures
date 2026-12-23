@@ -1,7 +1,7 @@
 # caldav2google — Nextcloud ➜ Google Calendar (one-way)
 
 One-way mirror of a **Nextcloud** calendar into a dedicated **Google** calendar,
-running as a small scheduled container on the Portainer Docker host (CT111).
+running as a small scheduled container on the `apps` machine (CT111), deployed by Komodo from `stacks/caldav2google/`.
 Adds/updates/deletes flow Nextcloud → Google only.
 
 ```
@@ -38,7 +38,7 @@ Note the username + password.
 
 ### 4. Mint `token.json` (on your Mac — needs a browser)
 ```bash
-cd /Users/mba-m1/homelab/caldav2google   # dir containing credentials.json
+cd stacks/caldav2google/src   # credentials.json and token.json are gitignored here
 cp /path/to/downloaded/credentials.json .
 python3 -m venv .venv && . .venv/bin/activate
 pip install "google-auth-oauthlib>=1.2,<2"
@@ -49,23 +49,12 @@ This writes `token.json`. (Uses the same scope as the tool:
 
 ---
 
-## Deploy (on CT111)
+## Deploy
 
-The stack lives at `/opt/caldav2google`. Put credentials + config in place:
-
-```bash
-# token.json goes in the data volume (credentials.json is NOT needed at runtime)
-#   /opt/caldav2google/data/token.json
-# config + secrets:
-cp secrets.env.example secrets.env   # then edit: username, app password, calendar names
-```
-
-Bring it up:
-```bash
-cd /opt/caldav2google
-docker compose up -d --build
-docker compose logs -f          # watch the first sync
-```
+- **Token:** put `token.json` in `/opt/caldav2google/data/` on the machine (`credentials.json` is not needed at runtime).
+- **Config and secrets:** `sops ../secrets.sops.env`, with the keys listed in `secrets.env.example`. Komodo decrypts it to `secrets.env` before each deploy.
+- **Start:** deploy the `caldav2google` stack in Komodo, then watch `docker logs -f caldav2google`.
+- **After a change in this folder:** a deploy never builds, because the image `caldav2google:pinned` already exists. On the machine, in an up-to-date clone of `stacks/caldav2google`, run `docker compose -p caldav2google -f compose.yaml build`, then deploy.
 
 A healthy first run logs: authenticated → found Google calendar → connected to
 CalDAV → "Retrieved N events" → "Adding N new events" → "sync OK".
@@ -74,7 +63,7 @@ CalDAV → "Retrieved N events" → "Adding N new events" → "sync OK".
 
 ## How it works
 - The container loops: `python src/main.py` every `SYNC_INTERVAL` seconds
-  (default 600 = 10 min), set in `docker-compose.yml`.
+  (default 600 = 10 min), set in `../compose.yaml`.
 - State lives in `data/calendar_sync.json` (UID → Google event id), so it only
   touches events it created and detects changes/deletes incrementally.
 - Token auto-refreshes and is rewritten to `data/token.json`.
@@ -84,9 +73,10 @@ CalDAV → "Retrieved N events" → "Adding N new events" → "sync OK".
 |------|---------|
 | `Dockerfile` | Vendors upstream at a pinned commit + deps + the token.json patch |
 | `auth_google.py` | Patched: portable `token.json` instead of `token.pickle` |
+| `sync_logic.py` | Patched: all-day events and iCal-format recurrence values, which Google otherwise rejects (HTTP 400) |
 | `entrypoint.sh` | The sync loop (+ optional Uptime Kuma push) |
-| `docker-compose.yml` | Service def, `extra_hosts` → Caddy, data volume |
-| `secrets.env(.example)` | CalDAV URL/user/app-pw + calendar names |
+| `../compose.yaml` | Service def, `extra_hosts` → Caddy, data volume |
+| `../secrets.sops.env`, `secrets.env.example` | CalDAV URL/user/app-pw + calendar names |
 | `mint-token.py` | Run on a browser machine to mint `token.json` |
 | `data/` | `token.json` + auto-managed `calendar_sync.json` (gitignored) |
 

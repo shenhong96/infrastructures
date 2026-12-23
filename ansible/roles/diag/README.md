@@ -188,3 +188,10 @@ Hostnames, non-loopback IPv4, userinfo and base paths/queries/fragments fail
 closed. Redirects are not followed and environment proxies are ignored. The
 existing monotonic budget includes tunnel connection/handshake waits because
 every request send/read still crosses its deadline-bounded loopback socket.
+
+## Operating CT 121
+
+- **Rebuild:** the `lxc` role never replaces an existing container, and `pct.ostype` doesn't pick the template. Download the Debian 13 template to `local` first.
+- **Idle stop:** the wake lifecycle also shuts down a CT 121 that was started by hand. There is no maximum awake time.
+- **Kill switch:** `systemctl stop diag-wake.socket` on the Proxmox host shuts CT 121 down.
+- **Unit hardening:** keep `systemd-analyze security` for `diag.service` at 2.0 or lower.
