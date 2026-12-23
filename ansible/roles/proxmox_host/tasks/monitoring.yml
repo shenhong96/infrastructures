@@ -208,3 +208,35 @@
     daemon_reload: "{{ proxmox_host_apt_evidence_units.changed }}"
   # ponytail: in --check the unit files are not really copied, so the timer is unknown.
   when: not (ansible_check_mode and proxmox_host_apt_evidence_units.changed)
+
+# SMART (every 30 min) and ZFS pool health (every 5 min) as numbers, for Prometheus and Hermes. Both only
+# read; a failed run keeps the old file and alerts through SystemdUnitFailed and the stale rules.
+- name: Disk and pool health scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [smart_prom.py, zfs_prom.py]
+
+- name: Disk and pool health units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [smart-prom.service, smart-prom.timer, zfs-textfile.service, zfs-textfile.timer]
+  notify: Reload systemd
+
+- name: Reload systemd now, the timers need the units
+  ansible.builtin.meta: flush_handlers
+
+- name: Disk and pool health timers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [smart-prom.timer, zfs-textfile.timer]
+  when: not ansible_check_mode # check mode has not written the units

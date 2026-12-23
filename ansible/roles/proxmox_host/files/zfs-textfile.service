@@ -1,0 +1,7 @@
+[Unit]
+Description=ZFS pool health for node-exporter's textfile collector (read only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zfs_prom.py
+TimeoutStartSec=150
