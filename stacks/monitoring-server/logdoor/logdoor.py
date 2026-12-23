@@ -66,7 +66,7 @@ SHAPES = [re.compile(p) for p in (
     r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*"([^"]*)"''',  # quoted: up to the closing quote, spaces included
     r"(?i)(?:" + KEYS + r")[\"']?\s*[:=]\s*'([^']*)'",
     r'''(?i)(?:''' + KEYS + r''')["']?\s*[:=]\s*([^\s"'&,;}]+)''',
-    r'(?i)--(?:' + KEYS + r')(?:[\s=]+)(\S+)',  # CLI flags: --password x, --token=x
+    r'(?i)--(?:' + KEYS + r')(?:[\s=]+)' + VALUE,  # CLI flags: --password x, --token=x
     # Prose: "A temporary password is provided for this session: x", "password is x".
     r'(?i)\b(?:temporary|initial|default|generated|admin(?:istrator)?)\s+(?:password|passwd)\b[^:\n]{0,60}:\s*' + VALUE,
     r'(?i)\b(?:password|passwd)\b[^:\n]{0,60}\bfor this session:\s*' + VALUE,

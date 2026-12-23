@@ -57,7 +57,7 @@ loki.process "scrub" {
 	}
 
 	stage.replace {
-		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+(\S+)`
+		expression = `(?i)--(?:pass(?:word|wd|phrase|key)?|pwd|secret|client[_-]?secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|jwt|csrf|auth(?:orization)?|credentials?|session[_-]?id)[\s=]+("[^"]*"|'[^']*'|\S+)`
 		replace    = "[REDACTED]"
 	}
 

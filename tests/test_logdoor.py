@@ -57,6 +57,8 @@ LEAKY = [
     f"Authorization: PVEAPIToken=root@pam!mon={C}",
     f"Cookie: theme=dark; sid={SHORT}",
     f"run --password {SHORT} --verbose",
+    f'run --password "correct {SHORT}" --verbose',
+    f"run --token 'battery {FAKE}' --verbose",
     f"access_key={SHORT}",
     f"GET /hook?x-sig={SHORT}",
     f"url-safe {C[:8]}_{C[8:]}-{C[:6]}",
