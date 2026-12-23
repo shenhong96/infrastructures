@@ -1,13 +1,4 @@
-# Datacenter firewall with open defaults; only CT 121 (diag) is default-drop. Spec 2026-11-25 §6.4, §13.3.
-#
-# Order matters. Enabling pve-firewall sets net.bridge.bridge-nf-call-iptables=1, so bridged
-# vmbr0 traffic starts crossing iptables FORWARD. Docker sets FORWARD policy DROP and pve-firewall
-# appends its hook after Docker's, and returns everything it does not terminate, so without the
-# first two tasks every new bridged connection of every guest would be dropped.
-#
-# Rollback (pve-firewall stop alone is NOT enough, it leaves bridge-nf at 1):
-#   set enable: 0 in /etc/pve/firewall/cluster.fw, wait 10 s, then
-#   sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
+# Order matters: the first two tasks precede pve-firewall being on, else Docker's FORWARD DROP kills new bridged traffic.
 
 - name: Docker leaves the FORWARD policy alone (applies at the next dockerd start)
   ansible.builtin.copy:
@@ -34,10 +25,7 @@
       - (proxmox_host_hostfw.content | b64decode) is not search('(?m)^nftables:')
     fail_msg: host.fw must keep enable 0 and no nftables option
 
-# pmxcfs (/etc/pve) refuses the copy module's temp file and chmod, so write with tee when the
-# content differs. 121.fw first: it is inert until cluster.fw turns the firewall on.
-# Generic host runs (site.yml --tags proxmox) only create missing files. Narrowing an existing
-# 121.fw to the TLS ports cuts legacy diag, so that needs diag-security.yml activate's ack.
+# pmxcfs refuses temp files and chmod, so write with tee; 121.fw goes before cluster.fw, which turns it on.
 - name: Read current firewall files
   ansible.builtin.slurp:
     src: "/etc/pve/firewall/{{ item }}"
@@ -55,8 +43,6 @@
     fail_msg: Run diag-security.yml prepare first (docs/diag-security.md)
   when: proxmox_host_diag_security_activation_ack | bool
 
-# Preserve the whole existing cluster file (including staged lan_guard ebtables).
-# It is already enabled; transport cutover only narrows CT 121's rules.
 - name: Existing cluster configuration is simple enough to preserve safely
   ansible.builtin.assert:
     that:
@@ -85,7 +71,7 @@
     - proxmox_host_diag_security_activation_ack | bool
     - "'content' in proxmox_host_fw_current.results[0]"
 
-# A missing 121.fw (fresh host) gets the secure file on any run: it only fails closed.
+# A missing 121.fw is written on any run (fails closed); narrowing an existing one cuts diag, so needs the ack.
 - name: Secure diag firewall (cluster settings preserved)
   ansible.builtin.command:
     cmd: tee /etc/pve/firewall/121.fw

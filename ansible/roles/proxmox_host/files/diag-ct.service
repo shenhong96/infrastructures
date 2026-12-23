@@ -1,7 +1,3 @@
-# Lifecycle of CT 121 for the wake socket, as root. Pulled in by diag-wake.service and stopped
-# when that exits (StopWhenUnneeded). ExecStop runs only after a successful start, so a failed
-# wake never shuts down a CT it did not start. A CT started by hand is shut down at idle stop
-# too (spec §6.3). No maximum awake time: a client that keeps a connection open keeps the CT up.
 [Unit]
 Description=diag LXC (CT 121) on demand
 Requires=diag-tls.service

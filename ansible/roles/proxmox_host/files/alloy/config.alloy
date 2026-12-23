@@ -1,9 +1,3 @@
-// Grafana Alloy on the Proxmox host and on control (decision: host-alloy-as-a-package). A Debian package
-// run by systemd as the unprivileged alloy user, not a container: no Docker socket, no published port,
-// nothing near pve-firewall. It sends the machine's journal to Loki and its systemd unit states to
-// Prometheus; the host's node metrics stay with host-monitoring's node-exporter. Who the machine is comes
-// from /etc/default/alloy (roles/proxmox_host/tasks/alloy.yml).
-
 prometheus.remote_write "default" {
 	endpoint {
 		url = "http://192.168.9.162:9090/api/v1/write"
@@ -14,8 +8,7 @@ prometheus.remote_write "default" {
 	}
 }
 
-// Masks secrets before Loki. Order matters: header/scheme stages run before key=value, which would
-// otherwise eat "Bearer" and leave the token. Copy kept identical in both Alloy configs (tests/test_log_scrub.py).
+// Order matters: header and scheme stages run before key=value, or the token after "Bearer" survives.
 loki.process "scrub" {
 	forward_to = [loki.write.default.receiver]
 
@@ -110,7 +103,6 @@ loki.relabel "journal" {
 	forward_to = []
 
 	// Services and timers only: scopes and transient units would each make a new Loki stream.
-	// Their lines still arrive, without a unit label.
 	rule {
 		source_labels = ["__journal__systemd_unit"]
 		regex         = "(.+\\.(service|timer))"

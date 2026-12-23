@@ -111,8 +111,6 @@ def category(path):
 
 
 def classify(lines):
-    """Pure. (summary counts, metric samples, review rows) from the tags of `snapraid diff --log`.
-    Samples are None unless every change the summary counts was parsed."""
     found, summaries = [], []
     for line in lines:
         line = line.rstrip('\n')
@@ -123,7 +121,7 @@ def classify(lines):
         if parts[0] != 'scan' or len(parts) < 4:
             continue
         action, fields = parts[1], parts[2:]
-        if action in ('add', 'remove', 'update'):  # an update may go on with sizes and times
+        if action in ('add', 'remove', 'update'):
             found.append((action, fields[0], fields[1], None))
         elif action == 'move' and len(fields) == 3:
             found.append((action, fields[0], fields[2], (fields[0], fields[1])))
@@ -165,7 +163,7 @@ def classify(lines):
 
 
 def write_review(rows):
-    """The only place file names go: root-only, replaced on every diff."""
+    # The only place file names may go: keep it root-only.
     def plain(text):  # \n and \r stay escaped, so that a name cannot forge a line
         return re.sub(r'\\([d\\])', lambda match: ':' if match[1] == 'd' else '\\', text)
 
@@ -180,8 +178,7 @@ def write_review(rows):
 
 
 def diff():
-    """One `snapraid diff`: (summary counts, breakdown samples). Never raises. Its log is full of
-    file names, so it is 0600 in /run and deleted at once."""
+    # Must never raise. The log holds file names: it stays 0600 in /run and is deleted at once.
     totals, samples = {}, {'diff_breakdown_ok': 0}
     try:
         REVIEW.unlink(missing_ok=True)  # an older list must not pass for this diff's
@@ -201,13 +198,11 @@ def diff():
 
 
 def breakdown():
-    """For the runner, after delete_limit: republish its evidence with what the diff would change."""
     values.update(diff()[1])
     report(phase, reason)
 
 
 def inspect():
-    """Separate, owner-triggered snapshot. Never attribute it to a historical run."""
     result = {'inspect_start_timestamp_seconds': int(time.time())}
     if not publish('inspect', result):
         return 1

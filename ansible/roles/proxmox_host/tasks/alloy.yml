@@ -1,8 +1,5 @@
-# Grafana Alloy as a host package (decision host-alloy-as-a-package), on the Proxmox host and on control:
-# the machine's journal to Loki and its systemd unit states to Prometheus. Grafana's apt key is committed (files/alloy/grafana-apt.asc),
-# not fetched, and the version is pinned to the agent the guests run (stacks/monitoring).
+# Grafana's apt key is committed, not fetched; keep the pinned version equal to the guests' (stacks/monitoring).
 
-# deb822_repository needs it; a plain Ubuntu container doesn't have it.
 - name: Python library for the repository task
   ansible.builtin.apt:
     name: python3-debian
@@ -31,7 +28,6 @@
     name: alloy
     selection: hold
 
-# The journal needs systemd-journal; nothing else beyond the package's own user.
 - name: Alloy reads the journal
   ansible.builtin.user:
     name: alloy
@@ -39,8 +35,7 @@
     append: true
   notify: Restart alloy
 
-# Its UI and API on loopback only: the hypervisor publishes nothing. 12345 is proxy-alloy's
-# (stacks/host-monitoring, host network).
+# Loopback only: the hypervisor publishes nothing. Not 12345: proxy-alloy has it (host network).
 - name: Alloy arguments
   ansible.builtin.copy:
     content: |

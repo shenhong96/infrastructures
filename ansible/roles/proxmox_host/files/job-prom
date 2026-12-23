@@ -1,7 +1,4 @@
 #!/bin/sh
-# job-prom <name> <command...>: runs the command and records its result for node-exporter's textfile
-# collector (job-<name>.prom), so Prometheus can alert on a failed or overdue batch job. The last
-# success time survives a failed run. Exits with the command's status.
 dir=/var/lib/node_exporter/textfile
 [ "$#" -ge 2 ] || { echo "usage: job-prom <name> <command...>" >&2; exit 2; }
 name=$1; shift
@@ -35,8 +32,7 @@ if [ "$name" = snapraid ]; then
   fi
   start=$(date +%s.%N)
   export SNAPRAID_JOB_START="$start"
-  # Never inspect a shell string or rewrite arbitrary arguments. The alert rule
-  # detects opaque cron wrappers that do not produce a matching observation.
+  # Never parse a shell string or rewrite arbitrary arguments: an alert rule catches opaque cron wrappers.
   runner=/opt/snapraid-runner/snapraid-runner.py
   observed=/usr/local/bin/snapraid-observed.py
   case "$1" in

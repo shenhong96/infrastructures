@@ -1,14 +1,10 @@
 #!/bin/sh
-# vzdump hook (/etc/vzdump.conf `script:`): records backup results for node-exporter's textfile
-# collector, so Prometheus can alert on a failed or missing backup. vzdump calls it as
-# <phase> [<mode> <vmid>]. A guest removed from the job leaves its two files: delete them by hand.
 dir=/var/lib/node_exporter/textfile
 phase=$1 vmid=$3
-write() { # file, content: atomic, so the collector never reads half a file
+write() { # atomic, so the collector never reads half a file
   printf '%s\n' "$2" > "$dir/.$1.tmp" && mv "$dir/.$1.tmp" "$dir/$1"
 }
 case "$phase" in
-  # The whole job: job-abort is a failure before or around the guests (e.g. the target disk is gone).
   job-end|job-abort)
     [ "$phase" = job-abort ] && failed=1 || failed=0
     write vzdump-job.prom "vzdump_job_failed $failed
