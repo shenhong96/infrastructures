@@ -1,38 +1,24 @@
 #!/bin/bash
 
-# ============================================================================
-# Proxmox Management Script
-# Modern, intuitive bash script for managing Proxmox LXC containers and VMs
-# ============================================================================
-
 set -euo pipefail
 
-# ============================================================================
-# MODERN COLOR SCHEME - Check terminal support first
-# ============================================================================
-
-# Check if terminal supports colors
 if [[ -t 1 ]] && [[ -z "${NO_COLOR:-}" ]] && [[ "${TERM:-}" != "dumb" ]]; then
-    # Colors enabled
     readonly RESET='\033[0m'
     readonly BOLD='\033[1m'
     readonly DIM='\033[2m'
 
-    # Modern gradient colors
-    readonly PRIMARY='\033[38;5;75m'      # Electric blue
-    readonly SECONDARY='\033[38;5;147m'   # Light purple
-    readonly SUCCESS='\033[38;5;84m'      # Bright green
-    readonly WARNING='\033[38;5;214m'     # Orange
-    readonly ERROR='\033[38;5;196m'       # Bright red
-    readonly ACCENT='\033[38;5;81m'       # Cyan
-    readonly MUTED='\033[38;5;244m'       # Gray
+    readonly PRIMARY='\033[38;5;75m'
+    readonly SECONDARY='\033[38;5;147m'
+    readonly SUCCESS='\033[38;5;84m'
+    readonly WARNING='\033[38;5;214m'
+    readonly ERROR='\033[38;5;196m'
+    readonly ACCENT='\033[38;5;81m'
+    readonly MUTED='\033[38;5;244m'
 
-    # Background highlights
-    readonly BG_HEADER='\033[48;5;235m'   # Dark gray background
-    readonly BG_SUCCESS='\033[48;5;22m'   # Dark green background
-    readonly BG_WARNING='\033[48;5;52m'   # Dark red background
+    readonly BG_HEADER='\033[48;5;235m'
+    readonly BG_SUCCESS='\033[48;5;22m'
+    readonly BG_WARNING='\033[48;5;52m'
 else
-    # Colors disabled
     readonly RESET=''
     readonly BOLD=''
     readonly DIM=''
@@ -48,29 +34,21 @@ else
     readonly BG_WARNING=''
 fi
 
-# ============================================================================
-# UTILITY FUNCTIONS
-# ============================================================================
-
-# Get terminal width
 get_terminal_width() {
     local width
     width=$(tput cols 2>/dev/null || echo "80")
     echo "$width"
 }
 
-# Calculate display width (excluding ANSI escape codes)
 display_width() {
     local text="$1"
-    # Remove ANSI escape sequences and count characters
     echo -n "$text" | sed 's/\x1b\[[0-9;]*m//g' | wc -c
 }
 
-# Pad string to specified width (accounting for ANSI codes)
 pad_string() {
     local text="$1"
     local target_width="$2"
-    local align="${3:-left}"  # left, right, center
+    local align="${3:-left}"
     
     local display_len
     display_len=$(display_width "$text")
@@ -96,42 +74,36 @@ pad_string() {
     esac
 }
 
-# Calculate optimal column widths based on terminal size
 calculate_column_widths() {
     local terminal_width="$1"
-    local min_widths=(6 12 12 6 8 8 12)  # Minimum widths for each column
+    local min_widths=(6 12 12 6 8 8 12)
     local headers=("ID" "NAME" "STATUS" "TYPE" "CPU" "MEMORY" "DISK FREE")
     
-    # Calculate available width (minus separators)
-    local separators_width=$((${#headers[@]} - 1))  # Spaces between columns
+    local separators_width=$((${#headers[@]} - 1))
     local available_width=$((terminal_width - separators_width))
     
-    # Start with minimum widths
     local widths=("${min_widths[@]}")
     local used_width=0
     for w in "${min_widths[@]}"; do
         used_width=$((used_width + w))
     done
     
-    # Distribute remaining space proportionally
     local remaining=$((available_width - used_width))
     if [[ $remaining -gt 0 ]]; then
-        # Give extra space to NAME and DISK FREE columns
         local name_extra=$((remaining * 40 / 100))
         local disk_extra=$((remaining * 30 / 100))
         local status_extra=$((remaining * 20 / 100))
         local mem_extra=$((remaining - name_extra - disk_extra - status_extra))
         
-        widths[1]=$((widths[1] + name_extra))    # NAME
-        widths[2]=$((widths[2] + status_extra))  # STATUS  
-        widths[5]=$((widths[5] + mem_extra))     # MEMORY
-        widths[6]=$((widths[6] + disk_extra))    # DISK FREE
+        widths[1]=$((widths[1] + name_extra))
+        widths[2]=$((widths[2] + status_extra))
+        widths[5]=$((widths[5] + mem_extra))
+        widths[6]=$((widths[6] + disk_extra))
     fi
     
     echo "${widths[@]}"
 }
 
-# Check if fzf is available
 check_fzf() {
     command -v fzf >/dev/null 2>&1
 }
@@ -161,7 +133,6 @@ print_separator() {
     echo -e "${MUTED}$(printf '─%.0s' {1..80})${RESET}"
 }
 
-# Check if running as root or with proper permissions
 check_permissions() {
     if ! command -v pvesh >/dev/null 2>&1; then
         print_error "Proxmox commands not found. Are you running this on a Proxmox node?"
@@ -169,12 +140,7 @@ check_permissions() {
     fi
 }
 
-# ============================================================================
-# CORE FUNCTIONS
-# ============================================================================
-
 get_container_list() {
-    # Get both LXC containers and VMs efficiently
     {
         pvesh get /nodes/$(hostname)/lxc --output-format json 2>/dev/null | \
         jq -r '.[] | "\(.vmid)|\(.name // "unnamed")|\(.status)|lxc|\(.maxmem // 0)|\(.maxdisk // 0)"' 2>/dev/null || true
@@ -247,22 +213,16 @@ colorize_status() {
     esac
 }
 
-# ============================================================================
-# MAIN FUNCTIONS
-# ============================================================================
-
 list_containers() {
     local use_fzf="${1:-false}"
     
     print_header "Proxmox Containers & VMs"
     
-    # Get terminal width and calculate column widths
     local term_width
     term_width=$(get_terminal_width)
     local -a col_widths
     read -ra col_widths <<< "$(calculate_column_widths "$term_width")"
     
-    # Prepare data
     local containers
     containers=$(get_container_list)
     
@@ -271,13 +231,11 @@ list_containers() {
         return
     fi
     
-    # If fzf is requested and available, use it
     if [[ "$use_fzf" == "true" ]] && check_fzf; then
         list_with_fzf "$containers" "${col_widths[@]}"
         return
     fi
     
-    # Display table header
     printf "%s %s %s %s %s %s %s\n" \
         "$(pad_string "${BOLD}${PRIMARY}ID${RESET}" "${col_widths[0]}")" \
         "$(pad_string "${BOLD}${PRIMARY}NAME${RESET}" "${col_widths[1]}")" \
@@ -287,20 +245,16 @@ list_containers() {
         "$(pad_string "${BOLD}${PRIMARY}MEMORY${RESET}" "${col_widths[5]}")" \
         "$(pad_string "${BOLD}${PRIMARY}DISK FREE${RESET}" "${col_widths[6]}")"
     
-    # Print separator line
     local separator_char="─"
     printf "%s\n" "$(printf "${MUTED}%*s${RESET}" "$((term_width))" "" | tr ' ' "$separator_char")"
     
-    # Display data rows
     while IFS='|' read -r vmid name status type maxmem maxdisk; do
         [[ -z "$vmid" ]] && continue
         
-        # Get real-time metrics
         local metrics
         metrics=$(get_container_metrics "$vmid" "$type")
         IFS='|' read -r cpu_float mem_used mem_max disk_used disk_max <<< "$metrics"
         
-        # Calculate percentages and format
         local cpu_percent
         cpu_percent=$(echo "$cpu_float * 100" | bc 2>/dev/null | cut -d. -f1 2>/dev/null || echo "0")
         
@@ -312,14 +266,12 @@ list_containers() {
         local disk_free_formatted
         disk_free_formatted=$(format_bytes "$disk_free")
         
-        # Truncate name if too long
         local display_name="$name"
-        local max_name_width=$((col_widths[1] - 3))  # Account for "..."
+        local max_name_width=$((col_widths[1] - 3))
         if [[ $(display_width "$name") -gt $max_name_width ]]; then
             display_name="${name:0:$max_name_width}..."
         fi
         
-        # Format type with color
         local type_colored
         if [[ "$type" == "lxc" ]]; then
             type_colored="${ACCENT}LXC${RESET}"
@@ -327,7 +279,6 @@ list_containers() {
             type_colored="${SECONDARY}VM${RESET}"
         fi
         
-        # Display row
         printf "%s %s %s %s %s %s %s\n" \
             "$(pad_string "${BOLD}$vmid${RESET}" "${col_widths[0]}")" \
             "$(pad_string "$display_name" "${col_widths[1]}")" \
@@ -339,7 +290,6 @@ list_containers() {
             
     done <<< "$containers"
     
-    # Show fzf tip if available
     if check_fzf; then
         echo ""
         print_info "💡 Use '$(basename "$0") list --fzf' or '$(basename "$0") fzf' for interactive filtering"
@@ -348,23 +298,17 @@ list_containers() {
     echo ""
 }
 
-# ============================================================================
-# FZF INTEGRATION
-# ============================================================================
-
 list_with_fzf() {
     local containers="$1"
     shift
     local -a col_widths=("$@")
     
-    # Prepare data for fzf (without colors for clean filtering)
     local fzf_data=""
     local -a container_info=()
     
     while IFS='|' read -r vmid name status type maxmem maxdisk; do
         [[ -z "$vmid" ]] && continue
         
-        # Get metrics
         local metrics
         metrics=$(get_container_metrics "$vmid" "$type")
         IFS='|' read -r cpu_float mem_used mem_max disk_used disk_max <<< "$metrics"
@@ -380,14 +324,12 @@ list_with_fzf() {
         local disk_free_formatted
         disk_free_formatted=$(format_bytes "$disk_free")
         
-        # Truncate name for display
         local display_name="$name"
         local max_name_width=$((col_widths[1] - 3))
         if [[ ${#name} -gt $max_name_width ]]; then
             display_name="${name:0:$max_name_width}..."
         fi
         
-        # Format for fzf (clean, no colors)
         local fzf_line
         printf -v fzf_line "%-6s %-20s %-12s %-6s %8s %8s %12s" \
             "$vmid" "$display_name" "$status" "$type" "${cpu_percent}%" "${mem_percent}%" "$disk_free_formatted"
@@ -396,7 +338,6 @@ list_with_fzf() {
         container_info+=("$vmid|$name|$status|$type")
     done <<< "$containers"
     
-    # fzf options with custom header and preview
     local fzf_header="🔍 Filter containers/VMs | Enter: Shell | Ctrl-C: Exit | Tab: Multi-select"
     
     local selected
@@ -422,7 +363,6 @@ list_with_fzf() {
         return
     fi
     
-    # Process selections
     local -a selected_ids=()
     while IFS= read -r line; do
         local vmid
@@ -431,7 +371,6 @@ list_with_fzf() {
     done <<< "$selected"
     
     if [[ ${#selected_ids[@]} -eq 1 ]]; then
-        # Single selection - offer actions
         local vmid="${selected_ids[0]}"
         print_info "Selected: $vmid"
         echo ""
@@ -450,7 +389,6 @@ list_with_fzf() {
             *) print_error "Invalid choice" ;;
         esac
     else
-        # Multiple selections - show summary
         print_success "Selected ${#selected_ids[@]} containers:"
         for vmid in "${selected_ids[@]}"; do
             echo -e "  ${ACCENT}●${RESET} $vmid"
@@ -460,11 +398,9 @@ list_with_fzf() {
     fi
 }
 
-# Show detailed information about a specific container
 show_container_details() {
     local vmid="$1"
     
-    # Find container info
     local containers
     containers=$(get_container_list)
     local found_name="" found_status="" found_type=""
@@ -491,7 +427,6 @@ show_container_details() {
     echo -e "  Status: $(colorize_status "$found_status")"
     echo ""
     
-    # Get detailed metrics
     local metrics
     metrics=$(get_container_metrics "$vmid" "$found_type")
     IFS='|' read -r cpu_float mem_used mem_max disk_used disk_max <<< "$metrics"
@@ -510,11 +445,9 @@ show_container_details() {
     echo ""
 }
 
-# Direct docker-compose search for fzf integration
 find_docker_compose_direct() {
     local vmid="$1"
     
-    # Find container info
     local containers
     containers=$(get_container_list)
     local found_name="" found_status="" found_type=""
@@ -565,7 +498,6 @@ shell_access() {
     if [[ -z "$target_id" ]]; then
         print_header "Select Container/VM for Shell Access"
         
-        # Show numbered list
         local containers
         containers=$(get_container_list)
         
@@ -583,7 +515,6 @@ shell_access() {
         while IFS='|' read -r vmid name status type maxmem maxdisk; do
             [[ -z "$vmid" ]] && continue
             
-            # Truncate name for display
             local display_name
             if [[ ${#name} -gt 18 ]]; then
                 display_name="${name:0:15}..."
@@ -612,7 +543,6 @@ shell_access() {
         echo ""
         read -p "$(echo -e "${PRIMARY}Enter selection (1-$((counter-1))) or VMID: ${RESET}")" selection
         
-        # Check if it's a number (menu selection) or VMID
         if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 ]] && [[ $selection -le ${#options[@]} ]]; then
             IFS='|' read -r vmid type name <<< "${options[$((selection-1))]}"
             target_id="$vmid"
@@ -621,7 +551,6 @@ shell_access() {
         fi
     fi
     
-    # Find the container/VM details
     local containers
     containers=$(get_container_list)
     local found_type=""
@@ -652,7 +581,6 @@ shell_access() {
 find_docker_compose() {
     print_header "Find Docker Compose Files"
     
-    # Show selection menu
     local containers
     containers=$(get_container_list)
     
@@ -670,7 +598,6 @@ find_docker_compose() {
     while IFS='|' read -r vmid name status type maxmem maxdisk; do
         [[ -z "$vmid" ]] && continue
         
-        # Only show running containers for file search
         [[ "$status" != "running" ]] && continue
         
         local display_name
@@ -716,7 +643,6 @@ find_docker_compose() {
     print_info "Searching for docker-compose files in $type $vmid ($name)..."
     print_separator
     
-    # Optimized find command - exclude system directories for performance
     local search_cmd="find / -type f \\( -name 'docker-compose.yml' -o -name 'docker-compose.yaml' \\) \
         -not -path '/proc/*' -not -path '/sys/*' -not -path '/dev/*' \
         -not -path '/run/*' -not -path '/tmp/*' 2>/dev/null || true"
@@ -725,7 +651,6 @@ find_docker_compose() {
     if [[ "$type" == "lxc" ]]; then
         results=$(pct exec "$vmid" -- bash -c "$search_cmd")
     else
-        # For VMs, we need to use qm terminal or SSH - this is more complex
         print_warning "Direct file search in VMs requires manual shell access"
         print_info "Use 'shell' command first, then run: $search_cmd"
         return 0
@@ -852,10 +777,6 @@ show_interactive_menu() {
     done
 }
 
-# ============================================================================
-# MAIN EXECUTION
-# ============================================================================
-
 main() {
     check_permissions
     
@@ -899,5 +820,4 @@ main() {
     esac
 }
 
-# Run main function with all arguments
 main "$@"

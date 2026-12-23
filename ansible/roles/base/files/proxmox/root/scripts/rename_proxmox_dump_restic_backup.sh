@@ -1,17 +1,12 @@
 #!/bin/bash
 
-# This script are used to rename the proxmox dump images into their machine-name without date & timestamp.
-
-# Set changelog filename and location so that it gets synced by restic for future reference.
 log_id="__backup.changelog"
 dump_location="/mnt/storage/backups/proxmox/dump"
 log="${dump_location}/${log_id}"
 
 [[ -f "${log}" ]] || touch "${log}"
 
-# Extract the date in the desired format
 echo "$(date '+%d %b %Y')" > "${log}"
-# Extract the time in the desired format
 echo "$(date '+%r %z')" >> "${log}"
 
 cd "${dump_location}"

@@ -1,7 +1,3 @@
-# OS basics on the host and inside each container Ansible can run in, adopted as found.
-# Not managed: users, and SSH keys other than Ansible's own login key. One-off fixes (e.g.
-# removing a stale key) run once as ad-hoc commands; this role only declares the state to keep.
-
 # ponytail: not the apt module; Ansible's Python on the 20.04 containers (3.9, deadsnakes)
 # has no apt bindings. Only a new container lacks these.
 - name: Tools the tasks below use # noqa: command-instead-of-module
@@ -41,13 +37,11 @@
     - PermitRootLogin prohibit-password
   notify: Restart sshd
 
-# Ansible reaches containers over SSH (inventory `containers`), so root needs the admin key.
-# Not on the host: its authorized_keys is Proxmox's symlink into /etc/pve/priv, and the
-# key is already there.
+# Not on the host: its authorized_keys is Proxmox's symlink into /etc/pve/priv.
 - name: Ansible's login key
   when: inventory_hostname in groups.containers
   block:
-    # sshd's StrictModes ignores the key if root's home is group- or world-writable (118 had 775).
+    # sshd's StrictModes ignores the key if root's home is group- or world-writable.
     - name: Root's home is not writable by others
       ansible.builtin.file:
         path: /root
@@ -61,8 +55,6 @@
         group: root
         mode: "0700"
 
-    # Matched by the key itself, so a copy with another comment is replaced, not duplicated.
-    # Other keys in the file are left alone.
     - name: Root's authorized_keys has it
       ansible.builtin.lineinfile:
         path: /root/.ssh/authorized_keys
@@ -83,8 +75,7 @@
         mode: "0600"
       when: inventory_hostname != 'control'
 
-# Scripts are mirrored under files/common/ (every machine) and files/<machine>/, by
-# their path from /. Content only: existing files keep their modes (0600 or 0644).
+# No mode on purpose: existing files keep theirs (0600 or 0644).
 - name: Scripts every machine has # noqa: risky-file-permissions
   ansible.builtin.copy:
     src: common/
@@ -96,9 +87,7 @@
     dest: /
   when: (role_path ~ '/files/' ~ inventory_hostname) is directory
 
-# A file holding a secret is kept whole, base64-encoded (so Jinja never parses it), in
-# the machine's secrets.sops.yml as secret_files_b64: [{key: path, value: content, mode, owner}, ...]
-# (mode and owner optional), so the paths are encrypted too. Without them a file that exists keeps its own.
+# Base64 so Jinja never parses the file's content.
 - name: Folders of the files that hold a secret # noqa: risky-file-permissions
   ansible.builtin.file:
     path: "{{ item }}"
@@ -115,9 +104,7 @@
   no_log: true
   diff: false
 
-# Whole crontabs per user: files/crontabs/<machine>/<user>, or secret_crontabs_b64 in the
-# machine's secrets.sops.yml when one holds a secret. The cron module can't adopt a job
-# that lacks its "#Ansible:" marker; it would add a second copy of it.
+# Not the cron module: it would duplicate a job that lacks its "#Ansible:" marker.
 - name: Crontabs
   no_log: true # a crontab can hold a ping URL
   vars:
@@ -131,7 +118,7 @@
         base_crontab: "{{ base_secret_crontabs[item] | b64decode if item in base_secret_crontabs
           else lookup('file', base_crontab_dir ~ '/' ~ item) }}"
       register: base_crontabs
-      check_mode: false # read-only
+      check_mode: false
       changed_when: base_crontabs.stdout | trim != base_crontab | trim
       failed_when: base_crontabs.rc != 0 and 'no crontab' not in base_crontabs.stderr
 
@@ -146,8 +133,7 @@
       when: not ansible_check_mode
       changed_when: true
 
-# journald keeps its journal on disk only if this folder exists; without it the journal lives in
-# /run, and the telemetry agent (stacks/monitoring, modules/journal.alloy) reads nothing.
+# Without this folder the journal stays in /run and the telemetry agent reads nothing.
 - name: The journal is kept on disk
   ansible.builtin.file:
     path: /var/log/journal
@@ -157,15 +143,13 @@
     mode: "2755"
   notify: Flush the journal to disk
 
-# Installed once; after that its version is left alone (apt upgrades it).
 - name: Docker
   ansible.builtin.shell: set -o pipefail && curl -fsSL https://get.docker.com | sh
   args:
     creates: /usr/bin/docker
     executable: /bin/bash
 
-# ipmitool pulls in openipmi, whose init script can't load IPMI drivers in a container: it only
-# ever fails, which SystemdUnitFailed reports. Masked on every container, installed or not.
+# openipmi (pulled in by ipmitool) always fails in a container and trips SystemdUnitFailed.
 - name: No IPMI driver service in containers
   when: inventory_hostname in groups.containers
   block:

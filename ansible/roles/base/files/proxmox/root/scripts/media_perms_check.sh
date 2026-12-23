@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Report-only check that data/media and data/downloads stay group 101000 (gid 1000 in the
-# unprivileged app containers), group-writable and never world-writable. Replaces the old
-# `chmod 777 -R` cron: it changes nothing, logs what drifted and exits 1 so the cron's
-# healthcheck ping fails. Walks the raw disks, so it also sees what mergerfs placed anywhere.
-# Run: bash /root/scripts/media_perms_check.sh
+# Report-only (exit 1 fails the cron healthcheck); 101000 is gid 1000 in the unprivileged app containers.
 set -u
 log=/var/log/media-perms-check.log
 out=$(find /mnt/disk[0-9]*/data/media /mnt/disk[0-9]*/data/downloads ! -type l \
