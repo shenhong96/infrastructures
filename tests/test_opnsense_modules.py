@@ -15,7 +15,7 @@ OPN = ROOT / "opnsense"
 PLAYBOOK = OPN / ".venv/bin/ansible-playbook"
 FIXTURE = json.loads((ROOT / "tests/fixtures/opnsense-api.json").read_text())
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from opnsense_fake_api import FakeApi, make_tls  # noqa: E402
+from opnsense_fake_api import RELOADS, FakeApi, make_tls  # noqa: E402
 
 READY = PLAYBOOK.exists() and (OPN / "collections/ansible_collections/oxlorg/opnsense").is_dir() and all(
     shutil.which(t) for t in ("sops", "age-keygen", "openssl"))
@@ -23,6 +23,16 @@ READY = PLAYBOOK.exists() and (OPN / "collections/ansible_collections/oxlorg/opn
 
 def example(area):
     return json.loads((OPN / f"examples/{area}.json").read_text())
+
+
+CHANGES = {
+    "aliases": lambda d: d["aliases"][0]["content"].append("198.51.100.0/25"),
+    "unbound_hosts": lambda d: d["hosts"][0].update(description="changed"),
+    "wireguard": lambda d: d["peers"][0].update(keepalive=30),
+    "monit": lambda d: d["services"][1].update(start=d["services"][1]["start"] + "\necho ${HOSTNAME:-x} | cat"),
+}
+RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/api/unbound/service/reconfigure",
+             "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure"}
 
 
 @unittest.skipUnless(READY, "needs opnsense/.venv, opnsense/collections, sops, age-keygen and openssl")
@@ -56,7 +66,7 @@ class Modules(unittest.TestCase):
         self.api.fixture = json.loads(json.dumps(FIXTURE))
         self.api.requests.clear()
         self.api.fail_writes = self.api.redirect = False
-        self.api.reload_reply = (200, {"status": "ok"})
+        self.api.reload_reply = None
         self.api.errors.clear()
         for area in ("aliases", "unbound_hosts", "wireguard", "monit"):
             self.seal(area, example(area))
@@ -71,7 +81,7 @@ class Modules(unittest.TestCase):
                              capture_output=True, text=True, timeout=300)
         text = out.stdout + out.stderr
         self.assertEqual(self.api.errors, [], "a module called the API in a way the fake doesn't know")
-        for marker in ("NOT-REAL", "FAKE-SMTP", "FAKE-API-SECRET", "FAKE-API-KEY"):
+        for marker in ("NOT-REAL", "FAKE-SMTP", "FAKE-API-SECRET", "FAKE-API-KEY", "FAKE-COND-TOKEN"):
             self.assertNotIn(marker, text, "a secret reached the output")
         self.assertNotIn("PUT ", text, "a module was staged on disk: pipelining is off")
         return out.returncode, text
@@ -131,23 +141,48 @@ class Modules(unittest.TestCase):
         self.assertIn(("POST", "/api/wireguard/service/reconfigure"), self.api.writes())
 
     def converge(self, area, *extra):
-        """Apply once (one reload), then a check finds nothing left to change."""
+        """Apply once (one reload), then a check finds nothing left to change; returns the apply's writes."""
         code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", *extra)
         self.assertEqual(code, 0, text[-2500:])
         self.assertEqual(len(self.api.reloads()), 1, self.api.writes())
+        writes = self.api.writes()
         self.api.requests.clear()
         code, text = self.play("check.yml", "-e", f"opnsense_area={area}")
         self.assertEqual((code, self.recap(text)["changed"]), (0, "0"), text[-2500:])
         self.assertEqual(self.api.writes(), [])
+        return writes
+
+    def test_removing_the_last_link_to_a_router_only_instance_is_written(self):
+        doc = example("wireguard")
+        doc["servers"] = []
+        doc["peers"][1].update(servers=[], unlink_servers=["ExampleWG"])
+        self.seal("wireguard", doc)
+        writes = self.converge("wireguard", "-e", "confirm_wireguard=yes")
+        self.assertEqual([re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes],
+                         ["/api/wireguard/client/set_client", "/api/wireguard/service/reconfigure"])
+        srv = next(iter(self.api.fixture["/api/wireguard/server/get"]["server"]["servers"]["server"].values()))
+        self.assertEqual(sorted(o["value"] for o in srv["peers"].values() if o["selected"]), ["example-peer-a"])
+
+    def test_enabling_and_disabling_go_through_the_toggle_routes(self):
+        flips = {"aliases": (("aliases",), ["/api/firewall/alias/toggleItem"]),
+                 "unbound_hosts": (("hosts",), ["/api/unbound/settings/toggle_host_override"]),
+                 "wireguard": (("peers", "servers"), ["/api/wireguard/client/toggle_client",
+                                                      "/api/wireguard/server/toggle_server"]),
+                 "monit": (("services", "alerts"), ["/api/monit/settings/toggle_alert",
+                                                    "/api/monit/settings/toggle_service"])}
+        for area, (sections, toggles) in flips.items():
+            with self.subTest(area):
+                doc = example(area)
+                for _ in range(2):
+                    for name in sections:
+                        doc[name][0]["enabled"] = not doc[name][0]["enabled"]
+                    self.seal(area, doc)
+                    self.api.requests.clear()
+                    writes = self.converge(area, "-e", "confirm_wireguard=yes")
+                    self.assertEqual(sorted(p.rsplit("/", 1)[0] for _, p in writes if p not in RELOADS), toggles)
 
     def test_every_area_converges_after_a_change(self):
-        changes = {
-            "aliases": lambda d: d["aliases"][0]["content"].append("198.51.100.0/25"),
-            "unbound_hosts": lambda d: d["hosts"][0].update(description="changed"),
-            "wireguard": lambda d: d["peers"][0].update(keepalive=30),
-            "monit": lambda d: d["services"][1].update(start=d["services"][1]["start"] + "\necho ${HOSTNAME:-x} | cat"),
-        }
-        for area, change in changes.items():
+        for area, change in CHANGES.items():
             with self.subTest(area):
                 self.api.requests.clear()
                 doc = example(area)
@@ -202,23 +237,43 @@ class Modules(unittest.TestCase):
         self.assertIn("ANSIBLE_DEBUG", text)
         self.assertEqual(self.api.requests, [])
 
-    def test_a_failed_reload_is_recovered_with_reload_only(self):
-        for reply in ((500, {"status": "failed"}), (200, {"status": "failed", "detail": "FAKE-API-SECRET-ECHO"})):
-            with self.subTest(reply):
-                self.setUp()
-                doc = example("aliases")
-                doc["aliases"][0]["content"].append("198.51.100.0/25")
-                self.seal("aliases", doc)
-                self.api.reload_reply = reply
-                code, text = self.play("apply.yml", "-e", "opnsense_area=aliases")
-                self.assertNotEqual(code, 0)
-                self.assertIn("didn't answer status ok", text)
-                self.assertTrue(any("set_item" in p for _, p in self.api.writes()))
-                self.api.reload_reply = (200, {"status": "ok"})
-                self.api.requests.clear()
-                code, text = self.play("apply.yml", "-e", "opnsense_area=aliases", "-e", "reload_only=yes")
-                self.assertEqual(code, 0, text[-1500:])
-                self.assertEqual(self.api.writes(), [("POST", "/api/firewall/alias/reconfigure")])
+    def test_a_failed_or_wrong_reload_answer_is_recovered_with_reload_only(self):
+        for area, change in CHANGES.items():
+            key = RELOADS[RELOAD_OF[area]]
+            other = "status" if key == "result" else "result"
+            for reply in ((500, {key: "failed"}), (200, {key: "failed", "detail": "FAKE-API-SECRET-ECHO"}),
+                          (200, {other: "ok"})):
+                with self.subTest(f"{area}: {reply}"):
+                    self.setUp()
+                    doc = example(area)
+                    change(doc)
+                    self.seal(area, doc)
+                    self.api.reload_reply = reply
+                    code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"didn't answer {key} ok", text)
+                    self.assertTrue(any("/set_" in p for _, p in self.api.writes()))
+                    self.api.reload_reply = None
+                    self.api.requests.clear()
+                    code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "reload_only=yes",
+                                           "-e", "confirm_wireguard=yes")
+                    self.assertEqual(code, 0, text[-1500:])
+                    self.assertEqual(self.api.writes(), [("POST", RELOAD_OF[area])])
+
+    def test_a_monit_condition_never_reaches_the_output(self):
+        doc = example("monit")
+        doc["tests"][0]["condition"] = 'failed port 443 protocol https request "/health?token=FAKE-COND-TOKEN-1"'
+        self.seal("monit", doc)
+        out = subprocess.run([sys.executable, str(OPN / "tools/state.py"), "diff", "monit"], env=self.env,
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertIn(f"tests: {doc['tests'][0]['name']}: condition: (changed; value not shown)", out.stdout)
+        self.assertNotIn("FAKE-COND-TOKEN", out.stdout + out.stderr)
+        code, text = self.play("check.yml", "-e", "opnsense_area=monit")
+        self.assertEqual(code, 0, text[-1500:])
+        self.assertIn("condition: (changed; value not shown)", text)
+        writes = self.converge("monit", "-e", "confirm_wireguard=yes")
+        self.assertIn(("POST", "/api/monit/settings/set_test"), [(m, p.rsplit("/", 1)[0]) for m, p in writes])
 
     def test_a_truncated_answer_stops_the_check(self):
         srv = next(iter(self.api.fixture["/api/wireguard/server/get"]["server"]["servers"]["server"].values()))

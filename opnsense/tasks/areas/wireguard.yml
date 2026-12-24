@@ -16,6 +16,7 @@
     port: "{{ item.port }}"
     keepalive: "{{ item.keepalive }}"
     servers: "{{ item.servers | intersect(opnsense_plan.servers) }}"
+    link_servers: true
     reload: false
   loop: "{{ opnsense_desired.peers }}"
   register: opnsense_wireguard_peers
@@ -83,9 +84,9 @@
   ansible.builtin.assert:
     that: >-
       opnsense_reloaded is skipped
-      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+      or (opnsense_reloaded.response.result | default('') | string | trim | lower) == 'ok'
     fail_msg: >-
-      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      the reload failed on the router, or didn't answer result ok. Ansible would print the module's message
       even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
       re-run with -e reload_only=yes.
     quiet: true

@@ -26,7 +26,7 @@ ALIAS_TYPES = {"host", "network", "port", "url", "urltable", "urljson", "geoip",
                "dynipv6host"}
 URL_TYPES = {"url", "urltable", "urljson"}
 SECRET_FIELDS = {"private_key", "psk"}
-HIDDEN_VALUES = {("monit", "services"): {"path", "start", "stop"}, ("monit", "tests"): {"path"}}
+HIDDEN_VALUES = {("monit", "services"): {"path", "start", "stop"}, ("monit", "tests"): {"path", "condition"}}
 CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
 SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
 BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on"}
@@ -166,12 +166,13 @@ def monit_alert(raw):
             "description": raw.get("description", "")}
 
 
-def section(path, entries, normalize, key, required, optional=(), raw="", bools="", numbers=""):
-    """raw, bools, numbers: the API's fields every live entry must have, since a missing one reads as off, blank or
-    unlinked; bools must be "0" or "1", numbers digits or blank."""
+def section(path, entries, normalize, key, required, optional=(), strings="", maps="", bools="", numbers=""):
+    """The API's fields every live entry must have, since a missing or null one reads as off, blank or unlinked:
+    strings are strings, maps option maps (each option a value and a selected 0 or 1), bools "0" or "1", numbers
+    digits or blank."""
     return {"path": path, "entries": entries, "normalize": normalize, "key": key,
-            "required": set(required.split()), "optional": set(optional), "raw": tuple(raw.split()),
-            "bools": tuple(bools.split()), "numbers": tuple(numbers.split())}
+            "required": set(required.split()), "optional": set(optional), "strings": tuple(strings.split()),
+            "maps": tuple(maps.split()), "bools": tuple(bools.split()), "numbers": tuple(numbers.split())}
 
 
 # Sections in apply order: what a later one references must exist first.
@@ -180,35 +181,35 @@ AREAS = {
         "/api/firewall/alias/get", ("alias", "aliases", "alias"), alias, ("name",),
         "name type content description categories statistics enabled",
         ("updatefreq_days", "path_expression", "interface"),
-        "name type content description categories authtype password updatefreq path_expression interface",
+        "name description password updatefreq path_expression", "type content categories authtype interface",
         "counters enabled")},
     "unbound_hosts": {"hosts": section(
         "/api/unbound/settings/get", ("unbound", "hosts", "host"), unbound_host, ("hostname", "domain", "record_type"),
         "hostname domain record_type value description add_ptr enabled", ("prio",),
-        "hostname domain rr server mx description", "addptr enabled", "mxprio")},
+        "hostname domain server mx description", "rr", "addptr enabled", "mxprio")},
     "wireguard": {
         "peers": section(
             "/api/wireguard/client/get", ("client", "clients", "client"), wg_peer, ("name",),
             "name enabled public_key allowed_ips server port keepalive servers", ("psk", "unlink_servers"),
-            "name pubkey psk tunneladdress serveraddress servers", "enabled", "serverport keepalive"),
+            "name pubkey psk serveraddress", "tunneladdress servers", "enabled", "serverport keepalive"),
         "servers": section(
             "/api/wireguard/server/get", ("server", "servers", "server"), wg_server, ("name",),
             "name enabled public_key private_key port mtu dns_servers allowed_ips disable_routes gateway peers",
-            ("unlink_peers",), "name pubkey privkey dns tunneladdress gateway peers carp_depend_on",
+            ("unlink_peers",), "name pubkey privkey gateway", "dns tunneladdress peers carp_depend_on",
             "enabled disableroutes", "port mtu"),
     },
     "monit": {
         "tests": section("/api/monit/settings/get", ("monit", "test"), monit_test, ("name",),
-                         "name type condition action path", (), "name type condition action path"),
+                         "name type condition action path", (), "name condition path", "type action"),
         "services": section(
             "/api/monit/settings/get", ("monit", "service"), monit_service, ("name",),
             "name enabled type service_timeout interface tests depends pidfile match path address start stop "
             "polltime description", (),
-            "name type interface tests depends pidfile match path address start stop polltime description", "enabled",
-            "timeout"),
+            "name pidfile match path address start stop polltime description", "type interface tests depends",
+            "enabled", "timeout"),
         "alerts": section("/api/monit/settings/get", ("monit", "alert"), monit_alert, ("recipient",),
                           "recipient enabled not_on events format reminder description", (),
-                          "recipient events format description", "enabled noton", "reminder"),
+                          "recipient format description", "events", "enabled noton", "reminder"),
     },
 }
 
@@ -217,6 +218,13 @@ def sort_key(area, name, spec):
     if (area, name) == ("aliases", "aliases"):
         return lambda i: (i["type"] == "networkgroup", i["name"])
     return lambda i: tuple(str(i[k]) for k in spec["key"])
+
+
+def option_map(v):
+    """PHP sends an empty map as []."""
+    return v == [] or isinstance(v, dict) and all(
+        isinstance(o, dict) and isinstance(o.get("value"), str) and str(o.get("selected")) in ("0", "1")
+        for o in v.values())
 
 
 def live_entries(area, name, responses):
@@ -241,9 +249,11 @@ def live_entries(area, name, responses):
             sys.exit(f"{where}: an entry's key is not a UUID")
         if flag(raw.get("is_automatic")):
             continue
-        if missing := [f for f in spec["raw"] + spec["bools"] + spec["numbers"] if f not in raw]:
+        if missing := [f for f in spec["strings"] + spec["maps"] + spec["bools"] + spec["numbers"] if f not in raw]:
             sys.exit(f"{where}: entry {uuid} has no {', '.join(missing)}; nothing written")
-        if bad := [f for f in spec["bools"] if raw[f] not in ("0", "1")] + [
+        if bad := [f for f in spec["strings"] if not isinstance(raw[f], str)] + [
+                f for f in spec["maps"] if not option_map(raw[f])] + [
+                f for f in spec["bools"] if raw[f] not in ("0", "1")] + [
                 f for f in spec["numbers"] if not (isinstance(raw[f], str) and re.fullmatch(r"[0-9]*", raw[f]))]:
             sys.exit(f"{where}: entry {uuid} has a malformed {', '.join(bad)}; nothing written")
         out[uuid] = raw
@@ -642,9 +652,10 @@ def main(argv=None):
     if a.cmd == "reseal":
         text = sys.stdin.read()
         try:
-            json.loads(text)
+            doc = json.loads(text)
         except ValueError:
             sys.exit("STOP: not JSON, nothing written")
+        check(a.area, doc)
         return encrypt(export_target(a.area), text)
     if a.cmd == "diff":
         try:

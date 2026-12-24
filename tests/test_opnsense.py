@@ -144,6 +144,34 @@ class Normalize(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertIn("malformed", err)
 
+    def test_a_null_value_or_a_malformed_selection_is_refused(self):
+        peer, srv = "3b8e0c2a-0000-4000-8000-000000000001", "/api/wireguard/server/get"
+        cases = (("client", "psk", None), ("client", "pubkey", None), ("client", "psk", 1), ("server", "privkey", None),
+                 ("server", "pubkey", ["x"]), ("client", "servers", ""), ("client", "servers", None),
+                 ("client", "servers", {"x": "ExampleWG"}), ("client", "servers", {"x": {"value": "ExampleWG"}}),
+                 ("client", "servers", {"x": {"value": "ExampleWG", "selected": "yes"}}),
+                 ("client", "servers", {"x": {"value": None, "selected": 1}}), ("server", "peers", {"x": None}))
+        for kind, field, value in cases:
+            with self.subTest(f"{kind}.{field}={value!r}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                if kind == "client":
+                    fx["/api/wireguard/client/get"]["client"]["clients"]["client"][peer][field] = value
+                else:
+                    next(iter(fx[srv]["server"]["servers"]["server"].values()))[field] = value
+                code, out, err = quiet(state.normalize, "wireguard", fx)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"malformed {field}", err)
+                self.assertNotIn("NOT-REAL", out + err)
+        for field in ("tests", "depends"):
+            with self.subTest(f"monit.{field}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))[field] = {"x": {"selected": 1}}
+                self.assertIn(f"malformed {field}", quiet(state.normalize, "monit", fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        fx["/api/wireguard/client/get"]["client"]["clients"]["client"][peer]["servers"] = []
+        self.assertEqual(norm("wireguard", fx)["peers"][0]["servers"], [], "PHP sends an empty map as []")
+        self.assertNotIn("psk", norm("wireguard")["peers"][1], "an empty PSK is no PSK")
+
     def test_a_url_with_a_login_or_token_is_never_exported(self):
         fx = json.loads(json.dumps(FIXTURE))
         entries = fx["/api/firewall/alias/get"]["alias"]["aliases"]["alias"]
@@ -385,6 +413,10 @@ class Export(unittest.TestCase):
         want["services"][1]["start"] = "/bin/sh -c 'curl -H \"X-Api: FAKE-TOKEN-456\" https://example.com'"
         lines = state.diff("monit", norm("monit"), want)
         self.assertEqual(lines, ["services: example_disk_check: start: (changed; value not shown)"])
+        want = example("monit")
+        want["tests"][0]["condition"] = 'failed port 443 protocol https request "/x?token=FAKE-TOKEN-321"'
+        lines = state.diff("monit", norm("monit"), want)
+        self.assertEqual(lines, [f"tests: {want['tests'][0]['name']}: condition: (changed; value not shown)"])
         live = example("aliases")
         live["aliases"][0].update(type="url", content=["https://feed.example.com/a.txt"])
         want = json.loads(json.dumps(live))
@@ -528,7 +560,16 @@ class Blobs(unittest.TestCase):
             blob.write_text(good)
             with mock.patch("sys.stdin", io.StringIO("not json")):
                 self.assertIn("not JSON", quiet(state.main, ["reseal", "aliases"])[2])
+            bad = example("aliases")
+            bad["aliases"][0].pop("type")
+            for text in ("{}", "[]", json.dumps(example("monit")), json.dumps(bad)):
+                with self.subTest(text[:40]), mock.patch("sys.stdin", io.StringIO(text)):
+                    self.assertNotEqual(quiet(state.main, ["reseal", "aliases"])[0], 0)
             self.assertEqual(blob.read_text(), good)
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(example("aliases")))), \
+                    mock.patch.object(state, "encrypt") as enc:
+                self.assertEqual(quiet(state.main, ["reseal", "aliases"])[0], 0)
+            enc.assert_called_once_with(here / "state/aliases.sops.yaml", json.dumps(example("aliases")))
 
     def test_export_goes_only_into_opnsense_state(self):
         here = self.tmp / "opnsense"
@@ -573,6 +614,29 @@ class Encrypt(unittest.TestCase):
 
 
 class Invariants(unittest.TestCase):
+    def test_edit_state_takes_only_the_canonical_path(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        here = tmp / "opnsense"
+        (here / "tools").mkdir(parents=True)
+        (here / "state/sub").mkdir(parents=True)
+        shutil.copy(OPN / "tools/edit-state", here / "tools/edit-state")
+        for f in ("state/wireguard.sops.yaml", "state/sub/wireguard.sops.yaml", "state/Wireguard.sops.yaml"):
+            (here / f).write_text("x")
+        (here / "state/aliases.sops.yaml").symlink_to(here / "state/wireguard.sops.yaml")
+        for cwd, args in ((here, ["state/sub/wireguard.sops.yaml"]), (here, ["./state/wireguard.sops.yaml"]),
+                          (here, ["state/sub/../wireguard.sops.yaml"]), (here, [str(here / "state/wireguard.sops.yaml")]),
+                          (here, ["state/Wireguard.sops.yaml"]), (here, ["state/aliases.sops.yaml"]),
+                          (here, ["state/wireguard.sops.yaml", "state/wireguard.sops.yaml"]),
+                          (tmp, ["opnsense/state/wireguard.sops.yaml"]), (here / "state", ["sub/wireguard.sops.yaml"])):
+            with self.subTest(f"{cwd.name}: {args}"):
+                out = subprocess.run(["bash", str(here / "tools/edit-state"), *args], cwd=cwd, capture_output=True,
+                                     text=True)
+                self.assertEqual(out.returncode, 2, out.stderr)
+        out = subprocess.run(["bash", str(here / "tools/edit-state"), "state/wireguard.sops.yaml"], cwd=here,
+                             capture_output=True, text=True)
+        self.assertIn("needs opnsense/.venv", out.stderr, "the canonical path gets past the path check")
+
     def test_area_files_match_the_tool(self):
         self.assertEqual({p.stem for p in (OPN / "tasks/areas").glob("*.yml")}, set(state.AREAS))
         self.assertEqual({p.stem for p in (OPN / "examples").glob("*.json")}, set(state.AREAS))
@@ -608,7 +672,9 @@ class Invariants(unittest.TestCase):
                     self.assertIs(task.get("failed_when"), False, "Ansible prints a failed task's message despite no_log")
                     self.assertIn("ansible.builtin.assert", after, f"{task['name']}: its failure must stop the run")
                     if "oxlorg.opnsense.raw" in task:
-                        self.assertIn("response.status", after["ansible.builtin.assert"]["that"])
+                        key, other = ("result", "status") if f.stem == "wireguard" else ("status", "result")
+                        self.assertIn(f"response.{key} ", after["ansible.builtin.assert"]["that"])
+                        self.assertNotIn(f"response.{other}", after["ansible.builtin.assert"]["that"])
             for task in tasks:
                 with self.subTest(f"{f.name}: {task.get('name')}"):
                     self.assertTrue(task.get("name"))

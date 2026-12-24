@@ -39,8 +39,12 @@ SECTIONS = {
     "service": ("/api/monit/settings/get", ("monit", "service"), "service"),
     "alert": ("/api/monit/settings/get", ("monit", "alert"), "alert"),
 }
-RELOADS = {"/api/firewall/alias/reconfigure", "/api/unbound/service/reconfigure", "/api/wireguard/service/reconfigure",
-           "/api/monit/service/reconfigure"}
+# Each reconfigure's success key in OPNsense 26.7.11: WireGuard's controller answers result, the others status.
+RELOADS = {"/api/firewall/alias/reconfigure": "status", "/api/unbound/service/reconfigure": "status",
+           "/api/wireguard/service/reconfigure": "result", "/api/monit/service/reconfigure": "status"}
+TOGGLES = {"/api/firewall/alias/toggleItem": "item", "/api/unbound/settings/toggle_host_override": "host_override",
+           "/api/wireguard/client/toggle_client": "client", "/api/wireguard/server/toggle_server": "server",
+           "/api/monit/settings/toggle_service": "service", "/api/monit/settings/toggle_alert": "alert"}
 WRITE = re.compile(r"^/api/(\w+)/(\w+)/(add|set)_(\w+?)(?:/([0-9a-f-]{36}))?$")
 
 
@@ -56,7 +60,7 @@ class FakeApi:
     def __init__(self, cert, key):
         self.fixture, self.requests, self.errors = {}, [], []
         self.fail_writes = self.redirect = False
-        self.reload_reply = (200, {"status": "ok"})
+        self.reload_reply = None
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -94,9 +98,18 @@ class FakeApi:
                     rows = [{"uuid": u, **{k: flat(v) for k, v in c.items()}} for u, c in api.entries("client").items()]
                     return self.reply(200, {"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1})
                 if self.path in RELOADS:
-                    return self.reply(*api.reload_reply)
+                    return self.reply(*api.reload_reply or (200, {RELOADS[self.path]: "ok"}))
                 if api.fail_writes:
                     return self.reply(500, {"echo": body, "smtp": "FAKE-SMTP-PASSWORD"})
+                route, _, uuid = self.path.rpartition("/")
+                if route in TOGGLES:
+                    entry = api.entries(TOGGLES[route]).get(uuid)
+                    if entry is None:
+                        api.errors.append(f"POST {self.path}: no such entry")
+                        return self.reply(200, {"result": "failed"})
+                    entry["enabled"] = "0" if entry["enabled"] == "1" else "1"
+                    return self.reply(200, {"result": "Enabled" if entry["enabled"] == "1" else "Disabled",
+                                            "changed": True})
                 error, uuid = api.write(self.path, body)
                 if error:
                     api.errors.append(f"POST {self.path}: {error}")
