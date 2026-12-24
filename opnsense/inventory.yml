@@ -18,5 +18,6 @@ all:
       - aliases
       - unbound_hosts
       - unbound_aliases
+      - unbound_forwards
       - wireguard
       - monit

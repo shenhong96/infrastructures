@@ -33,7 +33,7 @@ LOCAL_FIELDS = {"unlink_peers", "unlink_servers"}
 HIDDEN_VALUES = {("monit", "services"): {"path", "match", "start", "stop"}, ("monit", "tests"): {"path", "condition"}}
 CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
 SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
-BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on"}
+BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on", "forward_tcp"}
 NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder"}
 LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
          "unlink_peers", "unlink_servers"}
@@ -41,7 +41,8 @@ NAMED = {"servers", "peers", "tests", "depends", "categories", "host"}
 AUTOMATIC = ("0", "1", "", 0, 1)
 PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): ("path",)}
 DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
-                     ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",)}
+                     ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",),
+                     ("unbound_forwards", "forwards"): ("port",), ("unbound_forwards", "dots"): ("port",)}
 FEED_FD = 3
 # The pinned collection's alias content checks (helper/alias.py validate_values and helper/validate.py), verbatim.
 COLLECTION_BUILTIN = re.compile(r"^(bogons|bogonsv6|sshlockout|virusprot|__wazuh_agent_drop|crowdsec_blocklists|"
@@ -49,6 +50,7 @@ COLLECTION_BUILTIN = re.compile(r"^(bogons|bogonsv6|sshlockout|virusprot|__wazuh
 MATCH_DOMAIN = re.compile(r"^(([a-zA-Z]{1})|([a-zA-Z]{1}[a-zA-Z]{1})|([a-zA-Z]{1}[0-9]{1})|([0-9]{1}[a-zA-Z]{1})|"
                           r"([a-zA-Z0-9][-_.a-zA-Z0-9]{0,61}[a-zA-Z0-9]))\."
                           r"([a-zA-Z]{2,13}|[a-zA-Z0-9-]{2,30}.[a-zA-Z]{2,3})$")
+MATCH_HOSTNAME = re.compile(r"^[a-zA-Z0-9-\.]{1,253}$")
 MIDDLE, LAST = r"(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5]))", r"(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))"
 MATCH_URL = re.compile(
     r"^(?:(?:https?|ftp)://)(?:\S+(?::\S*)?@)?(?:(?P<private_ip>(?:(?:10|127)" + MIDDLE + r"{2}" + LAST + r")|"
@@ -153,6 +155,112 @@ def module_domain(domain):
     return bool(MATCH_DOMAIN.match(domain if "." in domain else f"dummy.{domain}"))
 
 
+def dot_kind(raw):
+    """The collection reads both kinds from one list and needs both options in each entry's type."""
+    where = AREAS["unbound_forwards"]["forwards"]["path"]
+    kind = raw.get("type")
+    if (not isinstance(kind, dict) or not {"dot", "forward"} <= kind.keys()
+            or sum(flag(o["selected"]) for o in kind.values()) != 1 or selected(kind) not in ("dot", "forward")):
+        sys.exit(f"GET {where}: a query forward or DNS over TLS entry has a type the collection can't read; "
+                 "nothing written")
+    if any(isinstance(v, str) and collection_text(v) is None for v in raw.values()):
+        sys.exit(f"GET {where}: a query forward or DNS over TLS entry has digits the collection can't read as a "
+                 "number; fix it in the UI; nothing written")
+    return selected(kind)
+
+
+def unbound_forward(raw):
+    if dot_kind(raw) != "forward":
+        return None
+    return {"domain": raw.get("domain", ""), "target": raw.get("server", ""), "port": number(raw.get("port")),
+            "forward_tcp": flag(raw.get("forward_tcp_upstream")), "description": raw.get("description", ""),
+            "enabled": flag(raw.get("enabled"))}
+
+
+def unbound_dot(raw):
+    if dot_kind(raw) != "dot":
+        return None
+    return {"domain": raw.get("domain", ""), "target": raw.get("server", ""), "port": number(raw.get("port")),
+            "verify": raw.get("verify", ""), "enabled": flag(raw.get("enabled"))}
+
+
+def plain_ip(value, brackets=False):
+    """An address with no scope (whose text could be anything); brackets only around the whole of it."""
+    if brackets and value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return "%" not in value
+
+
+def forward_errors(name, item, live=False):
+    """The collection's own checks of one forward or DoT entry, which stop a module run, check mode included, and the
+    values it would never match or converge. Values are never echoed: a malformed one may hold anything."""
+    errors = []
+    if not plain_ip(item["target"]):
+        errors.append("target is not an IP address")
+    if item["domain"] and not (re.fullmatch(r"[A-Za-z0-9.-]+", item["domain"]) and module_domain(item["domain"])):
+        errors.append("the collection refuses its domain")
+    if live and item["port"] is None:
+        errors.append("blank port, and the module would send 53 instead")
+    if item["port"] is not None and not 1 <= item["port"] <= 65535:
+        errors.append("port must be 1 to 65535")
+    if name == "forwards" and len(item["description"]) > 255:
+        errors.append("description longer than 255 characters")
+    if name == "dots" and item["verify"] and not plain_ip(item["verify"], brackets=True) and not (
+            MATCH_DOMAIN.match(item["verify"]) and MATCH_HOSTNAME.match(item["verify"])):
+        errors.append("the collection refuses its verify name (an IP, or a hostname with a dot)")
+    if any(collection_text(item[f]) != item[f] for f in ("domain", "target", "verify", "description") if f in item):
+        errors.append("the collection would read a number in domain, target, verify or description as another "
+                      "number (leading zeros or other digits)")
+    return errors
+
+
+def finds(name, want, entry):
+    """Whether the collection, given `want`, would pick `entry`: by domain and target, or a DoT entry with no domain by
+    its target alone."""
+    return want["target"] == entry["target"] and (want["domain"] == entry["domain"]
+                                                  or name == "dots" and not want["domain"])
+
+
+def catch_all_clashes(dots, targets):
+    """Targets (of those given) that have a DoT entry with no domain and one with a domain: the collection would take
+    the first DoT entry of that target, whatever its domain."""
+    domains = {}
+    for d in dots:
+        domains.setdefault(d["target"], set()).add(d["domain"])
+    return sorted(t for t, ds in domains.items() if t in targets and "" in ds and len(ds) > 1)
+
+
+def automatic_dots(responses):
+    """{section: automatic entries}: the collection searches them too, so they are checked and matched, never
+    exported."""
+    entries = live_entries("unbound_forwards", "forwards", responses, automatic=True)
+    return {name: [i for raw in entries.values() if flag(raw.get("is_automatic"))
+                   and (i := spec["normalize"](raw)) is not None]
+            for name, spec in AREAS["unbound_forwards"].items()}
+
+
+def forward_live_checks(name, responses, entries, items):
+    where = f"GET {AREAS['unbound_forwards'][name]['path']}"
+    for uuid, raw in entries.items():
+        item = AREAS["unbound_forwards"][name]["normalize"](raw)
+        if item is not None and (errors := forward_errors(name, item, live=True)):
+            sys.exit(f"{where}: {name} entry {uuid}: {'; '.join(errors)}; fix it in the UI, then export again; "
+                     "nothing written")
+    automatic = automatic_dots(responses)[name]
+    for i in items:
+        if any(finds(name, i, a) for a in automatic):
+            sys.exit(f"{where}: {name} {i['domain']}/{i['target']}: the collection would find an automatic entry "
+                     "for it; change one in the UI, then export again; nothing written")
+    if name == "dots" and (clash := catch_all_clashes([*items, *automatic], {i["target"] for i in items})):
+        sys.exit(f"{where}: DNS over TLS to {', '.join(clash)} has an entry with no domain and one with a domain, and "
+                 "the collection finds the one with no domain by its target alone; keep one in the UI, then export "
+                 "again; nothing written")
+
+
 def wg_server(raw):
     if selected(raw.get("carp_depend_on")):
         sys.exit(f"instance {raw.get('name')} depends on a CARP VIP, which this tool doesn't manage")
@@ -222,6 +330,15 @@ AREAS = {
     "unbound_aliases": {"host_aliases": section(
         "/api/unbound/settings/get", ("unbound", "aliases", "alias"), unbound_alias, ("alias", "domain"),
         "alias domain target description enabled", (), "hostname domain description", "host", "enabled")},
+    "unbound_forwards": {
+        "forwards": section(
+            "/api/unbound/settings/get", ("unbound", "dots", "dot"), unbound_forward, ("domain", "target"),
+            "domain target port forward_tcp description enabled", (), "domain server description", "type",
+            "enabled forward_tcp_upstream", "port"),
+        "dots": section(
+            "/api/unbound/settings/get", ("unbound", "dots", "dot"), unbound_dot, ("domain", "target"),
+            "domain target port verify enabled", (), "domain server verify", "type", "enabled", "port"),
+    },
     "wireguard": {
         "peers": section(
             "/api/wireguard/client/get", ("client", "clients", "client"), wg_peer, ("name",),
@@ -375,9 +492,12 @@ def host_alias_targets(responses, items):
 def normalize(area, responses):
     doc = {"area": area}
     for name, spec in AREAS[area].items():
-        items = [i for i in map(spec["normalize"], live_entries(area, name, responses).values()) if i is not None]
+        entries = live_entries(area, name, responses)
+        items = [i for i in map(spec["normalize"], entries.values()) if i is not None]
         if area == "unbound_aliases":
             host_alias_targets(responses, items)
+        if area == "unbound_forwards":
+            forward_live_checks(name, responses, entries, items)
         if any(malformed(i) for i in items):
             sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
         seen = set()
@@ -523,7 +643,7 @@ def validate(area, doc, env=None):
     for name, spec in sections.items():
         if not isinstance(doc[name], list):
             return [f"{name}: not a list"]
-        seen = set()
+        seen = {}
         for n, item in enumerate(doc[name]):
             where = f"{name}[{n}]"
             if not isinstance(item, dict):
@@ -536,9 +656,11 @@ def validate(area, doc, env=None):
                 errors.append(f"{where}: malformed {', '.join(bad)}")
                 continue
             key = tuple(str(item.get(k)) for k in spec["key"])
-            if key in seen:
+            if key in seen and area == "unbound_forwards":
+                errors.append(f"{where}: same domain and target as {name}[{seen[key]}]")
+            elif key in seen:
                 errors.append(f"{where}: duplicate {'/'.join(spec['key'])} {'/'.join(key)}")
-            seen.add(key)
+            seen.setdefault(key, n)
             if area == "aliases":
                 alias_name = str(item.get("name", ""))
                 if (EXCLUDED_ALIAS.match(alias_name) or alias_name in BUILTIN_ALIASES
@@ -566,6 +688,8 @@ def validate(area, doc, env=None):
                                                  for f in ("alias", "domain", "description")):
                 errors.append(f"{where}: the collection would read a number in alias, domain or description as "
                               "another number (leading zeros or other digits)")
+            if area == "unbound_forwards" and not missing:
+                errors += [f"{where}: {e}" for e in forward_errors(name, item)]
             for field in DEFAULTED_NUMBERS.get((area, name), ()):
                 if field in item and item[field] is None:
                     errors.append(f"{where}: {field} is blank on the router, and the module would send its own "
@@ -578,6 +702,10 @@ def validate(area, doc, env=None):
         errors += alias_content_errors(doc["aliases"], {a["name"] for a in doc["aliases"]}, defer=True)
     if area == "wireguard" and not errors:
         errors += wireguard_errors(doc)
+    if area == "unbound_forwards" and not errors:
+        errors += [f"dots: {t}: an entry with no domain and one with a domain share this target, and the collection "
+                   "finds the one with no domain by its target alone"
+                   for t in catch_all_clashes(doc["dots"], {d["target"] for d in doc["dots"]})]
     if area == "monit" and not errors:
         try:
             dependency_order(doc["services"])
@@ -649,6 +777,16 @@ def live_problems(area, live, want, unmanaged=(), names=()):
         elif names[a["target"]][1]:
             problems.append(f"host_aliases: {key}: the first host override named {a['target']} is automatic, and the "
                             "collection would point the alias at it")
+    if area == "unbound_forwards":
+        problems += [f"{name}: {w['domain']}/{w['target']}: the collection would find an automatic entry on the "
+                     "router for it and change that; the state must not name it"
+                     for name in ("forwards", "dots") for w in want[name]
+                     if any(finds(name, w, a) for a in unmanaged[name])]
+        problems += [f"dots: {t}: the router and the state together have an entry with no domain and one with a "
+                     "domain for this target (automatic ones count); the collection finds the one with no domain by "
+                     "its target alone, so it would change the wrong one, or the next export would stop"
+                     for t in catch_all_clashes([*live["dots"], *want["dots"], *unmanaged["dots"]],
+                                                {d["target"] for d in want["dots"]})]
     custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
     problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
                  for t in want.get("tests", []) if t["name"] in custom]
@@ -836,6 +974,8 @@ def plan(area, want, ca_file=None, insecure=False):
     names = module_alias_names(responses, live, want["aliases"]) if area == "aliases" else set()
     if area == "unbound_aliases":
         unmanaged, names = automatic_aliases(responses), first_hosts(responses)
+    if area == "unbound_forwards":
+        unmanaged = automatic_dots(responses)
     problems, deferred = references(area, live, want)
     return {"changes": diff(area, live, want),
             "problems": problems + live_problems(area, live, want, unmanaged, names),
@@ -876,8 +1016,7 @@ def main(argv=None):
         p.add_argument("--ca-file", help="CA bundle to trust (default: OPNSENSE_CA_FILE, else the system's)")
         p.add_argument("--insecure", action="store_true", help="skip TLS verification (never by default)")
     ex.add_argument("--stdout", action="store_true",
-                    help="unbound_hosts and unbound_aliases only: print the plaintext instead; never redirect it "
-                         "into the repo")
+                    help="the Unbound areas only: print the plaintext instead; never redirect it into the repo")
     ex.add_argument("--with-keys", action="store_true",
                     help="include WireGuard private keys and PSKs (only into the encrypted file)")
     ex.add_argument("--allow-empty", action="store_true", help="let an empty section replace a non-empty one")
@@ -902,9 +1041,8 @@ def main(argv=None):
         lines = result["changes"] + [f"PROBLEM: {p}" for p in result["problems"]]
         print("\n".join(lines) or f"{a.area}: router matches the state")
         sys.exit(1 if lines else 0)
-    if a.stdout and a.area not in ("unbound_hosts", "unbound_aliases"):
-        sys.exit(f"--stdout is only for unbound_hosts and unbound_aliases: {a.area} can hold keys, scripts or URLs "
-                 "with a token")
+    if a.stdout and not a.area.startswith("unbound_"):
+        sys.exit(f"--stdout is only for the Unbound areas: {a.area} can hold keys, scripts or URLs with a token")
     live = export(a.area, a.ca_file, a.insecure)
     if has_secrets(live) and not a.with_keys:
         sys.exit(f"{a.area} holds private keys or PSKs: re-run with --with-keys (they go only into the encrypted file)")

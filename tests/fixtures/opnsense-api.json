@@ -1227,6 +1227,105 @@
      }
     }
    },
+   "dots": {
+    "dot": {
+     "5d1e7c3a-0000-4000-8000-000000000001": {
+      "description": "",
+      "domain": "",
+      "enabled": "1",
+      "forward_tcp_upstream": "0",
+      "port": "853",
+      "server": "203.0.113.1",
+      "type": {
+       "dot": {
+        "selected": 1,
+        "value": "DNS over TLS"
+       },
+       "forward": {
+        "selected": 0,
+        "value": "Forward"
+       }
+      },
+      "verify": "dns.example.com"
+     },
+     "5d1e7c3a-0000-4000-8000-000000000002": {
+      "description": "Reverse zone",
+      "domain": "2.0.192.in-addr.arpa",
+      "enabled": "1",
+      "forward_tcp_upstream": "0",
+      "port": "53",
+      "server": "192.0.2.53",
+      "type": {
+       "dot": {
+        "selected": 0,
+        "value": "DNS over TLS"
+       },
+       "forward": {
+        "selected": 1,
+        "value": "Forward"
+       }
+      },
+      "verify": ""
+     },
+     "5d1e7c3a-0000-4000-8000-000000000003": {
+      "description": "",
+      "domain": "",
+      "enabled": "1",
+      "forward_tcp_upstream": "0",
+      "port": "853",
+      "server": "203.0.113.2",
+      "type": {
+       "dot": {
+        "selected": 1,
+        "value": "DNS over TLS"
+       },
+       "forward": {
+        "selected": 0,
+        "value": "Forward"
+       }
+      },
+      "verify": ""
+     },
+     "5d1e7c3a-0000-4000-8000-000000000004": {
+      "description": "",
+      "domain": "test",
+      "enabled": "0",
+      "forward_tcp_upstream": "1",
+      "port": "5353",
+      "server": "198.51.100.53",
+      "type": {
+       "dot": {
+        "selected": 0,
+        "value": "DNS over TLS"
+       },
+       "forward": {
+        "selected": 1,
+        "value": "Forward"
+       }
+      },
+      "verify": ""
+     },
+     "5d1e7c3a-0000-4000-8000-000000000005": {
+      "description": "",
+      "domain": "example.com",
+      "enabled": "0",
+      "forward_tcp_upstream": "0",
+      "port": "853",
+      "server": "2001:db8::53",
+      "type": {
+       "dot": {
+        "selected": 1,
+        "value": "DNS over TLS"
+       },
+       "forward": {
+        "selected": 0,
+        "value": "Forward"
+       }
+      },
+      "verify": "192.0.2.99"
+     }
+    }
+   },
    "general": {
     "enabled": "1"
    },

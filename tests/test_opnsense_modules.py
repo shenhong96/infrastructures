@@ -29,11 +29,12 @@ CHANGES = {
     "aliases": lambda d: d["aliases"][0]["content"].append("198.51.100.0/25"),
     "unbound_hosts": lambda d: d["hosts"][0].update(description="changed"),
     "unbound_aliases": lambda d: d["host_aliases"][0].update(description="changed"),
+    "unbound_forwards": lambda d: (d["forwards"][0].update(description="changed"), d["dots"][2].update(port=443)),
     "wireguard": lambda d: d["peers"][0].update(keepalive=30),
     "monit": lambda d: d["services"][1].update(start=d["services"][1]["start"] + "\necho ${HOSTNAME:-x} | cat"),
 }
 RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/api/unbound/service/reconfigure",
-             "unbound_aliases": "/api/unbound/service/reconfigure",
+             "unbound_aliases": "/api/unbound/service/reconfigure", "unbound_forwards": "/api/unbound/service/reconfigure",
              "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure"}
 
 
@@ -70,7 +71,7 @@ class Modules(unittest.TestCase):
         self.api.fail_writes, self.api.redirect = 0, False
         self.api.reload_reply = self.api.on_get = None
         self.api.errors.clear()
-        for area in ("aliases", "unbound_hosts", "unbound_aliases", "wireguard", "monit"):
+        for area in ("aliases", "unbound_hosts", "unbound_aliases", "unbound_forwards", "wireguard", "monit"):
             self.seal(area, example(area))
 
     def seal(self, area, doc):
@@ -172,6 +173,8 @@ class Modules(unittest.TestCase):
         flips = {"aliases": (("aliases",), ["/api/firewall/alias/toggleItem"]),
                  "unbound_hosts": (("hosts",), ["/api/unbound/settings/toggle_host_override"]),
                  "unbound_aliases": (("host_aliases",), ["/api/unbound/settings/toggle_host_alias"]),
+                 "unbound_forwards": (("forwards", "dots"), ["/api/unbound/settings/toggleDot",
+                                                            "/api/unbound/settings/toggleForward"]),
                  "wireguard": (("peers", "servers"), ["/api/wireguard/client/toggle_client",
                                                       "/api/wireguard/server/toggle_server"]),
                  "monit": (("services", "alerts"), ["/api/monit/settings/toggle_alert",
@@ -313,6 +316,153 @@ class Modules(unittest.TestCase):
         self.assertIn("points to a later record of mail.example.lan", text)
         self.assertEqual(self.api.writes(), [])
 
+    def test_forwards_and_dots_are_created_each_by_its_own_route(self):
+        doc = example("unbound_forwards")
+        doc["forwards"].append({"domain": "", "target": "192.0.2.54", "port": 53, "forward_tcp": False,
+                                "description": "", "enabled": True})
+        doc["dots"].append({"domain": "2.0.192.in-addr.arpa", "target": "192.0.2.53", "port": 853,
+                            "verify": "dns.example.com", "enabled": True})
+        self.seal("unbound_forwards", doc)
+        writes = self.converge("unbound_forwards")
+        self.assertEqual(sorted(p for _, p in writes), ["/api/unbound/service/reconfigure",
+                                                        "/api/unbound/settings/addDot",
+                                                        "/api/unbound/settings/addForward"])
+        dots = self.api.fixture["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]
+        kinds = sorted((d["domain"], d["server"], next(k for k, o in d["type"].items() if o["selected"]))
+                       for d in dots.values())
+        self.assertIn(("", "192.0.2.54", "forward"), kinds)
+        self.assertIn(("2.0.192.in-addr.arpa", "192.0.2.53", "dot"), kinds)
+        self.assertIn(("2.0.192.in-addr.arpa", "192.0.2.53", "forward"), kinds)
+
+    def test_check_sees_each_forward_and_dot_change_before_apply(self):
+        new_fwd = {"domain": "", "target": "192.0.2.54", "port": 53, "forward_tcp": False, "description": "",
+                   "enabled": True}
+        new_dot = {"domain": "example.lan", "target": "203.0.113.3", "port": 853, "verify": "", "enabled": True}
+        changes = {"forward description": lambda d: d["forwards"][0].update(description="changed"),
+                   "forward port": lambda d: d["forwards"][1].update(port=53),
+                   "forward_tcp on": lambda d: d["forwards"][0].update(forward_tcp=True),
+                   "forward_tcp off": lambda d: d["forwards"][1].update(forward_tcp=False),
+                   "forward enabled": lambda d: d["forwards"][1].update(enabled=True),
+                   "new forward": lambda d: d["forwards"].append(dict(new_fwd)),
+                   "dot port": lambda d: d["dots"][0].update(port=443),
+                   "dot verify set": lambda d: d["dots"][1].update(verify="dns.example.com"),
+                   "dot verify cleared": lambda d: d["dots"][0].update(verify=""),
+                   "dot enabled": lambda d: d["dots"][2].update(enabled=True),
+                   "new dot": lambda d: d["dots"].append(dict(new_dot))}
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.setUp()
+                raw = self.api.fixture["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]
+                for uuid, entry in raw.items():
+                    if entry["type"]["dot"]["selected"]:
+                        entry.update(description=f"UI note {uuid[-2:]}", forward_tcp_upstream="1")
+                    else:
+                        entry["verify"] = f"dns{uuid[-2:]}.example.com"
+                ui_only = {u: {f: e[f] for f in ("description", "forward_tcp_upstream", "verify")}
+                           for u, e in raw.items()}
+                doc = example("unbound_forwards")
+                change(doc)
+                self.seal("unbound_forwards", doc)
+                code, text = self.play("check.yml", "-e", "opnsense_area=unbound_forwards")
+                self.assertEqual(code, 0, text[-2500:])
+                self.assertGreater(int(self.recap(text)["changed"]), 0, "check mode must see the change")
+                self.assertEqual(self.api.writes(), [])
+                self.api.requests.clear()
+                self.converge("unbound_forwards")
+                sys.path.insert(0, str(OPN / "tools"))
+                import state
+                self.assertEqual(state.normalize("unbound_forwards", self.api.fixture),
+                                 {**doc, **{k: sorted(doc[k], key=lambda i: (i["domain"], i["target"]))
+                                            for k in ("forwards", "dots")}})
+                for uuid, fields in ui_only.items():
+                    if raw[uuid]["type"]["dot"]["selected"]:
+                        fields.pop("verify")
+                    else:
+                        fields = {k: v for k, v in fields.items() if k == "verify"}
+                    self.assertEqual({f: raw[uuid][f] for f in fields}, fields, "a field the module doesn't manage")
+
+    def test_one_target_in_two_domains_changes_only_the_right_entry(self):
+        dots = self.api.fixture["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]
+        dots["5d1e7c3a-0000-4000-8000-000000000006"] = dict(dots["5d1e7c3a-0000-4000-8000-000000000002"],
+                                                            domain="example.com")
+        dots["5d1e7c3a-0000-4000-8000-000000000007"] = dict(dots["5d1e7c3a-0000-4000-8000-000000000005"],
+                                                            domain="example.lan")
+        before = {k: json.loads(json.dumps(dots[k])) for k in ("5d1e7c3a-0000-4000-8000-000000000002",
+                                                               "5d1e7c3a-0000-4000-8000-000000000005")}
+        doc = example("unbound_forwards")
+        doc["forwards"].append(dict(doc["forwards"][0], domain="example.com", description="changed"))
+        doc["dots"].append(dict(doc["dots"][2], domain="example.lan", port=443))
+        self.seal("unbound_forwards", doc)
+        writes = self.converge("unbound_forwards")
+        self.assertEqual(sorted(writes), [("POST", "/api/unbound/service/reconfigure"),
+                                          ("POST", "/api/unbound/settings/setDot/5d1e7c3a-0000-4000-8000-000000000007"),
+                                          ("POST", "/api/unbound/settings/setForward/5d1e7c3a-0000-4000-8000-000000000006")])
+        self.assertEqual((dots["5d1e7c3a-0000-4000-8000-000000000006"]["description"],
+                          dots["5d1e7c3a-0000-4000-8000-000000000007"]["port"]), ("changed", "443"))
+        self.assertEqual({k: dots[k] for k in before}, before)
+
+    def test_a_dot_entry_the_collection_would_mistake_stops_before_any_write(self):
+        cases = {"catch-all clash": (lambda d: d["dots"][2].update(domain=""), "would change the wrong one"),
+                 "verify name": (lambda d: d["dots"][1].update(verify="dns"), "refuses its verify name"),
+                 "domain": (lambda d: d["forwards"][1].update(domain="foo.1"), "refuses its domain")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                doc = example("unbound_forwards")
+                doc["forwards"][0]["description"] = "changed"
+                change(doc)
+                self.seal("unbound_forwards", doc)
+                code, text = self.play("apply.yml", "-e", "opnsense_area=unbound_forwards")
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, text)
+                self.assertEqual(self.api.writes(), [])
+
+    def test_an_automatic_forward_or_dot_the_modules_would_find_stops_before_any_write(self):
+        dots = self.api.fixture["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]
+        dots["5d1e7c3a-0000-4000-8000-0000000000a1"] = dict(dots["5d1e7c3a-0000-4000-8000-000000000002"],
+                                                            domain="example.com", is_automatic="1")
+        dots["5d1e7c3a-0000-4000-8000-0000000000a2"] = dict(dots["5d1e7c3a-0000-4000-8000-000000000005"],
+                                                            server="203.0.113.9", is_automatic="1")
+        code, text = self.play("check.yml", "-e", "opnsense_area=unbound_forwards")
+        self.assertEqual((code, self.recap(text)["changed"]), (0, "0"), text[-2500:])
+        for name, change in (("forwards", lambda d: d["forwards"].append(dict(d["forwards"][0], domain="example.com"))),
+                             ("dots", lambda d: d["dots"].append(dict(d["dots"][0], target="203.0.113.9")))):
+            with self.subTest(name):
+                self.api.requests.clear()
+                doc = example("unbound_forwards")
+                doc["forwards"][1]["description"] = "changed"
+                change(doc)
+                self.seal("unbound_forwards", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=unbound_forwards")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"{name}: ", text)
+                    self.assertIn("would find an automatic entry on the router", text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_a_blank_port_on_the_router_stops_before_any_write(self):
+        for uuid in ("5d1e7c3a-0000-4000-8000-000000000002", "5d1e7c3a-0000-4000-8000-000000000001"):
+            with self.subTest(uuid):
+                self.setUp()
+                self.api.fixture["/api/unbound/settings/get"]["unbound"]["dots"]["dot"][uuid]["port"] = ""
+                doc = example("unbound_forwards")
+                doc["forwards"][1]["description"] = "changed"
+                self.seal("unbound_forwards", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=unbound_forwards")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"entry {uuid}: blank port", text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_the_first_forward_and_dot_are_created_into_an_empty_list(self):
+        self.api.fixture["/api/unbound/settings/get"]["unbound"]["dots"]["dot"] = []
+        writes = self.converge("unbound_forwards")
+        self.assertEqual(sorted(p for _, p in writes), ["/api/unbound/service/reconfigure"]
+                         + ["/api/unbound/settings/addDot"] * 3 + ["/api/unbound/settings/addForward"] * 2)
+        sys.path.insert(0, str(OPN / "tools"))
+        import state
+        self.assertEqual(state.normalize("unbound_forwards", self.api.fixture), example("unbound_forwards"))
+
     def test_an_empty_alias_list_writes_nothing(self):
         self.seal("aliases", {"area": "aliases", "aliases": []})
         code, text = self.play("check.yml", "-e", "opnsense_area=aliases")
@@ -331,12 +481,14 @@ class Modules(unittest.TestCase):
                 self.assertIn("withheld", text)
 
     def test_a_failed_write_stops_the_loop(self):
-        changes = {"unbound_hosts": ("hosts", lambda i: i.update(description="changed")),
-                   "unbound_aliases": ("host_aliases", lambda i: i.update(description="changed")),
-                   "wireguard": ("peers", lambda i: i.update(keepalive=30)),
-                   "monit": ("tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles"))}
-        for area, (name, change) in changes.items():
-            with self.subTest(area):
+        changes = (("unbound_hosts", "hosts", lambda i: i.update(description="changed")),
+                   ("unbound_aliases", "host_aliases", lambda i: i.update(description="changed")),
+                   ("unbound_forwards", "forwards", lambda i: i.update(description="changed")),
+                   ("unbound_forwards", "dots", lambda i: i.update(port=443)),
+                   ("wireguard", "peers", lambda i: i.update(keepalive=30)),
+                   ("monit", "tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles")))
+        for area, name, change in changes:
+            with self.subTest(f"{area}: {name}"):
                 self.setUp()
                 doc = example(area)
                 for item in doc[name][:2]:
@@ -348,6 +500,7 @@ class Modules(unittest.TestCase):
                 self.assertIn(f"{'converge' if area.startswith('unbound') else name} failed on the router", text)
                 self.assertIn("withheld", text)
                 self.assertEqual(len(self.api.writes()), 1, self.api.writes())
+                self.assertEqual(self.api.reloads(), [])
 
     def test_apply_writes_the_state_it_checked(self):
         doc = example("wireguard")
@@ -387,7 +540,7 @@ class Modules(unittest.TestCase):
                     code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
                     self.assertNotEqual(code, 0)
                     self.assertIn(f"didn't answer {key} ok", text)
-                    self.assertTrue(any("/set_" in p for _, p in self.api.writes()))
+                    self.assertTrue(any(re.search(r"/set(_|[A-Z])", p) for _, p in self.api.writes()))
                     self.api.reload_reply = None
                     self.api.requests.clear()
                     code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "reload_only=yes",

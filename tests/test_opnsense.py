@@ -32,7 +32,7 @@ import gate  # noqa: E402
 import state  # noqa: E402
 
 ENV = {"HOME": "/home/x", "PATH": "/bin"}
-ALLOWED_MODULES = {"alias_multi", "unbound_host", "unbound_host_alias", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
+ALLOWED_MODULES = {"alias_multi", "unbound_host", "unbound_host_alias", "unbound_forward", "unbound_dot", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
                    "monit_alert", "raw", "all"}
 PLAYBOOK_FILES = sorted(OPN.glob("*.yml")) + sorted(OPN.glob("tasks/**/*.yml"))
 
@@ -121,7 +121,9 @@ class Normalize(unittest.TestCase):
                                   ("wireguard", "servers", "tunneladdress"), ("wireguard", "servers", "disableroutes"),
                                   ("aliases", "aliases", "password"), ("aliases", "aliases", "enabled"),
                                   ("unbound_hosts", "hosts", "enabled"), ("unbound_aliases", "host_aliases", "host"),
-                                  ("unbound_aliases", "host_aliases", "enabled"), ("monit", "services", "tests"),
+                                  ("unbound_aliases", "host_aliases", "enabled"), ("unbound_forwards", "forwards", "type"),
+                                  ("unbound_forwards", "forwards", "forward_tcp_upstream"),
+                                  ("unbound_forwards", "dots", "verify"), ("monit", "services", "tests"),
                                   ("monit", "services", "enabled"), ("monit", "alerts", "enabled")):
             with self.subTest(f"{name}.{field}"):
                 spec = state.AREAS[area][name]
@@ -603,6 +605,187 @@ class Validate(unittest.TestCase):
                                               "override on the router; apply unbound_hosts first, or fix the target"])
         self.assertIn("host_aliases: to create: www/example.com", result["changes"])
 
+    def dots(self, change):
+        fx = json.loads(json.dumps(FIXTURE))
+        change(fx["/api/unbound/settings/get"]["unbound"]["dots"]["dot"])
+        return quiet(state.normalize, "unbound_forwards", fx)
+
+    def test_forwards_and_dots_come_from_one_list_by_type(self):
+        doc = norm("unbound_forwards")
+        self.assertEqual(([f["target"] for f in doc["forwards"]], [d["target"] for d in doc["dots"]]),
+                         (["192.0.2.53", "198.51.100.53"], ["203.0.113.1", "203.0.113.2", "2001:db8::53"]))
+        first = "5d1e7c3a-0000-4000-8000-000000000001"
+        for name, kind in (("no forward option", lambda t: t.pop("forward")),
+                           ("both selected", lambda t: t["forward"].update(selected=1)),
+                           ("none selected", lambda t: t["dot"].update(selected=0)),
+                           ("another type", lambda t: t.update(stub={"value": "x", "selected": 1}) or
+                            t["dot"].update(selected=0))):
+            with self.subTest(name):
+                code, _, err = self.dots(lambda e: kind(e[first]["type"]))
+                self.assertNotEqual(code, 0)
+                self.assertIn("type the collection can't read", err)
+        self.assertIn("can't read as a number", self.dots(lambda e: e[first].update(description="\u00b2"))[2])
+
+    def test_forward_and_dot_values_must_pass_the_collection_checks(self):
+        fwd, dot = "5d1e7c3a-0000-4000-8000-000000000002", "5d1e7c3a-0000-4000-8000-000000000003"
+        long_zone = "0." * 27 + "8.b.d.0.1.0.0.2.ip6.arpa"
+        cases = ((fwd, "domain", "lan", True), (fwd, "domain", "10.in-addr.arpa", True),
+                 (fwd, "domain", "8.b.d.0.1.0.0.2.ip6.arpa", True), (fwd, "domain", "", True),
+                 (fwd, "domain", "foo.1", False), (fwd, "domain", "_tcp.example.com", False),
+                 (fwd, "domain", long_zone, False), (fwd, "description", "x" * 255, True),
+                 (fwd, "domain", "token=abc", False), (fwd, "domain", "a.b?c=d.com", False),
+                 (fwd, "domain", "example.com\n", False), (fwd, "domain", "3.2.1.in-addr.arpa", True),
+                 (fwd, "description", "x" * 256, False), (fwd, "description", "007", False),
+                 (fwd, "port", "0", False), (fwd, "port", "", False), (fwd, "server", "", False),
+                 (fwd, "server", "2001:db8::53", True), (fwd, "server", "dns.example.com", False),
+                 (fwd, "server", "[2001:db8::53]", False), (fwd, "server", "192.0.2.0/24", False),
+                 (fwd, "server", "2001:db8::1%zone", False), (fwd, "server", "fe80::1%em0", False),
+                 (dot, "verify", "[192.0.2.1X", False), (dot, "verify", "[192.0.2.1]", True),
+                 (dot, "verify", "fe80::1%em0", False), (dot, "verify", "[fe80::1%em0]", False),
+                 (dot, "verify", "192.0.2.1", True), (dot, "verify", "[2001:db8::1]", True),
+                 (dot, "verify", "dns.example.com", True), (dot, "verify", "dns", False),
+                 (dot, "verify", "dns_1.example.com", False), (dot, "port", "", False))
+        for uuid, field, value, ok in cases:
+            with self.subTest(f"{field}={value!r}"):
+                code, _, err = self.dots(lambda e: e[uuid].update({field: value}))
+                self.assertEqual(code == 0, ok, err)
+                doc = example("unbound_forwards")
+                name, n = ("forwards", 0) if uuid == fwd else ("dots", 1)
+                doc[name][n][{"server": "target"}.get(field, field)] = state.number(value) if field == "port" else value
+                self.assertEqual(state.validate("unbound_forwards", doc, ENV) == [], ok)
+
+    def test_malformed_forward_values_are_never_echoed(self):
+        fwd, dot = "5d1e7c3a-0000-4000-8000-000000000002", "5d1e7c3a-0000-4000-8000-000000000003"
+        for url, uuid, field in ((u, uuid, f) for u in ("https://user:FAKE-TOKEN-333@example.com/?token=FAKE-TOKEN-444",
+                                                        "2001:db8::1%zone?token=FAKE-TOKEN-555",
+                                                        "token=FAKE-TOKEN-888", "x.y?token=FAKE-TOKEN-999.com")
+                                 for uuid, f in ((fwd, "server"), (fwd, "domain"), (dot, "verify"), (dot, "server"))):
+            with self.subTest(f"{field}: {url}"):
+                code, out, err = self.dots(lambda e: e[uuid].update({field: url}))
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"entry {uuid}", err)
+                self.assertNotIn("FAKE-TOKEN", out + err)
+                doc = example("unbound_forwards")
+                name, n = ("forwards", 0) if uuid == fwd else ("dots", 1)
+                doc[name][n][{"server": "target"}.get(field, field)] = url
+                errors = state.validate("unbound_forwards", doc, ENV)
+                self.assertTrue(errors)
+                self.assertNotIn("FAKE-TOKEN", "".join(errors))
+        for field in ("domain", "target"):
+            with self.subTest(f"duplicate {field}"):
+                doc = example("unbound_forwards")
+                doc["forwards"][0][field] = "https://user:FAKE-TOKEN-666@example.com/"
+                doc["forwards"].append(dict(doc["forwards"][0]))
+                errors = state.validate("unbound_forwards", doc, ENV)
+                self.assertIn("forwards[2]: same domain and target as forwards[0]", errors)
+                self.assertNotIn("FAKE-TOKEN", "".join(errors))
+                fx = json.loads(json.dumps(FIXTURE))
+                dots = fx["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]
+                dots[fwd]["server" if field == "target" else field] = "https://user:FAKE-TOKEN-777@example.com/"
+                dots["5d1e7c3a-0000-4000-8000-0000000000fe"] = dict(dots[fwd])
+                code, out, err = quiet(state.normalize, "unbound_forwards", fx)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("FAKE-TOKEN", out + err)
+
+    def test_automatic_forwards_and_dots_are_matched_but_never_exported(self):
+        auto = {"5d1e7c3a-0000-4000-8000-0000000000a1": dict(
+            FIXTURE["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-000000000002"],
+            domain="example.com", is_automatic="1"),
+            "5d1e7c3a-0000-4000-8000-0000000000a2": dict(
+            FIXTURE["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-000000000005"],
+            domain="example.lan", server="203.0.113.9", is_automatic="1")}
+        fx = json.loads(json.dumps(FIXTURE))
+        fx["/api/unbound/settings/get"]["unbound"]["dots"]["dot"].update(json.loads(json.dumps(auto)))
+        self.assertEqual(norm("unbound_forwards", fx), example("unbound_forwards"), "automatic entries stay out")
+        for name, change, message in (
+                ("forward", lambda d: d["forwards"].append(dict(d["forwards"][0], domain="example.com")),
+                 "forwards: example.com/192.0.2.53: the collection would find an automatic entry"),
+                ("dot without a domain", lambda d: d["dots"].append(dict(d["dots"][0], target="203.0.113.9")),
+                 "dots: /203.0.113.9: the collection would find an automatic entry"),
+                ("dot clash", lambda d: d["dots"][0].update(domain="example.lan", target="203.0.113.9"),
+                 "dots: example.lan/203.0.113.9: the collection would find an automatic entry")):
+            with self.subTest(name):
+                doc = example("unbound_forwards")
+                change(doc)
+                self.assertEqual(state.validate("unbound_forwards", doc, ENV), [])
+                with mock.patch.object(state, "fetch_area", return_value=fx):
+                    problems = state.plan("unbound_forwards", doc)["problems"]
+                self.assertTrue(any(message in p for p in problems), problems)
+        doc = example("unbound_forwards")
+        doc["dots"].append(dict(doc["dots"][0], domain="", target="203.0.113.10"))
+        fx2 = json.loads(json.dumps(fx))
+        fx2["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-0000000000a2"][
+            "server"] = "203.0.113.10"
+        with mock.patch.object(state, "fetch_area", return_value=fx2):
+            problems = state.plan("unbound_forwards", doc)["problems"]
+        self.assertTrue(any("dots: /203.0.113.10: the collection would find an automatic entry" in p
+                            for p in problems), problems)
+        fx2["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-0000000000a2"][
+            "domain"] = ""
+        doc = example("unbound_forwards")
+        doc["dots"].append(dict(doc["dots"][2], target="203.0.113.10"))
+        with mock.patch.object(state, "fetch_area", return_value=fx2):
+            problems = state.plan("unbound_forwards", doc)["problems"]
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("dots: 203.0.113.10: the router and the state together", problems[0])
+        self.assertIn("automatic ones count", problems[0])
+        fx3 = json.loads(json.dumps(fx))
+        fx3["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-0000000000a2"][
+            "server"] = "203.0.113.1"
+        self.assertIn("dots /203.0.113.1: the collection would find an automatic entry",
+                      quiet(state.normalize, "unbound_forwards", fx3)[2])
+        fx4 = json.loads(json.dumps(fx))
+        fx4["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-0000000000a1"][
+            "domain"] = "2.0.192.in-addr.arpa"
+        self.assertIn("would find an automatic entry", quiet(state.normalize, "unbound_forwards", fx4)[2])
+        for broken, message in ((lambda a: a.pop("enabled"), "has no enabled"),
+                                (lambda a: a["type"].pop("dot"), "type the collection can't read"),
+                                (lambda a: a.update(description="\u00b2"), "can't read as a number"),
+                                (lambda a: a.update(is_automatic="yes"), "malformed is_automatic")):
+            with self.subTest(message):
+                fx5 = json.loads(json.dumps(fx))
+                broken(fx5["/api/unbound/settings/get"]["unbound"]["dots"]["dot"]["5d1e7c3a-0000-4000-8000-0000000000a1"])
+                self.assertIn(message, quiet(state.normalize, "unbound_forwards", fx5)[2])
+
+    def test_a_blank_live_port_stops_the_plan(self):
+        for uuid in ("5d1e7c3a-0000-4000-8000-000000000002", "5d1e7c3a-0000-4000-8000-000000000001"):
+            with self.subTest(uuid):
+                fx = json.loads(json.dumps(FIXTURE))
+                fx["/api/unbound/settings/get"]["unbound"]["dots"]["dot"][uuid]["port"] = ""
+                with mock.patch.object(state, "fetch_area", return_value=fx):
+                    code, _, err = quiet(state.plan, "unbound_forwards", example("unbound_forwards"))
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"entry {uuid}: blank port", err)
+
+    def test_forwards_and_dots_the_collection_cannot_tell_apart_are_refused(self):
+        fwd = "5d1e7c3a-0000-4000-8000-000000000002"
+        new = "5d1e7c3a-0000-4000-8000-0000000000fe"
+        code, _, err = self.dots(lambda e: e.update({new: dict(e[fwd], port="5353")}))
+        self.assertIn("both 2.0.192.in-addr.arpa/192.0.2.53", err)
+        code, _, err = self.dots(lambda e: e.update({new: dict(e["5d1e7c3a-0000-4000-8000-000000000001"],
+                                                               domain="example.com")}))
+        self.assertIn("DNS over TLS to 203.0.113.1 has an entry with no domain and one with a domain", err)
+        code, _, _ = self.dots(lambda e: e["5d1e7c3a-0000-4000-8000-000000000003"].update(
+            type={"dot": {"value": "DNS over TLS", "selected": 0}, "forward": {"value": "Forward", "selected": 1}},
+            domain="2.0.192.in-addr.arpa", server="192.0.2.53"))
+        self.assertNotEqual(code, 0, "two forwards alike")
+        code, _, err = self.dots(lambda e: e["5d1e7c3a-0000-4000-8000-000000000003"].update(
+            domain="2.0.192.in-addr.arpa", server="192.0.2.53"))
+        self.assertEqual(code, 0, "a forward and a DoT entry alike are two kinds: " + err)
+        doc = example("unbound_forwards")
+        doc["dots"].append(dict(doc["dots"][0], domain="example.com"))
+        self.assertIn("dots: 203.0.113.1: an entry with no domain and one with a domain share this target, and the "
+                      "collection finds the one with no domain by its target alone",
+                      state.validate("unbound_forwards", doc, ENV))
+        doc = example("unbound_forwards")
+        doc["dots"][0]["domain"] = "example.com"
+        with mock.patch.object(state, "fetch_area", return_value=FIXTURE):
+            result = state.plan("unbound_forwards", doc)
+        self.assertEqual(len(result["problems"]), 1, result)
+        self.assertIn("dots: 203.0.113.1: the router and the state together", result["problems"][0])
+        self.assertIn("dots: to create: example.com/203.0.113.1", result["changes"])
+        self.assertIn("dots: only on the router: /203.0.113.1 (apply never deletes it)", result["changes"])
+
     def test_what_applying_would_break(self):
         live, want = norm("wireguard"), example("wireguard")
         self.assertEqual(state.live_problems("wireguard", live, want), [])
@@ -644,7 +827,7 @@ class Export(unittest.TestCase):
                 self.assertEqual(code, 0, err)
                 self.assertEqual(json.loads(sealed[f"{area}.sops.yaml"]), example(area))
                 self.assertNotIn("FAKE-API", out + err)
-        for area in ("unbound_hosts", "unbound_aliases"):
+        for area in ("unbound_hosts", "unbound_aliases", "unbound_forwards"):
             code, out, err = self.run_tool("export", area, "--stdout")
             self.assertEqual(json.loads(out), example(area))
         self.assertEqual({m for m, _, _ in self.calls}, {"GET"})

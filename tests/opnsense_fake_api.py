@@ -34,6 +34,8 @@ SECTIONS = {
     "item": ("/api/firewall/alias/get", ("alias", "aliases", "alias"), "alias"),
     "host_override": ("/api/unbound/settings/get", ("unbound", "hosts", "host"), "host"),
     "host_alias": ("/api/unbound/settings/get", ("unbound", "aliases", "alias"), "alias"),
+    "Forward": ("/api/unbound/settings/get", ("unbound", "dots", "dot"), "dot"),
+    "Dot": ("/api/unbound/settings/get", ("unbound", "dots", "dot"), "dot"),
     "client": ("/api/wireguard/client/get", ("client", "clients", "client"), "client"),
     "server": ("/api/wireguard/server/get", ("server", "servers", "server"), "server"),
     "test": ("/api/monit/settings/get", ("monit", "test"), "test"),
@@ -44,10 +46,24 @@ SECTIONS = {
 RELOADS = {"/api/firewall/alias/reconfigure": "status", "/api/unbound/service/reconfigure": "status",
            "/api/wireguard/service/reconfigure": "result", "/api/monit/service/reconfigure": "status"}
 TOGGLES = {"/api/firewall/alias/toggleItem": "item", "/api/unbound/settings/toggle_host_override": "host_override",
-           "/api/unbound/settings/toggle_host_alias": "host_alias",
+           "/api/unbound/settings/toggle_host_alias": "host_alias", "/api/unbound/settings/toggleForward": "Forward",
+           "/api/unbound/settings/toggleDot": "Dot",
            "/api/wireguard/client/toggle_client": "client", "/api/wireguard/server/toggle_server": "server",
            "/api/monit/settings/toggle_service": "service", "/api/monit/settings/toggle_alert": "alert"}
-WRITE = re.compile(r"^/api/(\w+)/(\w+)/(add|set)_(\w+?)(?:/([0-9a-f-]{36}))?$")
+WRITE = re.compile(r"^/api/(\w+)/(\w+)/(add|set)_?(\w+?)(?:/([0-9a-f-]{36}))?$")
+# One list holds both kinds; each route may only touch its own.
+KIND_OF = {"Forward": "forward", "Dot": "dot"}
+
+
+# A new forward or DoT entry as OPNsense 26.7 creates it: the model's defaults, not a copy of another entry.
+NEW = dict.fromkeys(KIND_OF, {
+    "enabled": "1",
+    "type": {"dot": {"value": "DNS over TLS", "selected": 0}, "forward": {"value": "Forward", "selected": 0}},
+    "domain": "", "server": "", "port": "", "verify": "", "forward_tcp_upstream": "0", "description": ""})
+
+
+def kind_of(entry):
+    return next((k for k, o in entry.get("type", {}).items() if str(o.get("selected")) == "1"), None)
 
 
 def flat(v):
@@ -110,6 +126,8 @@ class FakeApi:
                 route, _, uuid = self.path.rpartition("/")
                 if route in TOGGLES:
                     entry = api.entries(TOGGLES[route]).get(uuid)
+                    if entry is not None and TOGGLES[route] in KIND_OF and kind_of(entry) != KIND_OF[TOGGLES[route]]:
+                        entry = None
                     if entry is None:
                         api.errors.append(f"POST {self.path}: no such entry")
                         return self.reply(200, {"result": "failed"})
@@ -135,9 +153,11 @@ class FakeApi:
     def entries(self, kind):
         path, keys, _ = SECTIONS[kind]
         node = self.fixture[path]
-        for k in keys:
+        for k in keys[:-1]:
             node = node[k]
-        return node
+        if node[keys[-1]] == []:
+            node[keys[-1]] = {}
+        return node[keys[-1]]
 
     def name_of(self, uuid):
         for kind in SECTIONS:
@@ -158,14 +178,21 @@ class FakeApi:
         except (ValueError, KeyError, TypeError):
             return f"the body is not {{{key!r}: {{...}}}}", None
         entries = self.entries(kind)
-        template = next(v for k, v in entries.items() if re.fullmatch(r"[0-9a-f-]{36}", k))
+        template = NEW.get(kind) or next((v for k, v in entries.items() if re.fullmatch(r"[0-9a-f-]{36}", k)), None)
+        if template is None:
+            return "no entry to copy a new one from", None
         if unknown := set(fields) - set(template):
             return f"unknown fields {sorted(unknown)}", None
         if op == "set" and uuid not in entries:
             return "no such entry", None
+        if kind in KIND_OF and (op == "set" and kind_of(entries[uuid]) != KIND_OF[kind]
+                                or flat(fields.get("type")) != KIND_OF[kind]):
+            return f"a {kind} route must write a {KIND_OF[kind]} entry", None
         if op == "add":
             uuid = str(uuidlib.uuid4())
             entries[uuid] = copy.deepcopy(template)
+            if kind in KIND_OF:
+                entries[uuid]["type"][KIND_OF[kind]]["selected"] = 1
         entry = entries[uuid]
         for f, v in fields.items():
             values = re.split(r"[\n,]", v) if isinstance(v, str) else v
