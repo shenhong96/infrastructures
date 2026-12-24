@@ -20,6 +20,21 @@ services:
       - '--enable-feature=remote-write-receiver'
       - '--config.file=/etc/prometheus/prometheus.yml'
 
+  # Prometheus for the read-only gateway, by certificate. It does not close 9090.
+  prometheus-mtls:
+    image: nginx:1.27.5-alpine
+    container_name: prometheus-mtls
+    restart: unless-stopped
+    ports:
+      - "192.168.9.162:9443:9443"
+    volumes:
+      - ./prometheus-mtls/mtls.conf:/etc/nginx/mtls.conf:ro
+      - ./prometheus-mtls/40-mtls.sh:/docker-entrypoint.d/40-mtls.sh:ro
+      # The folder, not its files: a renewal replaces them. Empty until roles/pki_identity is on.
+      - /etc/pki-identity/prometheus:/etc/nginx/pki:ro
+    mem_limit: 64m
+    pids_limit: 64
+
   blackbox:
     image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
     container_name: blackbox

@@ -21,6 +21,8 @@ config_files = [
   { path = "readonly-proxy/upstream-mtls.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "readonly-proxy/coverage-plain.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "readonly-proxy/coverage-mtls.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
+  { path = "readonly-proxy/prometheus-plain.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
+  { path = "readonly-proxy/prometheus-mtls.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "readonly-proxy/40-mtls.sh", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "proxy-alloy.alloy", services = ["proxy-alloy"], requires = "Restart" },
 ]

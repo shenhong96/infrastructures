@@ -161,6 +161,29 @@ class ReadOnlyProxy(unittest.TestCase):
         tls = (proxy / "upstream-mtls.conf").read_text().splitlines()
         self.assertLessEqual({"proxy_ssl_verify on;", "proxy_ssl_server_name on;"}, set(tls))
 
+    def test_prometheus_is_plain_until_switched_and_checks_the_server_then(self):
+        proxy = HOST / "readonly-proxy"
+        self.assertRegex((HOST / "compose.yaml").read_text(), r'PROMETHEUS_MTLS: "off"')
+        self.assertEqual((proxy / "prometheus-plain.conf").read_text(), "proxy_pass http://192.168.9.162:9090;\n")
+        self.assertEqual((proxy / "prometheus-mtls.conf").read_text().splitlines(), [
+            "proxy_ssl_name prometheus.mtls.home.arpa;", "include /etc/nginx/gateway/upstream-mtls.conf;",
+            "proxy_pass https://192.168.9.162:9443;"])
+
+    def test_prometheus_serves_the_gateway_exactly_its_own_paths(self):
+        conf = (GRAFANA / "prometheus-mtls/mtls.conf").read_text()
+        allowed = re.compile(re.search(r'location ~ "(.+)"', conf).group(1).replace(r"\z", r"\Z"))
+        locations = re.findall(r"^location (=|~) (\S+)\s+\{ include /etc/nginx/upstream/prometheus.conf; \}", self.conf(), re.M)
+        self.assertEqual(len(locations), 9)
+        for kind, path in locations:
+            self.assertRegex("/api/v1/label/job/values" if kind == "~" else path, allowed)
+        self.assertEqual(len(re.search(r"\((.*)\)", allowed.pattern).group(1).split("|")), 9)
+        for path in ("/", "/metrics", "/api/v1/write", "/api/v1/admin/tsdb/snapshot", "/api/v1/status/config", "/-/reload",
+                     "/api/v1/query/x", "/x/api/v1/query", "/api/v1/label/a/b/values"):
+            self.assertNotRegex(path, allowed)
+        ssl = lambda text: [l.strip() for l in text.splitlines() if l.strip().startswith("ssl_")]
+        self.assertEqual(ssl(conf), ssl((HOST / "readonly-proxy/mtls.conf").read_text()))
+        self.assertIn('"~^CN=gateway\\.client\\.home\\.arpa\\z" 1;', conf)
+
     def test_no_provisioner_key_in_the_container(self):
         """/etc/pki-identity itself holds the keys that mint; only the gateway's own folders may go in."""
         compose = (HOST / "compose.yaml").read_text()

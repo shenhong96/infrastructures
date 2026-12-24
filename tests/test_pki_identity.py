@@ -172,6 +172,13 @@ class Role(unittest.TestCase):
             self.assertEqual(item["cn"], cn)
             self.assertIn(f"- /etc/pki-identity/{name}:/etc/nginx/", compose)
             self.assertIn(f"/40-mtls.sh:{item['reload'].split()[3]}:ro", compose)
+
+    def test_the_prometheus_identity_matches_its_stack(self):
+        item = readme_identity("prometheus")
+        svc = yaml.safe_load((ROOT / "stacks/monitoring-server/compose.yaml").read_text())["services"][item["reload"].split()[2]]
+        self.assertIn("/etc/pki-identity/prometheus:/etc/nginx/pki:ro", svc["volumes"])
+        self.assertIn(f"./prometheus-mtls/40-mtls.sh:{item['reload'].split()[3]}:ro", svc["volumes"])
+        self.assertTrue(os.access(ROOT / "stacks/monitoring-server/prometheus-mtls/40-mtls.sh", os.X_OK))
         self.assertTrue(os.access(STACK / "readonly-proxy/40-mtls.sh", os.X_OK))
 
     def test_step_cli_is_the_ca_roles_package(self):

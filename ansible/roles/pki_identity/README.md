@@ -74,6 +74,26 @@ The gateway falls back to 8795 only when it starts or reloads with no usable cer
 
 Back: `COVERAGE_MTLS: "off"`, merge. Then `vpn_coverage_mtls_port: 0` and `--tags vpn` close 8796.
 
+## Switch on: the gateway to Prometheus
+
+Needs `gateway-client` from the section above. The container `prometheus-mtls` serves port 9443 of `192.168.9.162`: only for the certificate `gateway.client.home.arpa`, only GET, only the query paths the gateway itself allows. Without a certificate it runs with no open port.
+
+**This does not close port 9090.** Prometheus has one web configuration for all its callers, and Alloy on every machine, Grafana and the owner's Mac use 9090 without a certificate. So anyone on the LAN can still read Prometheus there, and write to it. What this adds: the gateway knows it is talking to the real Prometheus, and nobody on the way can read or change its answers.
+
+1. A key pair for the provisioner `prometheus` in `pki_server_provisioners`, name `prometheus.mtls.home.arpa`. Private half: `pki_identity_jwks.prometheus` in `ansible/host_vars/monitoring/secrets.sops.yml`.
+2. In `ansible/host_vars/monitoring/main.yml`, then `--tags pki_identity`:
+
+   ```yaml
+   pki_identity_list:
+     - name: prometheus
+       cn: prometheus.mtls.home.arpa
+       reload: docker exec prometheus-mtls /docker-entrypoint.d/40-mtls.sh reload
+   ```
+
+3. Set `PROMETHEUS_MTLS: "on"` in `stacks/host-monitoring/compose.yaml` and merge. Check: `docker exec hermes-homelab-gateway cat /etc/nginx/upstream/prometheus.conf` names port 9443, and `/api/v1/labels` answers through the gateway.
+
+A wrong or expired certificate at Prometheus' side gives 502 on `/api/v1/` paths only. Back: `PROMETHEUS_MTLS: "off"`, merge.
+
 ## Roll back the Hermes port
 
 Point the caller back at 9091 first. Then, on the host:
@@ -88,4 +108,4 @@ Empty `pki_identity_list` too, or the next run turns it on again.
 
 ## Tests
 
-`tests/test_pki_identity.py` and `tests/test_coverage_mtls.py` run everywhere. `tests/mtls_gateway_lab.py` runs the script, the real nginx config and the real coverage API against a real step-ca in Docker: run it after a change to any of them, and before a step-cli upgrade.
+`tests/test_pki_identity.py` and `tests/test_coverage_mtls.py` run everywhere. `tests/mtls_gateway_lab.py` runs the script, the real nginx configs and the real coverage API against a real step-ca in Docker: run it after a change to any of them, and before a step-cli upgrade.

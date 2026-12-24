@@ -50,7 +50,9 @@ services:
     restart: unless-stopped
     environment:
       HOMEPAGE_ROUTE: "off" # "on" opens /homepage/* (troubleshooting only), then back to "off"
-      COVERAGE_MTLS: "off" # "on" only after the steps in ansible/roles/pki_identity/README.md
+      # "on" only after the steps in ansible/roles/pki_identity/README.md
+      COVERAGE_MTLS: "off"
+      PROMETHEUS_MTLS: "off"
     volumes:
       - ./readonly-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./readonly-proxy/05-diag-wake-group.sh:/docker-entrypoint.d/05-diag-wake-group.sh:ro
@@ -59,6 +61,8 @@ services:
       - ./readonly-proxy/upstream-mtls.conf:/etc/nginx/gateway/upstream-mtls.conf:ro
       - ./readonly-proxy/coverage-plain.conf:/etc/nginx/gateway/coverage-plain.conf:ro
       - ./readonly-proxy/coverage-mtls.conf:/etc/nginx/gateway/coverage-mtls.conf:ro
+      - ./readonly-proxy/prometheus-plain.conf:/etc/nginx/gateway/prometheus-plain.conf:ro
+      - ./readonly-proxy/prometheus-mtls.conf:/etc/nginx/gateway/prometheus-mtls.conf:ro
       - ./readonly-proxy/40-mtls.sh:/docker-entrypoint.d/40-mtls.sh:ro
       # The folders, not their files: a renewal replaces them. Empty until roles/pki_identity is on.
       - /etc/pki-identity/gateway:/etc/nginx/pki:ro

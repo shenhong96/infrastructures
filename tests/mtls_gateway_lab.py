@@ -2,6 +2,7 @@
 and mounts, the real coverage API behind it, a throwaway step-ca, and a Debian "host" that issues, renews and reloads.
 Needs Docker and PyYAML: python3 tests/mtls_gateway_lab.py"""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -15,13 +16,16 @@ from test_pki_identity import ROLE, ROOT, STACK, readme_identity, render_conf  #
 
 STEP_CA = "smallstep/step-ca:0.30.2"
 STEP_CLI = "smallstep/step-cli:" + re.search(r"/v([\d.]+)/step-cli_", (ROLE / "defaults/main.yml").read_text()).group(1)
-POD, HOST, NGINX, CA, COVERAGE = "mtlsgw-pod", "mtlsgw-host", "mtlsgw-nginx", "mtlsgw-ca", "mtlsgw-coverage"  # all share the pod's network
-VOLUMES = {"pki": "mtlsgw-pki", "lab": "mtlsgw-lab", "wake": "mtlsgw-wake", "log": "mtlsgw-log"}
+RUN = f"mtlsgw-{os.getpid()}"  # two runs at once must not remove each other's containers
+IMAGE = f"{RUN}-img"
+POD, HOST, NGINX, CA, COVERAGE = (f"{RUN}-{n}" for n in ("pod", "host", "nginx", "ca", "coverage"))  # all share the pod's network
+MON, PROMETHEUS, NET = f"{RUN}-mon", f"{RUN}-prometheus", f"{RUN}-net"  # CT 122: a second pod, since both have a port 9443
+VOLUMES = {n: f"{RUN}-{n}" for n in ("pki", "lab", "wake", "log")}
 SERVER, CALLER, CANARY = "gateway.mtls.home.arpa", "hermes.client.home.arpa", "s3cretcanary"
 
 # Every address nginx proxies to except coverage, answering with the path it was asked for.
 UPSTREAM = """
-import os, socket, socketserver, threading
+import os, socket, socketserver, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -31,8 +35,9 @@ class H(BaseHTTPRequestHandler):
     def address_string(self): return "-"
     def log_message(self, *a): pass
 class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
-for port in (9090, 3110, 7777):
+for port in map(int, sys.argv[1:]):
     threading.Thread(target=ThreadingHTTPServer(("", port), H).serve_forever).start()
+if not os.path.exists("/wake"): sys.exit()
 if os.path.exists("/wake/diag.sock"): os.unlink("/wake/diag.sock")
 u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever()
 """
@@ -40,7 +45,7 @@ u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever
 LEAF = """{"subject": {"commonName": "%s"}, "dnsNames": ["%s"], "keyUsage": ["digitalSignature"], "extKeyUsage": ["%s"]}"""
 
 SETUP = r"""
-ids="gateway alertmanager gateway-client coverage"; cd /lab
+ids="gateway alertmanager gateway-client coverage prometheus"; cd /lab
 step certificate create Root root.crt root.key --profile root-ca --no-password --insecure
 step certificate create Int int.crt int.key --profile intermediate-ca --ca root.crt --ca-key root.key --no-password --insecure
 step certificate create Other other.crt other.key --profile root-ca --no-password --insecure
@@ -130,8 +135,8 @@ def until(what, probe):
     sys.exit(f"{what} never came up")
 
 
-def start_nginx(**env):
-    svc = yaml.safe_load((STACK / "compose.yaml").read_text())["services"]["hermes-homelab-gateway"]
+def start_nginx(name=NGINX, pod=POD, stack=STACK, service="hermes-homelab-gateway", **env):
+    svc = yaml.safe_load((stack / "compose.yaml").read_text())["services"][service]
     named = {"/run/diag-wake": VOLUMES["wake"], "proxylog": VOLUMES["log"]}
     mounts = []
     for v in svc["volumes"]:
@@ -139,10 +144,10 @@ def start_nginx(**env):
         if src.startswith("/etc/pki-identity/"):
             mounts += ["--mount", f"type=volume,src={VOLUMES['pki']},dst={dst},volume-subpath={src.split('/')[3]},readonly"]
         else:
-            src = str(STACK / src) if src.startswith("./") else named[src]
+            src = str(stack / src) if src.startswith("./") else named[src]
             mounts += ["-v", ":".join([src, dst, *ro])]
-    env = [a for k, v in {**svc["environment"], **env}.items() for a in ("-e", f"{k}={v}")]
-    docker("run", "-d", "--name", NGINX, "--network", f"container:{POD}", *mounts, *env, svc["image"])
+    env = [a for k, v in {**svc.get("environment", {}), **env}.items() for a in ("-e", f"{k}={v}")]
+    docker("run", "-d", "--name", name, "--network", f"container:{pod}", *mounts, *env, svc["image"])
 
 
 def up9091():
@@ -156,15 +161,19 @@ def logged():
 
 
 def setup():
-    docker("build", "-q", "-t", "mtlsgw-img", "-", stdin=f"""FROM debian:13
+    docker("build", "-q", "-t", IMAGE, "-", stdin=f"""FROM debian:13
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli openssl curl ca-certificates >/dev/null
 COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
 """)
-    docker("run", "-d", "--name", POD, "--cap-add", "NET_ADMIN", "-v", f"{VOLUMES['wake']}:/wake", "python:3.13-alpine", "sh", "-c",
-           "for a in 192.168.9.162 192.168.9.156 192.168.9.151; do ip addr add $a/32 dev lo; done; exec python3 -c \"$0\"", UPSTREAM)
+    docker("network", "create", NET)
+    docker("run", "-d", "--name", MON, "--cap-add", "NET_ADMIN", "--network", NET, "--network-alias", "prometheus", "python:3.13-alpine", "sh", "-c",
+           "ip addr add 192.168.9.162/32 dev lo; exec python3 -c \"$0\" 9090 3110", UPSTREAM)
+    docker("run", "-d", "--name", POD, "--cap-add", "NET_ADMIN", "--network", NET, "-v", f"{VOLUMES['wake']}:/wake", "python:3.13-alpine", "sh", "-c",
+           f"for a in 192.168.9.156 192.168.9.151; do ip addr add $a/32 dev lo; done; ip route add 192.168.9.162/32 via $(getent hosts {MON} | cut -d' ' -f1); "
+           "exec python3 -c \"$0\" 7777", UPSTREAM)
     docker("run", "-d", "--init", "--name", HOST, "--network", f"container:{POD}", "-v", f"{VOLUMES['pki']}:/etc/pki-identity",
            "-v", f"{VOLUMES['lab']}:/lab", "-v", f"{VOLUMES['log']}:/log", "-v", "/var/run/docker.sock:/var/run/docker.sock",
-           "-v", f"{ROLE / 'files/pki-identity'}:/usr/local/sbin/pki-identity:ro", "mtlsgw-img", "sleep", "infinity")
+           "-v", f"{ROLE / 'files/pki-identity'}:/usr/local/sbin/pki-identity:ro", IMAGE, "sleep", "infinity")
     host(SETUP)
 
     def provisioner(name, cn, usage):
@@ -178,7 +187,8 @@ COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
         "authority": {"provisioners": [provisioner("gateway", SERVER, 'serverAuth", "clientAuth'),
                                        provisioner("alertmanager", "alertmanager.client.home.arpa", "clientAuth"),
                                        provisioner("gateway-client", "gateway.client.home.arpa", "clientAuth"),
-                                       provisioner("coverage", "coverage.mtls.home.arpa", 'serverAuth", "clientAuth')]}}))
+                                       provisioner("coverage", "coverage.mtls.home.arpa", 'serverAuth", "clientAuth'),
+                                       provisioner("prometheus", "prometheus.mtls.home.arpa", 'serverAuth", "clientAuth')]}}))
     docker("run", "-d", "--name", CA, "-u", "0", "--network", f"container:{POD}", "-v", f"{VOLUMES['lab']}:/lab",
            "--entrypoint", "step-ca", STEP_CA, "/lab/ca.json")
     until("step-ca", lambda: host("step ca health --ca-url https://127.0.0.1:9000 --root /lab/root.crt", check=False).returncode == 0)
@@ -187,9 +197,9 @@ COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
     docker("run", "-d", "--name", COVERAGE, "--network", f"container:{POD}", "-v", f"{VOLUMES['pki']}:/etc/pki-identity:ro",
            "-v", f"{VOLUMES['lab']}:/lab:ro", "-v", f"{ROOT / 'ansible/roles/vpn/files/coverage'}:/src:ro", "python:3.13-alpine", "sh", "-c",
            "mkdir /root/coverage; cp /src/*.py /lab/config.json /root/coverage; exec python3 /root/coverage/coverage.py serve")
-    readme = [readme_identity(n) for n in ("gateway", "gateway-client", "coverage")]
+    readme = [readme_identity(n) for n in ("gateway", "gateway-client", "coverage", "prometheus")]
     for identity in readme:
-        identity["reload"] = identity["reload"].replace("hermes-homelab-gateway", NGINX)
+        identity["reload"] = identity["reload"].replace("hermes-homelab-gateway", NGINX).replace("prometheus-mtls", PROMETHEUS)
     client = {"name": "alertmanager", "cn": "alertmanager.client.home.arpa", "owner": "nobody", "group": "nogroup", "mode": "0400",
               "reload": "echo reloaded >> /lab/reloads"}
     for identity in (*readme, client):
@@ -414,6 +424,57 @@ def lab():
     switch()
     say("switched off: plain", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
 
+    print("-- the gateway to Prometheus")
+    host("rm -f /etc/pki-identity/gateway-client/tls.*")
+    start_nginx(PROMETHEUS, MON, ROOT / "stacks/monitoring-server", "prometheus-mtls")
+
+    def direct(path="/api/v1/query?query=up", *args, cert="gw"):
+        """Straight to CT 122's port, past the gateway."""
+        return curl(f"https://prometheus.mtls.home.arpa:9443{path}", "--connect-to", "::192.168.9.162:9443", *args, cert=cert)
+
+    switch(PROMETHEUS_MTLS="on", COVERAGE_MTLS="on")
+    up = lambda: host(f"docker exec {NGINX} cat /etc/nginx/upstream/prometheus.conf").stdout.strip().split("proxy_pass ")[-1]
+    say("on, no certificates: starts, stays plain", ("http://192.168.9.162:9090;", ("200", "200")), (up(), answers("/api/v1/query")))
+    say("no certificate: runs with no port", ("true 0\n", True),
+        (docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", PROMETHEUS).stdout, direct(cert=None).startswith("curl 7 ")))
+    say("the gateway's minted: 502 until Prometheus has one", (0, "https://192.168.9.162:9443;", ("502", "502"), ("200", "200")),
+        (run("gateway-client").returncode, up(), answers("/api/v1/query"), answers()))
+    say("Prometheus' minted: answers", (0, "200 upstream /api/v1/query?query=up", ("200", "200")),
+        (run("prometheus").returncode, plain("/api/v1/query?query=up"), answers("/api/v1/label/job/values")))
+    say("logs, past it, still answer", ("200", "200"), answers("/logs/v1/units"))
+    leaf("gw", "gateway.client.home.arpa")
+    say("the gateway's certificate", "200 upstream /api/v1/query?query=up", direct())
+    for path in ("/", "/metrics", "/api/v1/admin/tsdb", "/api/v1/write", "/api/v1/status/config", "/api/v1/query/x", "/api/v1/query%0a", "/-/reload"):
+        say(f"refused path {path}", "403", direct(path)[:3])
+    for method in ("POST", "PUT", "DELETE"):
+        say(f"refused method {method}", "403", direct("/api/v1/query", "-X", method)[:3])
+    say("no certificate", re.compile("^400 (?s:.*)No required SSL certificate was sent"), direct(cert=None))
+    leaf("gwalien", "gateway.client.home.arpa", ca="other")
+    leaf("gwexpired", "gateway.client.home.arpa", life="--not-before -48h --not-after -24h")
+    for name in ("gwalien", "gwexpired"):
+        say(f"{name[2:]} certificate", re.compile("^400 (?s:.*)The SSL certificate error"), direct(cert=name))
+    say("hermes, right CA", "403", direct(cert="hermes")[:3])
+    direct(f"/{CANARY}?k={CANARY}")
+    log = docker("logs", PROMETHEUS)
+    say("its log names callers, not paths", (True, 0), ('"CN=hermes.client.home.arpa" GET 403' in log.stdout, (log.stdout + log.stderr).count(CANARY)))
+    old = host("sha256sum /etc/pki-identity/prometheus/tls.crt").stdout
+    for what, cn, kw in (("another name", "coverage.mtls.home.arpa", {}), ("another CA", "prometheus.mtls.home.arpa", {"ca": "other"}),
+                         ("expired", "prometheus.mtls.home.arpa", {"life": "--not-before -48h --not-after -24h"})):
+        leaf("impostor", cn, usage='serverAuth", "clientAuth', **kw)
+        host(f"cp /lab/impostor.crt /etc/pki-identity/prometheus/tls.crt; cp /lab/impostor.key /etc/pki-identity/prometheus/tls.key; "
+             f"docker exec {PROMETHEUS} /docker-entrypoint.d/40-mtls.sh reload")
+        time.sleep(1)
+        say(f"server with {what}: 502, coverage works", (("502", "502"), ("200", "200")), (answers("/api/v1/query"), answers()))
+    say("script repairs it", (0, True, ("200", "200")),
+        (run("prometheus").returncode, old != host("sha256sum /etc/pki-identity/prometheus/tls.crt").stdout, answers("/api/v1/query")))
+    host("echo x > /etc/pki-identity/prometheus/tls.key")
+    docker("restart", PROMETHEUS)
+    time.sleep(3)
+    say("bad files at start: runs with no port", ("true 0\n", True),
+        (docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", PROMETHEUS).stdout, direct().startswith("curl 7 ")))
+    switch()
+    say("switched off: plain", ("http://192.168.9.162:9090;", ("200", "200")), (up(), answers("/api/v1/query")))
+
     print("-- roll back")
     host("rm /etc/pki-identity/gateway/tls.* /etc/pki-identity/gateway.*")
     host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
@@ -423,13 +484,13 @@ def lab():
 
 
 def cleanup():
-    docker("rm", "-f", NGINX, CA, COVERAGE, HOST, POD, check=False)
+    docker("rm", "-f", NGINX, PROMETHEUS, CA, COVERAGE, HOST, POD, MON, check=False)
+    docker("network", "rm", NET, check=False)
     docker("volume", "rm", "-f", *VOLUMES.values(), check=False)
-    docker("rmi", "-f", "mtlsgw-img", check=False)
+    docker("rmi", "-f", IMAGE, check=False)
 
 
 if __name__ == "__main__":
-    cleanup()
     try:
         lab()
     finally:
