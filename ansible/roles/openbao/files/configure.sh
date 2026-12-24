@@ -16,5 +16,3 @@ role() { # name, address
   bao write "auth/approle/role/$1/role-id" role_id="$1"
 }
 role snapshot 192.168.9.152/32
-role canary-home 192.168.9.161/32
-role canary-oracle 192.168.9.2/32
