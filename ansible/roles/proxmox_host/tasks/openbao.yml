@@ -33,13 +33,27 @@
     mode: "0700"
 
 # Binary, like the disk key in storage.yml: compare first, then decode on the host.
-- name: Unlock key is current
+- name: Look for the unlock key
+  ansible.builtin.stat:
+    path: /rpool/openbao-seal/seal.key
+  register: proxmox_host_openbao_seal_file
+
+- name: Read it
   ansible.builtin.slurp:
     src: /rpool/openbao-seal/seal.key
   register: proxmox_host_openbao_seal
-  failed_when: false
-  changed_when: proxmox_host_openbao_seal.content | default('') != hostvars['bao_pve'].openbao_seal_key_b64
+  when: proxmox_host_openbao_seal_file.stat.exists
   no_log: true
+
+# The data opens only with the key that sealed it.
+- name: Never replace a working unlock key by accident
+  ansible.builtin.assert:
+    that: >-
+      not proxmox_host_openbao_seal_file.stat.exists
+      or proxmox_host_openbao_seal.content == hostvars['bao_pve'].openbao_seal_key_b64
+      or proxmox_host_openbao_replace_seal_key | bool
+    fail_msg: The unlock key on the host is not the one in SOPS. See "New keys" in roles/openbao/README.md.
+    quiet: true
 
 - name: Write the unlock key
   ansible.builtin.shell: |
@@ -51,7 +65,9 @@
     mv .seal.key.new seal.key
   args:
     stdin: "{{ hostvars['bao_pve'].openbao_seal_key_b64 }}"
-  when: proxmox_host_openbao_seal is changed and not ansible_check_mode
+  when: >-
+    not ansible_check_mode
+    and proxmox_host_openbao_seal.content | default('') != hostvars['bao_pve'].openbao_seal_key_b64
   changed_when: true
   no_log: true
 

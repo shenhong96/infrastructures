@@ -5,3 +5,4 @@ proxmox_host_lan_guard_mode: "off"
 proxmox_host_lan_guard_manifest: {}
 proxmox_host_diag_security_activation_ack: false
 proxmox_host_offsite_backup_jobs: []
+proxmox_host_openbao_replace_seal_key: false
