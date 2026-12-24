@@ -6,7 +6,7 @@ Gets mTLS certificates for a host from the private CA (`docs/pki.md`) and keeps 
 |---|---|
 | `/etc/pki-identity/NAME/` | `tls.crt` (with the intermediate), `tls.key`, `root_ca.crt`. The consumer reads or mounts this folder |
 | `/etc/pki-identity/NAME.jwk` | The provisioner's private key, root only. It can mint this one name |
-| `pki-identity@NAME.timer` | Hourly. Renews once a third of the certificate's life is used, so a dead CA leaves more than 4 of the 7 days. Mints a new one with the JWK if it is missing or expired |
+| `pki-identity@NAME.timer` | Hourly. Renews once a third of the certificate's life is used, so a dead CA leaves more than 4 of the 7 days. Mints a new one with the JWK if it is missing, expired or not for the key beside it |
 
 The consumer is reloaded only when the certificate changed; a failed reload is tried again on the next run. A failed run leaves a valid certificate alone and fails the unit, which `SystemdUnitFailed` reports.
 
@@ -39,10 +39,10 @@ Needs: the root ceremony done, step-ca running, and the `host-monitoring` stack 
        reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
    ```
 
-4. On the host, `ss -ltn 'sport = :9443'` must be empty. Then run `--tags pki_identity`. nginx opens 9443 without a restart; 9091 is untouched.
+4. Run `--tags pki_identity`. nginx opens 9443 without a restart; 9091 is untouched. The run fails if something else on the host holds 9443.
 5. Check: `curl --cacert root_ca.crt --resolve gateway.mtls.home.arpa:9443:192.168.9.152 'https://gateway.mtls.home.arpa:9443/api/v1/labels'` must answer `400 No required SSL certificate was sent`.
 
-On 9443 only the certificate says who is calling: the router rewrites Hermes' source address.
+The access log's `port` field tells the two ports apart: 9091 can close once nothing uses it. On 9443 only the certificate says who is calling: the router rewrites Hermes' source address.
 
 ## Roll back
 

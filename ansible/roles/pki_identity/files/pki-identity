@@ -8,9 +8,12 @@ dir=$base/$1
 pending=$base/$1.reload-pending
 tmp=$(mktemp -d "$base/.$1.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' TERM INT # dash skips the EXIT trap otherwise
 export STEPPATH="$tmp" STEP_CA_URL="$CA_URL" STEP_ROOT="$dir/root_ca.crt"
 
 valid() { step certificate verify "$1" --host "$CN" --roots "$dir/root_ca.crt"; }
+
+matches() { [ "$(step certificate key "$dir/tls.crt")" = "$(step crypto key public "$dir/tls.key")" ]; }
 
 put() {
   install -o "$OWNER" -g "$GROUP" -m "$2" "$tmp/$1" "$tmp/$1.new"
@@ -23,12 +26,13 @@ reload() {
   rm -f "$pending"
 }
 
-[ ! -e "$pending" ] || reload
-
-if [ -s "$dir/tls.key" ] && valid "$dir/tls.crt" 2>/dev/null; then
+if [ -s "$dir/tls.key" ] && valid "$dir/tls.crt" 2>/dev/null && matches; then
   rc=0
   step certificate needs-renewal "$dir/tls.crt" --expires-in 34% || rc=$? # percent of its life used
-  [ "$rc" != 1 ] || exit 0
+  if [ "$rc" = 1 ]; then # not due
+    [ ! -e "$pending" ] || reload
+    exit 0
+  fi
   [ "$rc" = 0 ] || exit "$rc"
   step ca renew --force --out "$tmp/tls.crt" "$dir/tls.crt" "$dir/tls.key"
   valid "$tmp/tls.crt"

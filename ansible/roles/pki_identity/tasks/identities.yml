@@ -57,6 +57,19 @@
   loop: "{{ pki_identity_list }}"
   loop_control:
     label: "{{ item.name }}"
+  register: pki_identity_roots
+
+- name: A new root is reloaded with the next run below
+  ansible.builtin.file:
+    path: /etc/pki-identity/{{ item.item.name }}.reload-pending
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ pki_identity_roots.results | select('changed') }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not ansible_check_mode
 
 - name: Provisioner keys
   ansible.builtin.copy:

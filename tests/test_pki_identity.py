@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -19,15 +20,17 @@ ROOT = Path(__file__).resolve().parent.parent
 ROLE = ROOT / "ansible/roles/pki_identity"
 STACK = ROOT / "stacks/host-monitoring"
 
-# "Certificates" are one word: fresh, due, or anything else for not valid.
+# "Certificates" are a word (fresh, due, or anything else for not valid), then the key they are for.
 STEP = r"""#!/bin/sh
 echo "$1 $2" >> "$LAB/calls"
 case "$1 $2" in
-  "certificate verify") grep -qxE 'fresh|due' "$3" ;;
+  "certificate verify") [ ! -e "$LAB/hang" ] || { touch "$LAB/hanging"; sleep 2; }; grep -qxE 'fresh|due' "$3" ;;
   "certificate needs-renewal") grep -qx due "$3" ;;
-  "ca renew") [ ! -e "$LAB/down" ] && echo fresh > "$5" ;;
+  "certificate key") sed -n 2p "$3" ;;
+  "crypto key") cat "$4" ;;
+  "ca renew") [ ! -e "$LAB/down" ] && { echo fresh; cat "$7"; } > "$5" ;;
   "ca token") [ ! -e "$LAB/down" ] && echo t0ken ;;
-  "ca certificate") case "$*" in *t0ken*) exit 9 ;; esac; [ "$STEP_TOKEN" = t0ken ] && echo "${MINTS:-fresh}" > "$9" && echo newkey > "${10}" ;;
+  "ca certificate") case "$*" in *t0ken*) exit 9 ;; esac; [ "$STEP_TOKEN" = t0ken ] && printf '%s\nnewkey\n' "${MINTS:-fresh}" > "$9" && echo newkey > "${10}" ;;
 esac
 """
 
@@ -61,8 +64,8 @@ class Script(unittest.TestCase):
                 "reload": f'[ ! -e "{self.lab}/consumer-down" ] && echo "it\'s reloaded" >> "{self.lab}/reloads"'}
         (self.base / "gateway.conf").write_text(render_conf(item, "https://ca.invalid"))
 
-    def have(self, crt, key="oldkey"):
-        (self.base / "gateway/tls.crt").write_text(crt + "\n")
+    def have(self, crt, key="oldkey", crt_key="oldkey"):
+        (self.base / "gateway/tls.crt").write_text(f"{crt}\n{crt_key}\n" if crt else "")
         (self.base / "gateway/tls.key").write_text(key + "\n")
 
     def run_it(self, **env):
@@ -73,7 +76,7 @@ class Script(unittest.TestCase):
         return r.returncode
 
     def files(self):
-        return tuple(p.read_text().strip() if p.exists() else None for p in (self.base / "gateway/tls.crt", self.base / "gateway/tls.key"))
+        return tuple((p.read_text().splitlines() or [""])[0] if p.exists() else None for p in (self.base / "gateway/tls.crt", self.base / "gateway/tls.key"))
 
     def reloads(self):
         f = self.lab / "reloads"
@@ -114,6 +117,32 @@ class Script(unittest.TestCase):
         self.have("expired")
         self.assertNotEqual(self.run_it(MINTS="wrong-name"), 0)
         self.assertEqual((self.files(), self.reloads()), (("expired", "oldkey"), 0))
+
+    def test_a_key_of_another_certificate_is_minted_anew(self):
+        self.have("fresh", key="otherkey")
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual((self.files(), self.reloads()), (("fresh", "newkey"), 1))
+
+    def test_a_failing_reload_does_not_hold_up_a_new_certificate(self):
+        (self.lab / "consumer-down").touch()
+        for state, key in (("due", "oldkey"), ("expired", "newkey"), ("", "newkey")):
+            with self.subTest(state):
+                self.have(state)
+                (self.base / "gateway.reload-pending").touch()
+                self.assertNotEqual(self.run_it(), 0)
+                self.assertEqual(self.files(), ("fresh", key))
+                self.assertTrue((self.base / "gateway.reload-pending").exists())
+
+    @unittest.skipUnless(shutil.which("dash"), "needs dash, the hosts' sh")
+    def test_a_stopped_run_leaves_no_temporary_folder(self):
+        self.have("fresh")
+        (self.lab / "hang").touch()
+        run = subprocess.Popen(["dash", str(self.script), "gateway"], env={"PATH": f"{self.lab}/bin:{os.environ['PATH']}", "LAB": str(self.lab)})
+        while not (self.lab / "hanging").exists():
+            time.sleep(0.05)
+        run.terminate()
+        self.assertNotEqual(run.wait(10), 0)
+        self.assertEqual([p.name for p in self.base.iterdir() if p.name.startswith(".")], [])
 
     def test_failed_reload_is_retried(self):
         self.have("due")
