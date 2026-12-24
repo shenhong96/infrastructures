@@ -93,6 +93,14 @@
   roles:
     - diag
 
+# Laptop only. The root ceremony is by hand (docs/pki.md).
+- name: Online intermediate CA
+  hosts: pki
+  tags: pki
+  gather_facts: false # nothing uses facts
+  roles:
+    - pki
+
 # Laptop only (gate LAPTOP_TAGS): its keys are encrypted to the admin key alone.
 - name: OpenBao
   hosts: bao_pve

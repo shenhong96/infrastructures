@@ -1,0 +1,24 @@
+[OPTIONS]
+
+enable: 1
+policy_in: DROP
+policy_out: DROP
+macfilter: 1
+ipfilter: 1
+dhcp: 0
+ndp: 0
+radv: 0
+
+[IPSET ipfilter-net0]
+
+192.168.9.246
+
+[RULES]
+
+IN ACCEPT -source 192.168.9.0/24 -p tcp -dport 9000 -log nolog
+IN ACCEPT -source 10.0.96.1 -p tcp -dport 9000 -log nolog
+OUT ACCEPT -dest 192.168.9.151 -p udp -dport 53 -log nolog
+OUT ACCEPT -dest 192.168.9.151 -p tcp -dport 53 -log nolog
+OUT ACCEPT -dest 192.168.9.0/24 -p tcp -dport 80 -log nolog
+OUT DROP -dest 10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16 -log nolog
+OUT ACCEPT -p tcp -dport 80,443 -log nolog

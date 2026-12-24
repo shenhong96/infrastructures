@@ -1,0 +1,18 @@
+{# ACME proves only who holds an address now, so it never gets an mTLS name or the CA's own. #}
+{%- raw %}{{- range .SANs }}{{- $name := lower .Value }}{% endraw %}
+
+{% for zone in [pki_client_domain, pki_server_domain] %}
+{% raw %}{{- if or (eq $name "{% endraw %}{{ zone }}{% raw %}") (hasSuffix ".{% endraw %}{{ zone }}{% raw %}" $name) }}{{ fail "ACME may not issue mTLS names" }}{{ end }}{% endraw %}
+
+{% endfor %}
+{% for own in pki_dns_names %}
+{% raw %}{{- if eq $name "{% endraw %}{{ own }}{% raw %}" }}{{ fail "ACME may not issue the CA's own names" }}{{ end }}{% endraw %}
+
+{% endfor %}
+{% raw %}{{- end }}
+{
+  "subject": {{ toJson .Subject }},
+  "sans": {{ toJson .SANs }},
+  "keyUsage": ["digitalSignature"],
+  "extKeyUsage": ["serverAuth"]
+}{% endraw %}
