@@ -1,0 +1,7 @@
+CN={{ item.cn | quote }}
+PROVISIONER={{ item.provisioner | default(item.name) | quote }}
+OWNER={{ item.owner | default('root') | quote }}
+GROUP={{ item.group | default('root') | quote }}
+MODE={{ item.mode | default('0600') | quote }}
+RELOAD={{ item.reload | quote }}
+CA_URL={{ pki_identity_ca_url | quote }}

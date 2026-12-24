@@ -1,0 +1,13 @@
+# Certificates this host gets from the private CA and keeps renewed. Empty = the role does nothing.
+# How to add one: README.md.
+pki_identity_list: []
+# Identity name -> its provisioner's private JWK, as JSON. From the host's SOPS file, never here.
+pki_identity_jwks: {}
+
+pki_identity_ca_url: https://192.168.9.246:9000
+# Public. Committed after the root ceremony; until then the role refuses a non-empty list.
+pki_identity_root: "{{ role_path }}/files/root_ca.crt"
+
+# The same package as roles/pki. Upgrade: change url and sha256 together, in both.
+pki_identity_step_cli_url: https://github.com/smallstep/cli/releases/download/v0.31.0/step-cli_0.31.0-1_amd64.deb
+pki_identity_step_cli_sha256: dbea61cba1854e07625d8f064d83441c7f9232edd9440bc08a78614dcc8232fc
