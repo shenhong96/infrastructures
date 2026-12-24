@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
 import stat
 import subprocess
@@ -41,6 +42,19 @@ PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): (
 DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
                      ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",)}
 FEED_FD = 3
+# The pinned collection's alias content checks (helper/alias.py validate_values and helper/validate.py), verbatim.
+COLLECTION_BUILTIN = re.compile(r"^(bogons|bogonsv6|sshlockout|virusprot|__wazuh_agent_drop|crowdsec_blocklists|"
+                                r"crowdsec6_blocklists)$|^__.*?_network$")
+MATCH_DOMAIN = re.compile(r"^(([a-zA-Z]{1})|([a-zA-Z]{1}[a-zA-Z]{1})|([a-zA-Z]{1}[0-9]{1})|([0-9]{1}[a-zA-Z]{1})|"
+                          r"([a-zA-Z0-9][-_.a-zA-Z0-9]{0,61}[a-zA-Z0-9]))\."
+                          r"([a-zA-Z]{2,13}|[a-zA-Z0-9-]{2,30}.[a-zA-Z]{2,3})$")
+MIDDLE, LAST = r"(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5]))", r"(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))"
+MATCH_URL = re.compile(
+    r"^(?:(?:https?|ftp)://)(?:\S+(?::\S*)?@)?(?:(?P<private_ip>(?:(?:10|127)" + MIDDLE + r"{2}" + LAST + r")|"
+    r"(?:(?:169\.254|192\.168)" + MIDDLE + LAST + r")|(?:172\.(?:1[6-9]|2\d|3[0-1])" + MIDDLE + LAST + r"))|"
+    r"(?P<public_ip>(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])" + MIDDLE + r"{2}" + LAST + r")|"
+    r"(?:(?:[a-z\u00a1-\uffff0-9]-?)*[a-z\u00a1-\uffff0-9]+)(?:\.(?:[a-z\u00a1-\uffff0-9]-?)*[a-z\u00a1-\uffff0-9]+)*"
+    r"(?:\.(?:[a-z\u00a1-\uffff]{2,})))(?::\d{2,5})?(?:/\S*)?(?:\?\S*)?$", re.UNICODE | re.I)
 # What a section names in another section: (area, section, field) -> (target section, check-mode defers it).
 REFS = {("wireguard", "peers", "servers"): ("servers", False), ("wireguard", "servers", "peers"): ("peers", True),
         ("monit", "services", "tests"): ("tests", True), ("monit", "services", "depends"): ("services", True)}
@@ -309,15 +323,73 @@ def dependency_order(services):
     return sorted(services, key=lambda s: order.index(s["name"]))
 
 
-def ip_or_blank(value):
-    """The collection's test for a Monit address: blank, or an IP, maybe in brackets."""
-    if not value.strip():
-        return True
+def is_ip(value):
     try:
         ipaddress.ip_address(value[1:-1] if value.startswith("[") else value)
     except ValueError:
         return False
     return True
+
+
+def is_port(value):
+    if value.strip() in ("any", ""):
+        return True
+    for part in value.split(":", 1):
+        if not (part.isdecimal() and 1 <= int(part) <= 65535):
+            try:
+                socket.getservbyname(part)
+            except OSError:
+                return False
+    return True
+
+
+def as_int(value):
+    try:
+        return int(value)
+    except ValueError:
+        return 0
+
+
+def is_network(value):
+    if "-" in value:
+        return all(map(is_ip, value.split("-", 1)))
+    value = value.lstrip("!")
+    try:
+        return is_ip(value) or bool(ipaddress.ip_network(value, strict=False))
+    except ValueError:
+        return False
+
+
+def fits(kind, value, names):
+    """The collection's own check of one alias value, which stops a module run, check mode included."""
+    if value in names:
+        return True
+    checks = {"port": is_port, "network": is_network, "networkgroup": lambda v: False,
+              "host": lambda v: bool(MATCH_DOMAIN.match(v)) or all(is_ip(x.strip("!")) for x in v.split("-", 1)),
+              "mac": lambda v: bool(re.match(r"^(?:[0-9a-fA-F]{2}:){1,5}[0-9a-fA-F]{2}$", v)),
+              "asn": lambda v: 1 <= as_int(v) <= 4294967296,
+              "dynipv6host": lambda v: is_ip(f"0000{v}"),
+              **dict.fromkeys(URL_TYPES, lambda v: bool(MATCH_URL.match(v)))}
+    return checks.get(kind, lambda v: True)(value)
+
+
+def alias_content_errors(aliases, names, defer=False):
+    """defer: a word may be an alias only the router has; the plan checks it against the router's names."""
+    return [f"aliases: {a['name']}: content doesn't fit type {a['type']} for the collection; fix the type or content "
+            "in the UI, then export again" for a in aliases
+            if not all(fits(a["type"], v, names) or defer and re.fullmatch(r"[A-Za-z_]\w*", v)
+                       for v in a["content"])]
+
+
+def module_alias_names(responses, live, want=()):
+    """The alias names the module accepts as content: the router's and the state's, minus the collection's builtins."""
+    names = unmanaged_aliases(responses, live) | {a["name"] for a in [*live["aliases"], *want]}
+    return {n for n in names if not COLLECTION_BUILTIN.match(n)}
+
+
+def ip_or_blank(value):
+    """The collection's test for a Monit address: blank, or an IP, maybe in brackets."""
+    return not value.strip() or is_ip(value)
 
 
 def path_changes(value, env):
@@ -399,6 +471,8 @@ def validate(area, doc, env=None):
                 if isinstance(item.get(field), str) and path_changes(item[field], env):
                     errors.append(f"{where}: {field} would be rewritten by Ansible's path handling "
                                   "(a $NAME set in your environment, or a leading ~)")
+    if area == "aliases" and not errors:
+        errors += alias_content_errors(doc["aliases"], {a["name"] for a in doc["aliases"]}, defer=True)
     if area == "wireguard" and not errors:
         errors += wireguard_errors(doc)
     if area == "monit" and not errors:
@@ -457,10 +531,11 @@ def memberships(doc):
             | {(s, p["name"]) for p in doc["peers"] for s in p["servers"]})
 
 
-def live_problems(area, live, want, unmanaged=()):
+def live_problems(area, live, want, unmanaged=(), names=()):
     """What applying `want` would break on the router as it is: checked before any write."""
     problems = [f"aliases: {a['name']} is on the router but not managed here (a login, a plugin's or built in); "
                 "the state must not name it" for a in want.get("aliases", []) if a["name"] in unmanaged]
+    problems += alias_content_errors(want.get("aliases", []), names)
     custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
     problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
                  for t in want.get("tests", []) if t["name"] in custom]
@@ -544,7 +619,10 @@ def fetch_area(area, ca_file=None, insecure=False):
 
 
 def export(area, ca_file=None, insecure=False):
-    doc = normalize(area, fetch_area(area, ca_file, insecure))
+    responses = fetch_area(area, ca_file, insecure)
+    doc = normalize(area, responses)
+    if area == "aliases" and (errors := alias_content_errors(doc["aliases"], module_alias_names(responses, doc))):
+        sys.exit("\n".join(errors))
     for t in [t for t in doc.get("tests", []) if t["type"] == "Custom"]:
         print(f"skipped test {t['name']}: a Custom test never converges; it stays in the UI", file=sys.stderr)
         doc["tests"].remove(t)
@@ -642,8 +720,10 @@ def plan(area, want, ca_file=None, insecure=False):
     responses = fetch_area(area, ca_file, insecure)
     live = normalize(area, responses)
     unmanaged = unmanaged_aliases(responses, live) if area == "aliases" else set()
+    names = module_alias_names(responses, live, want["aliases"]) if area == "aliases" else set()
     problems, deferred = references(area, live, want)
-    return {"changes": diff(area, live, want), "problems": problems + live_problems(area, live, want, unmanaged),
+    return {"changes": diff(area, live, want),
+            "problems": problems + live_problems(area, live, want, unmanaged, names),
             "servers": [s["name"] for s in live.get("servers", [])], "deferred": deferred}
 
 

@@ -183,12 +183,12 @@ class Normalize(unittest.TestCase):
                 self.assertNotIn("EXAMPLE_NETS", [a["name"] for a in norm("aliases", fx)["aliases"]])
                 self.assertNotIn("FAKE-TOKEN", out + err)
                 doc = example("aliases")
-                doc["aliases"][0]["content"] = [url]
+                doc["aliases"][0].update(type="url", content=[url])
                 errors = state.validate("aliases", doc, ENV)
                 self.assertTrue(errors)
                 self.assertNotIn("FAKE-TOKEN", "\n".join(errors))
         doc = example("aliases")
-        doc["aliases"][0]["content"] = ["https://feed.example.com/list.txt?format=plain"]
+        doc["aliases"][0].update(type="url", content=["https://feed.example.com/list.txt?format=plain"])
         self.assertEqual(state.validate("aliases", doc, ENV), [])
 
     def test_an_unexpected_answer_is_refused(self):
@@ -396,9 +396,54 @@ class Validate(unittest.TestCase):
         self.assertLessEqual({"EXAMPLE_FEED", "crowdsec_example", "bogons", "__lan_network"}, unmanaged)
         want = example("aliases")
         want["aliases"].append(dict(want["aliases"][0], name="EXAMPLE_FEED"))
-        problems = state.live_problems("aliases", live, want, unmanaged)
+        names = state.module_alias_names(FIXTURE, live, want["aliases"])
+        problems = state.live_problems("aliases", live, want, unmanaged, names)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("EXAMPLE_FEED", problems[0])
+
+    def test_alias_content_must_fit_its_type_for_the_collection(self):
+        good = {"host": ["192.0.2.1", "app.example.com", "192.0.2.1-192.0.2.9", "!192.0.2.3"],
+                "network": ["198.51.100.0/24", "2001:db8::/32", "!192.0.2.0/25", "192.0.2.1-192.0.2.9"],
+                "port": ["443", "8000:8080", "https", "any"], "url": ["https://feed.example.com/list.txt"],
+                "urltable": ["http://203.0.113.5/list.txt"], "mac": ["00:00:5e:00:53"], "asn": ["64496"],
+                "geoip": ["NL"], "networkgroup": ["EXAMPLE_NETS"]}
+        bad = {"url": ["198.51.100.0/24"], "urltable": ["feed.example.com/list.txt"], "host": ["198.51.100.0/24"],
+               "network": ["app.example.com"], "port": ["70000"], "mac": ["00:00:5e:00:53:zz"], "asn": ["0"],
+               "networkgroup": ["198.51.100.0/24"]}
+        for kind, values in good.items():
+            with self.subTest(f"good {kind}"):
+                doc = example("aliases")
+                doc["aliases"][0].update(type=kind, content=values, **(
+                    {"updatefreq_days": "1"} if kind == "urltable" else {}))
+                self.assertEqual(state.validate("aliases", doc, ENV), [])
+        for kind, values in bad.items():
+            with self.subTest(f"bad {kind}"):
+                doc = example("aliases")
+                doc["aliases"][0].update(type=kind, content=values, **(
+                    {"updatefreq_days": "1"} if kind == "urltable" else {}))
+                errors = state.validate("aliases", doc, ENV)
+                self.assertEqual(errors, [f"aliases: EXAMPLE_NETS: content doesn't fit type {kind} for the "
+                                          "collection; fix the type or content in the UI, then export again"])
+        fx = json.loads(json.dumps(FIXTURE))
+        entry = next(v for v in fx["/api/firewall/alias/get"]["alias"]["aliases"]["alias"].values()
+                     if v.get("name") == "EXAMPLE_NETS")
+        for o in entry["type"].values():
+            o["selected"] = int(o["value"] == "url")
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            code, out, err = quiet(state.export, "aliases")
+        self.assertIn("EXAMPLE_NETS: content doesn't fit type url", err)
+        self.assertNotIn("198.51.100", out + err)
+        live, want = norm("aliases"), example("aliases")
+        want["aliases"][3]["content"].append("ROUTER_ONLY")
+        self.assertEqual(state.validate("aliases", want, ENV), [], "a word may name an alias only the router has")
+        names = state.module_alias_names(FIXTURE, live, want["aliases"])
+        self.assertEqual(len(state.live_problems("aliases", live, want, set(), names)), 1)
+        want["aliases"][3]["content"][-1] = "__lan_network"
+        self.assertIn("__lan_network", state.unmanaged_aliases(FIXTURE, live))
+        self.assertEqual(len(state.live_problems("aliases", live, want, set(), names)), 1,
+                         "the collection doesn't count its built-in aliases as content")
+        want["aliases"][3]["content"][-1] = "EXAMPLE_PORTS"
+        self.assertEqual(state.live_problems("aliases", live, want, set(), names), [])
 
     def test_what_applying_would_break(self):
         live, want = norm("wireguard"), example("wireguard")
@@ -666,8 +711,9 @@ class Blobs(unittest.TestCase):
         blob = self.tmp / "aliases.sops.yaml"
         blob.write_text(blob.read_text().replace("data: ENC[", "data: ENC[x", 1))
         out = self.feed("aliases")
-        self.assertEqual(json.loads(out.stdout), {"plan": {"changes": [], "problems": [
-            f"{self.tmp}/aliases.sops.yaml: sops could not decrypt it"], "servers": [], "deferred": {}}, "desired": None})
+        problem = f"{self.tmp}/aliases.sops.yaml: sops could not decrypt it"
+        self.assertEqual(json.loads(out.stdout), {"desired": None, "plan": {
+            "changes": [], "problems": [problem], "servers": [], "deferred": {}}})
         self.assertNotIn("EXAMPLE_", out.stdout + out.stderr)
         bad = example("aliases")
         bad["aliases"][0]["name"] = "crowdsec_example"
