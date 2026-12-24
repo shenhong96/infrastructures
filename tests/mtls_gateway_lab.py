@@ -2,6 +2,7 @@
 and mounts, a throwaway step-ca, and a Debian "host" that issues, renews and reloads.
 Needs Docker and PyYAML: python3 tests/mtls_gateway_lab.py"""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -15,8 +16,10 @@ from test_pki_identity import ROLE, STACK, readme_identity, render_conf  # noqa:
 
 STEP_CA = "smallstep/step-ca:0.30.2"
 STEP_CLI = "smallstep/step-cli:" + re.search(r"/v([\d.]+)/step-cli_", (ROLE / "defaults/main.yml").read_text()).group(1)
-POD, HOST, NGINX, CA = "mtlsgw-pod", "mtlsgw-host", "mtlsgw-nginx", "mtlsgw-ca"  # all share the pod's network
-VOLUMES = {"pki": "mtlsgw-pki", "lab": "mtlsgw-lab", "wake": "mtlsgw-wake", "log": "mtlsgw-log"}
+RUN = f"mtlsgw-{os.getpid()}"  # two runs at once must not remove each other's containers
+IMAGE = f"{RUN}-img"
+POD, HOST, NGINX, CA = (f"{RUN}-{n}" for n in ("pod", "host", "nginx", "ca"))  # all share the pod's network
+VOLUMES = {n: f"{RUN}-{n}" for n in ("pki", "lab", "wake", "log")}
 SERVER, CALLER, CANARY = "gateway.mtls.home.arpa", "hermes.client.home.arpa", "s3cretcanary"
 
 # Every address nginx proxies to, answering with the path it was asked for.
@@ -155,7 +158,7 @@ def logged():
 
 
 def setup():
-    docker("build", "-q", "-t", "mtlsgw-img", "-", stdin=f"""FROM debian:13
+    docker("build", "-q", "-t", IMAGE, "-", stdin=f"""FROM debian:13
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli openssl curl ca-certificates >/dev/null
 COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
 """)
@@ -163,7 +166,7 @@ COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
            "for a in 192.168.9.162 192.168.9.156 192.168.9.151; do ip addr add $a/32 dev lo; done; exec python3 -c \"$0\"", UPSTREAM)
     docker("run", "-d", "--init", "--name", HOST, "--network", f"container:{POD}", "-v", f"{VOLUMES['pki']}:/etc/pki-identity",
            "-v", f"{VOLUMES['lab']}:/lab", "-v", f"{VOLUMES['log']}:/log", "-v", "/var/run/docker.sock:/var/run/docker.sock",
-           "-v", f"{ROLE / 'files/pki-identity'}:/usr/local/sbin/pki-identity:ro", "mtlsgw-img", "sleep", "infinity")
+           "-v", f"{ROLE / 'files/pki-identity'}:/usr/local/sbin/pki-identity:ro", IMAGE, "sleep", "infinity")
     host(SETUP)
 
     def provisioner(name, cn, usage):
@@ -181,7 +184,8 @@ COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
     until("step-ca", lambda: host("step ca health --ca-url https://127.0.0.1:9000 --root /lab/root.crt", check=False).returncode == 0)
 
     gateway = readme_identity()
-    gateway["reload"] = gateway["reload"].replace("hermes-homelab-gateway", NGINX)
+    for key in ("reload", "check"):
+        gateway[key] = gateway[key].replace("hermes-homelab-gateway", NGINX)
     client = {"name": "alertmanager", "cn": "alertmanager.client.home.arpa", "owner": "nobody", "group": "nogroup", "mode": "0400",
               "reload": "echo reloaded >> /lab/reloads"}
     for identity in (gateway, client):
@@ -211,18 +215,34 @@ def lab():
     up9091()
 
     print("-- 9443 is taken")
-    squat = ["docker", "exec", HOST, "openssl", "s_server", "-accept", "9443", "-cert", "/lab/hermes.crt", "-key", "/lab/hermes.key"]
-    squatter = subprocess.Popen(squat, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
-    time.sleep(1)
+
+    def squat():
+        p = subprocess.Popen(["docker", "exec", HOST, "openssl", "s_server", "-accept", "9443", "-cert", "/lab/hermes.crt", "-key", "/lab/hermes.key"],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        time.sleep(1)
+        return p
+
+    def free(squatter):
+        host("kill $(pidof openssl)")
+        squatter.wait(10)
+
+    squatter = squat()
     say("first certificate: the run fails", True, run().returncode != 0)
     say("  and is not forgotten", "/etc/pki-identity/gateway.reload-pending\n", host("ls /etc/pki-identity/*pending", check=False).stdout)
     docker("restart", NGINX)
     time.sleep(3)
     say("at start: 9091 up", re.compile("^200 "), plain("/api/v1/query"))
     say("  and nginx is not restarting", "true 0\n", docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", NGINX).stdout)
-    host("kill $(pidof openssl)")
-    squatter.wait(10)
-    say("freed: the next run opens it", (0, 0), (run().returncode, int(mtls(cert=None)[:3] != "400")))
+    free(squatter)
+    say("freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
+    docker("stop", NGINX)
+    squatter = squat()
+    docker("start", NGINX)
+    up9091()
+    say("taken at a later start, nothing due: every run fails", (True, True), (run().returncode != 0, run().returncode != 0))
+    free(squatter)
+    say("  freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
+    say("  and the one after has nothing to do", 0, run().returncode)
     host("rm /etc/pki-identity/gateway/tls.*")
     host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
     time.sleep(1)
@@ -311,6 +331,11 @@ def lab():
     say("still no restart", started, docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout)
     say("hermes still gets in", re.compile("^200 "), mtls())
 
+    print("-- two reloads at once")
+    both = " & ".join(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload || echo failed" for _ in range(2))
+    lost = [i for i in range(40) if "failed" in host(f"{both}; wait").stdout or host("sleep 0.3; openssl s_client -connect 127.0.0.1:9443 </dev/null 2>/dev/null | grep -c BEGIN", check=False).stdout.strip() != "1"]
+    say("9443 stays open", [], lost)
+
     print("-- expired")
     aged("--not-before -48h --not-after -24h")
     say("the client refuses it", re.compile("^curl 60 .*expired"), mtls())
@@ -373,11 +398,10 @@ def lab():
 def cleanup():
     docker("rm", "-f", NGINX, CA, HOST, POD, check=False)
     docker("volume", "rm", "-f", *VOLUMES.values(), check=False)
-    docker("rmi", "-f", "mtlsgw-img", check=False)
+    docker("rmi", "-f", IMAGE, check=False)
 
 
 if __name__ == "__main__":
-    cleanup()
     try:
         lab()
     finally:
