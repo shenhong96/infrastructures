@@ -38,7 +38,7 @@ semaphore_runner_env:
 # Every site.yml tag not in policy/gate.py's LAPTOP_TAGS (tests/test_apply_scope.py checks).
 semaphore_apply_tags: [base, samba, gitlab, jellyfin, nextcloud, proxy]
 # Excludes hosts whose SOPS vars the runner's key can't decrypt: loading them aborts the run.
-semaphore_apply_limit: all:!proxmox:!control:!diag
+semaphore_apply_limit: all:!proxmox:!control:!diag:!bao_pve
 # Switching the schedule off in the UI doesn't stop it (2.19.12): the emergency stop is the runner.
 semaphore_apply_on_merge: true
 

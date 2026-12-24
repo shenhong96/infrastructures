@@ -15,6 +15,10 @@
 - name: Firewall
   ansible.builtin.import_tasks: firewall.yml
 
+- name: What CT 124 needs from the host
+  ansible.builtin.import_tasks: openbao.yml
+  tags: host_openbao
+
 - name: What the monitoring server reads
   ansible.builtin.import_tasks: monitoring.yml
   tags: host_monitoring

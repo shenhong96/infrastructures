@@ -1,0 +1,10 @@
+/var/log/openbao/audit.log {
+    size 50M
+    rotate 5
+    missingok
+    nocreate
+    su openbao openbao
+    postrotate
+        systemctl kill -s HUP --kill-whom=main openbao
+    endscript
+}

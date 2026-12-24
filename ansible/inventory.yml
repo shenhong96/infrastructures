@@ -21,6 +21,7 @@ all:
     skip_inside:
       hosts:
         diag: # no sshd, so no base role
+        bao_pve:
     komodo:
       hosts:
         apps:
@@ -256,3 +257,22 @@ all:
             # Docker on Ubuntu 24.04 can't start containers here without it.
             lxc.mount.entry: /dev/null sys/module/apparmor/parameters/enabled none bind 0 0
             lxc.apparmor.profile: unconfined
+        # Laptop only, like control and diag.
+        bao_pve:
+          vmid: 124
+          dataset: ZFS-DATA/proxmox-dataset/images/openbao
+          container_connection: pct # no sshd inside
+          pct:
+            arch: amd64
+            cores: '1'
+            features: nesting=1
+            hostname: bao-pve
+            memory: '1024'
+            mp0: /rpool/openbao-seal,mp=/etc/openbao-seal,ro=1
+            nameserver: 192.168.9.151
+            net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:24,ip=192.168.9.164/24,type=veth
+            onboot: '1'
+            ostype: ubuntu
+            rootfs: ZFS-DATA:124/vm-124-disk-0.raw,size=8G
+            swap: '0'
+            unprivileged: '1'

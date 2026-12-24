@@ -1,0 +1,112 @@
+# What CT 124 needs from the host. Run it before --tags lxc: the role refuses an empty bind mount.
+- name: Snapshot encryption tool
+  ansible.builtin.apt:
+    name: age
+    state: present
+
+- name: Datasets
+  ansible.builtin.shell: zfs list -H -o name {{ item }} >/dev/null 2>&1 || { zfs create {{ item }} && echo created; }
+  loop: [rpool/openbao-seal, rpool/openbao-backup]
+  register: proxmox_host_openbao_datasets
+  changed_when: "'created' in proxmox_host_openbao_datasets.stdout"
+
+- name: Datasets are mounted
+  ansible.builtin.command: mountpoint -q /{{ item }}
+  loop: [rpool/openbao-seal, rpool/openbao-backup]
+  changed_when: false
+
+# 100000 and 100971 are root and group openbao (971) as the unprivileged CT sees them.
+- name: Unlock key folder
+  ansible.builtin.file:
+    path: /rpool/openbao-seal
+    state: directory
+    owner: "100000"
+    group: "100971"
+    mode: "0750"
+
+- name: Snapshot folder
+  ansible.builtin.file:
+    path: /rpool/openbao-backup
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Binary, like the disk key in storage.yml: compare first, then decode on the host.
+- name: Unlock key is current
+  ansible.builtin.slurp:
+    src: /rpool/openbao-seal/seal.key
+  register: proxmox_host_openbao_seal
+  failed_when: false
+  changed_when: proxmox_host_openbao_seal.content | default('') != hostvars['bao_pve'].openbao_seal_key_b64
+  no_log: true
+
+- name: Write the unlock key
+  ansible.builtin.shell: |
+    set -e
+    cd /rpool/openbao-seal
+    umask 077
+    base64 -d > .seal.key.new
+    [ "$(stat -c %s .seal.key.new)" = 32 ]
+    mv .seal.key.new seal.key
+  args:
+    stdin: "{{ hostvars['bao_pve'].openbao_seal_key_b64 }}"
+  when: proxmox_host_openbao_seal is changed and not ansible_check_mode
+  changed_when: true
+  no_log: true
+
+- name: Unlock key permissions
+  ansible.builtin.file:
+    path: /rpool/openbao-seal/seal.key
+    state: file
+    owner: "100000"
+    group: "100971"
+    mode: "0440"
+  when: not ansible_check_mode
+
+# pmxcfs refuses temp files and chmod, so write with tee, as firewall.yml does.
+- name: Read the current firewall file
+  ansible.builtin.slurp:
+    src: /etc/pve/firewall/124.fw
+  register: proxmox_host_openbao_fw
+  failed_when: false
+
+- name: Firewall
+  ansible.builtin.command:
+    cmd: tee /etc/pve/firewall/124.fw
+    stdin: "{{ lookup('ansible.builtin.file', '124.fw') }}"
+    stdin_add_newline: true
+  when: (proxmox_host_openbao_fw.content | default('') | b64decode | trim) != lookup('ansible.builtin.file', '124.fw') | trim
+  changed_when: true
+
+- name: Snapshot job folder
+  ansible.builtin.file:
+    path: /etc/openbao-snapshot
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Snapshot job CA
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../openbao/files/ca.crt"
+    dest: /etc/openbao-snapshot/ca.crt
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot copy key
+  ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -C openbao-copy -f /etc/openbao-snapshot/id_ed25519
+  args:
+    creates: /etc/openbao-snapshot/id_ed25519
+
+- name: Read its public half
+  ansible.builtin.command: cat /etc/openbao-snapshot/id_ed25519.pub
+  register: proxmox_host_openbao_copy_key
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Public half, for the machine that receives the copies
+  ansible.builtin.debug:
+    var: proxmox_host_openbao_copy_key.stdout
+  when: not ansible_check_mode

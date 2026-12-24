@@ -93,6 +93,14 @@
   roles:
     - diag
 
+# Laptop only (gate LAPTOP_TAGS): its keys are encrypted to the admin key alone.
+- name: OpenBao
+  hosts: bao_pve
+  tags: openbao
+  gather_facts: false
+  roles:
+    - openbao
+
 # Core goes before the agents: a rebuilt Core needs their keys before any connects.
 - name: Komodo Core
   hosts: komodo
