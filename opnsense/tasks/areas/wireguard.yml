@@ -1,0 +1,102 @@
+---
+- name: WireGuard | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: wireguard
+
+- name: WireGuard | peers (linked only to instances that already exist; new instances link them next)
+  oxlorg.opnsense.wireguard_peer:
+    firewall: "{{ opnsense_firewall }}"
+    name: "{{ item.name }}"
+    enabled: "{{ item.enabled }}"
+    public_key: "{{ item.public_key }}"
+    psk: "{{ item.psk | default(omit) }}"
+    allowed_ips: "{{ item.allowed_ips }}"
+    server: "{{ item.server }}"
+    port: "{{ item.port }}"
+    keepalive: "{{ item.keepalive }}"
+    servers: "{{ item.servers | intersect(opnsense_plan.servers) }}"
+    reload: false
+  loop: "{{ opnsense_desired.peers }}"
+  register: opnsense_wireguard_peers
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: WireGuard | peers went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_wireguard_peers.results | default([opnsense_wireguard_peers])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      peers failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: WireGuard | instances
+  oxlorg.opnsense.wireguard_server:
+    firewall: "{{ opnsense_firewall }}"
+    name: "{{ item.name }}"
+    enabled: "{{ item.enabled }}"
+    public_key: "{{ item.public_key }}"
+    private_key: "{{ item.private_key }}"
+    port: "{{ item.port }}"
+    mtu: "{{ item.mtu }}"
+    dns_servers: "{{ item.dns_servers }}"
+    allowed_ips: "{{ item.allowed_ips }}"
+    disable_routes: "{{ item.disable_routes }}"
+    gateway: "{{ item.gateway }}"
+    peers: "{{ item.peers }}"
+    reload: false
+  loop: "{{ opnsense_desired.servers }}"
+  register: opnsense_wireguard_servers
+  when: not opnsense_reload_only and not (opnsense_dry_run and item.name in opnsense_plan.deferred.servers)
+  no_log: true
+  failed_when: false
+
+- name: WireGuard | instances went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_wireguard_servers.results | default([opnsense_wireguard_servers])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      instances failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: WireGuard | reload once
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: wireguard
+    controller: service
+    command: reconfigure
+    action: post
+  when: >-
+    (opnsense_wireguard_peers is changed
+    or opnsense_wireguard_servers is changed
+    or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: WireGuard | reload once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: WireGuard | names that changed
+  ansible.builtin.set_fact:
+    opnsense_changed: >-
+      {{ (((opnsense_wireguard_peers.results | default([])) | selectattr('changed') | map(attribute='item.name') | list))
+      + (((opnsense_wireguard_servers.results | default([])) | selectattr('changed') | map(attribute='item.name') | list)) }}
+  no_log: true
+
+- name: WireGuard | what changed (names only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"

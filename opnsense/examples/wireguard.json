@@ -1,0 +1,54 @@
+{
+  "area": "wireguard",
+  "peers": [
+    {
+      "allowed_ips": [
+        "198.51.100.2/32"
+      ],
+      "enabled": true,
+      "keepalive": 25,
+      "name": "example-peer-a",
+      "port": 51820,
+      "psk": "EXAMPLE-PSK-NOT-REAL=",
+      "public_key": "EXAMPLE-PEER-A-PUBLIC-KEY-NOT-REAL=",
+      "server": "203.0.113.5",
+      "servers": [
+        "ExampleWG"
+      ]
+    },
+    {
+      "allowed_ips": [
+        "198.51.100.3/32"
+      ],
+      "enabled": false,
+      "keepalive": null,
+      "name": "example-peer-b",
+      "port": null,
+      "public_key": "EXAMPLE-PEER-B-PUBLIC-KEY-NOT-REAL=",
+      "server": "",
+      "servers": [
+        "ExampleWG"
+      ]
+    }
+  ],
+  "servers": [
+    {
+      "allowed_ips": [
+        "198.51.100.1/24"
+      ],
+      "disable_routes": false,
+      "dns_servers": [],
+      "enabled": true,
+      "gateway": "",
+      "mtu": 1420,
+      "name": "ExampleWG",
+      "peers": [
+        "example-peer-a",
+        "example-peer-b"
+      ],
+      "port": 51820,
+      "private_key": "EXAMPLE-SERVER-PRIVATE-KEY-NOT-REAL=",
+      "public_key": "EXAMPLE-SERVER-PUBLIC-KEY-NOT-REAL="
+    }
+  ]
+}

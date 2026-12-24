@@ -1,0 +1,22 @@
+---
+- name: OPNsense | check every area (never writes)
+  hosts: localhost
+  gather_facts: false
+  check_mode: true
+  vars:
+    opnsense_check_play: true
+  module_defaults:
+    group/oxlorg.opnsense.all:
+      api_port: "{{ opnsense_api_port }}"
+      api_credential_file: "{{ opnsense_api_key_file }}"
+      ssl_verify: true
+      ssl_ca_file: "{{ opnsense_ca_file or omit }}"
+  tasks:
+    - name: OPNsense | preflight
+      ansible.builtin.include_tasks: tasks/preflight.yml
+
+    - name: OPNsense | check one area
+      ansible.builtin.include_tasks: "tasks/areas/{{ opnsense_check_area }}.yml"
+      loop: "{{ [opnsense_area] if opnsense_area is defined else opnsense_areas }}"
+      loop_control:
+        loop_var: opnsense_check_area

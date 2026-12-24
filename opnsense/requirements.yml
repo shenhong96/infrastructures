@@ -1,0 +1,4 @@
+---
+collections:
+  - name: oxlorg.opnsense
+    version: "26.7.11"

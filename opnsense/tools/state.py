@@ -1,0 +1,683 @@
+#!/usr/bin/env python3
+"""The router's desired state, one encrypted blob per area: export it from the API, or diff it against the router."""
+import argparse
+import base64
+import graphlib
+import json
+import os
+import re
+import ssl
+import stat
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent.parent
+REPO = HERE.parent
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+EXCLUDED_ALIAS = re.compile(r"^(__|crowdsec)", re.I)
+BUILTIN_ALIASES = {"bogons", "bogonsv6", "sshlockout", "virusprot"}
+ALIAS_TYPES = {"host", "network", "port", "url", "urltable", "urljson", "geoip", "networkgroup", "mac", "asn",
+               "dynipv6host"}
+URL_TYPES = {"url", "urltable", "urljson"}
+SECRET_FIELDS = {"private_key", "psk"}
+HIDDEN_VALUES = {("monit", "services"): {"path", "start", "stop"}, ("monit", "tests"): {"path"}}
+CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
+SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
+BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on"}
+NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder"}
+LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
+         "unlink_peers", "unlink_servers"}
+PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): ("path",)}
+DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
+                     ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",)}
+FEED_FD = 3
+# What a section names in another section: (area, section, field) -> (target section, check-mode defers it).
+REFS = {("wireguard", "peers", "servers"): ("servers", False), ("wireguard", "servers", "peers"): ("peers", True),
+        ("monit", "services", "tests"): ("tests", True), ("monit", "services", "depends"): ("services", True)}
+
+
+def state_dir():
+    """Exports always go here; reading may point elsewhere (tests) with OPNSENSE_STATE_DIR."""
+    return Path(os.environ.get("OPNSENSE_STATE_DIR") or HERE / "state")
+
+
+def flag(v):
+    return v in (1, "1", True)
+
+
+def selected(v):
+    if isinstance(v, dict):
+        return next((k for k, o in v.items() if flag(o.get("selected"))), "")
+    return v or ""
+
+
+def selected_keys(v):
+    if isinstance(v, dict):
+        return sorted(k for k, o in v.items() if k and flag(o.get("selected")))
+    return sorted(x for x in re.split(r"[\n,]", v or "") if x) if isinstance(v, str) else sorted(v or [])
+
+
+def selected_values(v):
+    if isinstance(v, dict):
+        return sorted(o["value"] for o in v.values() if flag(o.get("selected")) and o.get("value"))
+    return selected_keys(v)
+
+
+def listed(v):
+    if isinstance(v, dict):
+        return sorted(k for k in v if k)
+    return selected_keys(v)
+
+
+def number(v):
+    """A blank stays None: the modules send None as "", so the router's blank is kept."""
+    return int(v) if str(v).strip().isdigit() else None
+
+
+def credential_url(value):
+    if "://" not in value:
+        return False
+    u = urllib.parse.urlsplit(value)
+    return bool(u.username or u.password or any(CREDENTIAL.search(k) for k, _ in urllib.parse.parse_qsl(u.query)))
+
+
+def alias(raw):
+    kind = selected(raw.get("type"))
+    name = raw.get("name", "")
+    if kind not in ALIAS_TYPES or EXCLUDED_ALIAS.match(name) or name in BUILTIN_ALIASES:
+        return None
+    if selected(raw.get("authtype")) or raw.get("password") or any(map(credential_url, listed(raw.get("content")))):
+        print(f"skipped alias {name}: URL authentication stays in the UI", file=sys.stderr)
+        return None
+    out = {
+        "name": name, "type": kind, "content": listed(raw.get("content")),
+        "description": raw.get("description", ""), "categories": selected_values(raw.get("categories")),
+        "statistics": flag(raw.get("counters")), "enabled": flag(raw.get("enabled")),
+    }
+    if kind in ("urltable", "urljson"):
+        out["updatefreq_days"] = str(raw.get("updatefreq", ""))
+    if kind == "urljson":
+        out["path_expression"] = raw.get("path_expression", "")
+    if kind == "dynipv6host":
+        out["interface"] = selected(raw.get("interface"))
+    return out
+
+
+def unbound_host(raw):
+    rr = selected(raw.get("rr"))
+    out = {
+        "hostname": raw.get("hostname", ""), "domain": raw.get("domain", ""), "record_type": rr,
+        "value": raw.get("mx" if rr == "MX" else "server", ""), "description": raw.get("description", ""),
+        "add_ptr": flag(raw.get("addptr")), "enabled": flag(raw.get("enabled")),
+    }
+    if rr == "MX":
+        out["prio"] = number(raw.get("mxprio"))
+    return out
+
+
+def wg_server(raw):
+    if selected(raw.get("carp_depend_on")):
+        sys.exit(f"instance {raw.get('name')} depends on a CARP VIP, which this tool doesn't manage")
+    return {
+        "name": raw.get("name", ""), "enabled": flag(raw.get("enabled")),
+        "public_key": raw.get("pubkey", ""), "private_key": raw.get("privkey", ""), "port": number(raw.get("port")),
+        "mtu": number(raw.get("mtu")), "dns_servers": selected_keys(raw.get("dns")),
+        "allowed_ips": selected_keys(raw.get("tunneladdress")), "disable_routes": flag(raw.get("disableroutes")),
+        "gateway": raw.get("gateway", ""), "peers": selected_values(raw.get("peers")),
+    }
+
+
+def wg_peer(raw):
+    out = {
+        "name": raw.get("name", ""), "enabled": flag(raw.get("enabled")), "public_key": raw.get("pubkey", ""),
+        "allowed_ips": selected_keys(raw.get("tunneladdress")), "server": raw.get("serveraddress", ""),
+        "port": number(raw.get("serverport")), "keepalive": number(raw.get("keepalive")),
+        "servers": selected_values(raw.get("servers")),
+    }
+    if raw["psk"]:
+        out["psk"] = raw["psk"]
+    return out
+
+
+def monit_test(raw):
+    return {"name": raw.get("name", ""), "type": selected(raw.get("type")), "condition": raw.get("condition", ""),
+            "action": selected(raw.get("action")), "path": raw.get("path", "")}
+
+
+def monit_service(raw):
+    out = {"name": raw.get("name", ""), "enabled": flag(raw.get("enabled")), "type": selected(raw.get("type")),
+           "service_timeout": number(raw.get("timeout")), "interface": selected(raw.get("interface")),
+           "tests": selected_values(raw.get("tests")), "depends": selected_values(raw.get("depends"))}
+    for field in ("pidfile", "match", "path", "address", "start", "stop", "polltime", "description"):
+        out[field] = raw.get(field, "")
+    return out
+
+
+def monit_alert(raw):
+    return {"recipient": raw.get("recipient", ""), "enabled": flag(raw.get("enabled")),
+            "not_on": flag(raw.get("noton")), "events": selected_keys(raw.get("events")),
+            "format": raw.get("format", ""), "reminder": number(raw.get("reminder")),
+            "description": raw.get("description", "")}
+
+
+def section(path, entries, normalize, key, required, optional=(), raw="", bools="", numbers=""):
+    """raw, bools, numbers: the API's fields every live entry must have, since a missing one reads as off, blank or
+    unlinked; bools must be "0" or "1", numbers digits or blank."""
+    return {"path": path, "entries": entries, "normalize": normalize, "key": key,
+            "required": set(required.split()), "optional": set(optional), "raw": tuple(raw.split()),
+            "bools": tuple(bools.split()), "numbers": tuple(numbers.split())}
+
+
+# Sections in apply order: what a later one references must exist first.
+AREAS = {
+    "aliases": {"aliases": section(
+        "/api/firewall/alias/get", ("alias", "aliases", "alias"), alias, ("name",),
+        "name type content description categories statistics enabled",
+        ("updatefreq_days", "path_expression", "interface"),
+        "name type content description categories authtype password updatefreq path_expression interface",
+        "counters enabled")},
+    "unbound_hosts": {"hosts": section(
+        "/api/unbound/settings/get", ("unbound", "hosts", "host"), unbound_host, ("hostname", "domain", "record_type"),
+        "hostname domain record_type value description add_ptr enabled", ("prio",),
+        "hostname domain rr server mx description", "addptr enabled", "mxprio")},
+    "wireguard": {
+        "peers": section(
+            "/api/wireguard/client/get", ("client", "clients", "client"), wg_peer, ("name",),
+            "name enabled public_key allowed_ips server port keepalive servers", ("psk", "unlink_servers"),
+            "name pubkey psk tunneladdress serveraddress servers", "enabled", "serverport keepalive"),
+        "servers": section(
+            "/api/wireguard/server/get", ("server", "servers", "server"), wg_server, ("name",),
+            "name enabled public_key private_key port mtu dns_servers allowed_ips disable_routes gateway peers",
+            ("unlink_peers",), "name pubkey privkey dns tunneladdress gateway peers carp_depend_on",
+            "enabled disableroutes", "port mtu"),
+    },
+    "monit": {
+        "tests": section("/api/monit/settings/get", ("monit", "test"), monit_test, ("name",),
+                         "name type condition action path", (), "name type condition action path"),
+        "services": section(
+            "/api/monit/settings/get", ("monit", "service"), monit_service, ("name",),
+            "name enabled type service_timeout interface tests depends pidfile match path address start stop "
+            "polltime description", (),
+            "name type interface tests depends pidfile match path address start stop polltime description", "enabled",
+            "timeout"),
+        "alerts": section("/api/monit/settings/get", ("monit", "alert"), monit_alert, ("recipient",),
+                          "recipient enabled not_on events format reminder description", (),
+                          "recipient events format description", "enabled noton", "reminder"),
+    },
+}
+
+
+def sort_key(area, name, spec):
+    if (area, name) == ("aliases", "aliases"):
+        return lambda i: (i["type"] == "networkgroup", i["name"])
+    return lambda i: tuple(str(i[k]) for k in spec["key"])
+
+
+def live_entries(area, name, responses):
+    """{uuid: raw entry} of one section; anything unexpected stops the run."""
+    spec, where = AREAS[area][name], f"GET {AREAS[area][name]['path']}"
+    entries = responses.get(spec["path"])
+    for k in spec["entries"]:
+        if not isinstance(entries, dict) or k not in entries:
+            sys.exit(f"{where}: unexpected answer (no {'.'.join(spec['entries'])}); nothing written")
+        entries = entries[k]
+    if entries == []:
+        entries = {}
+    if not isinstance(entries, dict):
+        sys.exit(f"{where}: unexpected answer ({'.'.join(spec['entries'])} is not a list of entries)")
+    out = {}
+    for uuid, raw in entries.items():
+        if not isinstance(raw, dict):
+            sys.exit(f"{where}: entry {uuid} is not an object")
+        if not UUID.fullmatch(str(uuid)):
+            if area == "aliases" and raw.get("name") == uuid:
+                continue
+            sys.exit(f"{where}: an entry's key is not a UUID")
+        if flag(raw.get("is_automatic")):
+            continue
+        if missing := [f for f in spec["raw"] + spec["bools"] + spec["numbers"] if f not in raw]:
+            sys.exit(f"{where}: entry {uuid} has no {', '.join(missing)}; nothing written")
+        if bad := [f for f in spec["bools"] if raw[f] not in ("0", "1")] + [
+                f for f in spec["numbers"] if not (isinstance(raw[f], str) and re.fullmatch(r"[0-9]*", raw[f]))]:
+            sys.exit(f"{where}: entry {uuid} has a malformed {', '.join(bad)}; nothing written")
+        out[uuid] = raw
+    return out
+
+
+def normalize(area, responses):
+    doc = {"area": area}
+    for name, spec in AREAS[area].items():
+        items = [i for i in map(spec["normalize"], live_entries(area, name, responses).values()) if i is not None]
+        if any(malformed(i) for i in items):
+            sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
+        doc[name] = sorted(items, key=sort_key(area, name, spec))
+    return doc
+
+
+def unmanaged_aliases(responses, live):
+    """Aliases on the router the state may not name: built in, a plugin's, or with a login."""
+    names = {raw.get("name") for raw in live_entries("aliases", "aliases", responses).values()}
+    entries = responses["/api/firewall/alias/get"]["alias"]["aliases"]["alias"] or {}
+    names |= {k for k in entries if not UUID.fullmatch(str(k))}
+    return names - {a["name"] for a in live["aliases"]}
+
+
+def malformed(item):
+    def ok(field, v):
+        if field in BOOLS:
+            return isinstance(v, bool)
+        if field in NUMBERS:
+            return v is None or type(v) is int
+        if field in LISTS:
+            return isinstance(v, list) and all(isinstance(x, str) for x in v)
+        return isinstance(v, str)
+    return sorted(f for f, v in item.items() if not ok(f, v))
+
+
+def dependency_order(services):
+    """Each service after the managed services it depends on; graphlib.CycleError on a cycle."""
+    names = {s["name"] for s in services}
+    order = list(graphlib.TopologicalSorter({s["name"]: set(s["depends"]) & names for s in services}).static_order())
+    return sorted(services, key=lambda s: order.index(s["name"]))
+
+
+def path_changes(value, env):
+    """Ansible's path type runs expandvars and expanduser on the value: an inline script must survive both."""
+    expanded = re.sub(r"\$(\w+|\{([^}]*)\})", lambda m: env.get(m.group(2) or m.group(1), m.group(0)), value)
+    return expanded != value or value.startswith("~")
+
+
+def wireguard_errors(doc):
+    """Keys present, and a link between two managed objects listed on both sides."""
+    errors = []
+    peers = {p.get("name"): p for p in doc["peers"]}
+    servers = {s.get("name"): s for s in doc["servers"]}
+    errors += [f"peers: {n}: no public key" for n, p in peers.items() if not p.get("public_key")]
+    errors += [f"servers: {n}: no private key (export with --with-keys)" for n, s in servers.items()
+               if not s.get("private_key")]
+    for n, s in servers.items():
+        for p in s.get("peers", []):
+            if p in peers and n not in peers[p].get("servers", []):
+                errors.append(f"servers: {n} lists peer {p}, but the peer doesn't list the instance")
+    for n, p in peers.items():
+        for s in p.get("servers", []):
+            if s in servers and n not in servers[s].get("peers", []):
+                errors.append(f"peers: {n} lists instance {s}, but the instance doesn't list the peer")
+    return errors
+
+
+def validate(area, doc, env=None):
+    if area not in AREAS:
+        return [f"unknown area {area!r}; managed: {', '.join(sorted(AREAS))}"]
+    sections = AREAS[area]
+    if not isinstance(doc, dict) or doc.get("area") != area or set(doc) != {"area", *sections}:
+        return [f"not a {area} document: needs area: {area} and exactly {', '.join(sections)}"]
+    env = os.environ if env is None else env
+    errors = []
+    for name, spec in sections.items():
+        if not isinstance(doc[name], list):
+            return [f"{name}: not a list"]
+        seen = set()
+        for n, item in enumerate(doc[name]):
+            where = f"{name}[{n}]"
+            if not isinstance(item, dict):
+                return [f"{where}: not a mapping"]
+            if missing := spec["required"] - item.keys():
+                errors.append(f"{where}: missing {', '.join(sorted(missing))}")
+            if extra := item.keys() - spec["required"] - spec["optional"]:
+                errors.append(f"{where}: unmanaged fields {', '.join(sorted(extra))}")
+            if bad := malformed(item):
+                errors.append(f"{where}: malformed {', '.join(bad)}")
+                continue
+            key = tuple(str(item.get(k)) for k in spec["key"])
+            if key in seen:
+                errors.append(f"{where}: duplicate {'/'.join(spec['key'])}")
+            seen.add(key)
+            if area == "aliases":
+                alias_name = str(item.get("name", ""))
+                if (EXCLUDED_ALIAS.match(alias_name) or alias_name in BUILTIN_ALIASES
+                        or item.get("type") not in ALIAS_TYPES):
+                    errors.append(f"{where}: alias {alias_name} is built in or owned by a plugin")
+            if area == "aliases" and any(credential_url(str(c)) for c in item.get("content", [])):
+                errors.append(f"{where}: alias {item.get('name')}: a URL carries a login or a token; keep it in the UI")
+            if (area == "aliases" and item.get("type") in ("urltable", "urljson")
+                    and not str(item.get("updatefreq_days", "")).strip()):
+                errors.append(f"{where}: blank refresh frequency, and the module would send its own default; "
+                              "set it in the UI, then export again")
+            if area == "unbound_hosts" and item.get("record_type") not in ("A", "AAAA", "MX"):
+                errors.append(f"{where}: record_type must be A, AAAA or MX")
+            for field in DEFAULTED_NUMBERS.get((area, name), ()):
+                if field in item and item[field] is None:
+                    errors.append(f"{where}: {field} is blank on the router, and the module would send its own "
+                                  "default instead; set a value in the UI, then export again")
+            for field in PATH_FIELDS.get((area, name), ()):
+                if isinstance(item.get(field), str) and path_changes(item[field], env):
+                    errors.append(f"{where}: {field} would be rewritten by Ansible's path handling "
+                                  "(a $NAME set in your environment, or a leading ~)")
+    if area == "wireguard" and not errors:
+        errors += wireguard_errors(doc)
+    if area == "monit" and not errors:
+        try:
+            dependency_order(doc["services"])
+        except graphlib.CycleError:
+            errors.append("services: depends has a cycle")
+    return errors
+
+
+def keyed(area, name, items):
+    return {"/".join(str(i[k]) for k in AREAS[area][name]["key"]): i for i in items}
+
+
+def diff(area, live, want):
+    lines = []
+    for name in AREAS[area]:
+        have, need = keyed(area, name, live[name]), keyed(area, name, want[name])
+        lines += [f"{name}: only on the router: {k} (apply never deletes it)" for k in sorted(have.keys() - need.keys())]
+        lines += [f"{name}: to create: {k}" for k in sorted(need.keys() - have.keys())]
+        for k in sorted(have.keys() & need.keys()):
+            for field in sorted(have[k].keys() | need[k].keys()):
+                a, b = have[k].get(field), need[k].get(field)
+                if a == b:
+                    continue
+                if field in SECRET_FIELDS:
+                    shown = "(secret differs)"
+                elif field in HIDDEN_VALUES.get((area, name), ()) or (
+                        field == "content" and URL_TYPES & {have[k].get("type"), need[k].get("type")}):
+                    shown = "(changed; value not shown)"
+                else:
+                    shown = f"{json.dumps(a)} -> {json.dumps(b)}"
+                lines.append(f"{name}: {k}: {field}: {shown}")
+    return lines
+
+
+def references(area, live, want):
+    """(problems, {section: names whose check needs an object this run creates first})."""
+    problems, deferred = [], {name: [] for name in AREAS[area]}
+    for (a, name, field), (target, defers) in REFS.items():
+        if a != area:
+            continue
+        on_router, in_state = keyed(area, target, live[target]), keyed(area, target, want[target])
+        for item in want[name]:
+            for ref in item[field]:
+                if ref not in on_router and ref not in in_state:
+                    problems.append(f"{name}: {item['name']}: {field} names {ref}, which is neither in the state "
+                                    "nor on the router")
+                elif ref not in on_router and defers and item["name"] not in deferred[name]:
+                    deferred[name].append(item["name"])
+    return problems, deferred
+
+
+def memberships(doc):
+    return ({(s["name"], p) for s in doc["servers"] for p in s["peers"]}
+            | {(s, p["name"]) for p in doc["peers"] for s in p["servers"]})
+
+
+def live_problems(area, live, want, unmanaged=()):
+    """What applying `want` would break on the router as it is: checked before any write."""
+    problems = [f"aliases: {a['name']} is on the router but not managed here (a login, a plugin's or built in); "
+                "the state must not name it" for a in want.get("aliases", []) if a["name"] in unmanaged]
+    if area != "wireguard":
+        return problems
+    have_peers, want_peers = keyed(area, "peers", live["peers"]), keyed(area, "peers", want["peers"])
+    want_servers = keyed(area, "servers", want["servers"])
+    for n in sorted(have_peers.keys() & want_peers.keys()):
+        if have_peers[n].get("psk") and not want_peers[n].get("psk"):
+            problems.append(f"peers: {n}: the router has a PSK and the state has none (applying would wipe it)")
+    for s, p in sorted(memberships(live)):
+        if p in want_peers and s not in want_peers[p]["servers"] and s not in want_peers[p].get("unlink_servers", []):
+            problems.append(f"peers: {p}: would leave instance {s}; list it in the peer's unlink_servers to mean it")
+        if s in want_servers and p not in want_servers[s]["peers"] and p not in want_servers[s].get("unlink_peers", []):
+            problems.append(f"servers: {s}: would unlink peer {p}; list it in unlink_peers to mean it")
+    return problems
+
+
+def credentials(path):
+    if not path:
+        sys.exit("set OPNSENSE_API_KEY_FILE to the API key file OPNsense gave you")
+    p = Path(path).expanduser().resolve()
+    if p.is_relative_to(REPO.resolve()):
+        sys.exit(f"{p}: inside the repo; keep the API key file outside it")
+    try:
+        st = p.stat()
+    except OSError:
+        sys.exit(f"{p}: no such file")
+    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
+        sys.exit(f"{p}: must be a regular file with mode 0600")
+    pairs = dict(line.strip().split("=", 1) for line in p.read_text().splitlines() if "=" in line)
+    if not pairs.get("key") or not pairs.get("secret"):
+        sys.exit(f"{p}: needs key=... and secret=... lines")
+    return pairs["key"], pairs["secret"]
+
+
+def tls_context(ca_file=None, insecure=False):
+    if insecure:
+        print("WARNING: TLS verification is off", file=sys.stderr)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        return ctx
+    return ssl.create_default_context(cafile=ca_file)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would resend the Authorization header to wherever a redirect points."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def opener(context):
+    return urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=context))
+
+
+def fetch(host, port, path, auth, context):
+    token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
+    req = urllib.request.Request(f"https://{host}:{port}{path}", method="GET",
+                                 headers={"Authorization": f"Basic {token}", "Accept": "application/json"})
+    try:
+        with opener(context).open(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"GET {path}: HTTP {e.code}" + (" (redirects are refused)" if 300 <= e.code < 400 else ""))
+    except urllib.error.URLError as e:
+        sys.exit(f"GET {path}: {e.reason}")
+    except ValueError:
+        sys.exit(f"GET {path}: the answer is not JSON")
+
+
+def fetch_area(area, ca_file=None, insecure=False):
+    auth = credentials(os.environ.get("OPNSENSE_API_KEY_FILE"))
+    host = os.environ.get("OPNSENSE_HOST")
+    if not host:
+        sys.exit("set OPNSENSE_HOST to the router's name on its certificate")
+    port = int(os.environ.get("OPNSENSE_PORT") or 443)
+    ctx = tls_context(ca_file or os.environ.get("OPNSENSE_CA_FILE") or None, insecure)
+    paths = {spec["path"] for spec in AREAS[area].values()}
+    return {p: fetch(host, port, p, auth, ctx) for p in sorted(paths)}
+
+
+def export(area, ca_file=None, insecure=False):
+    return normalize(area, fetch_area(area, ca_file, insecure))
+
+
+def has_secrets(doc):
+    return any(item.get(f) for k, v in doc.items() if isinstance(v, list) for item in v for f in SECRET_FIELDS)
+
+
+def sealed_for(text, recipient):
+    """Only one key opens it: exactly this age recipient, and no other SOPS key provider."""
+    try:
+        meta = yaml.safe_load(text)["sops"]
+    except (yaml.YAMLError, TypeError, KeyError):
+        return False
+    if not isinstance(meta, dict):
+        return False
+    age = meta.get("age")
+    others = [k for k, v in meta.items() if k != "age" and v and (k in SOPS_PROVIDERS or isinstance(v, (list, dict)))]
+    return (not others and isinstance(age, list) and len(age) == 1 and isinstance(age[0], dict)
+            and age[0].get("recipient") == recipient)
+
+
+def expected_recipient(path):
+    """The admin key for opnsense/state; a read from OPNSENSE_STATE_DIR (tests) names its own."""
+    if Path(path).resolve().parent == (HERE / "state").resolve():
+        return admin_recipient()
+    return os.environ.get("OPNSENSE_STATE_RECIPIENT") or sys.exit("set OPNSENSE_STATE_RECIPIENT with OPNSENSE_STATE_DIR")
+
+
+def check_sealed(path):
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        sys.exit(f"{path}: no such file")
+    if not sealed_for(text, expected_recipient(path)):
+        sys.exit(f"{path}: not encrypted to exactly the expected age key (and no other key); refusing to read it")
+
+
+def decrypt(path):
+    check_sealed(path)
+    out = subprocess.run(["sops", "-d", "--input-type", "yaml", "--output-type", "binary", str(path)],
+                         capture_output=True)
+    if out.returncode:
+        sys.exit(f"{path}: sops could not decrypt it")
+    try:
+        return json.loads(out.stdout)
+    except ValueError:
+        sys.exit(f"{path}: the decrypted blob is not JSON")
+
+
+def admin_recipient():
+    """The default rule (the one without a path_regex) in the repo's .sops.yaml."""
+    rules = re.findall(r"^  - (path_regex: \S+.*\n    )?age: (\S+)", (REPO / ".sops.yaml").read_text(), re.M)
+    return next(age for path, age in rules if not path)
+
+
+def export_target(area):
+    target = HERE / "state" / f"{area}.sops.yaml"
+    if target.parent.is_symlink() or target.is_symlink() or target.parent.resolve() != HERE.resolve() / "state":
+        sys.exit(f"{target}: state/ and its files must be plain files inside opnsense/")
+    return target
+
+
+def encrypt(path, text):
+    """Encrypt in memory, check the result, and only then replace the target."""
+    out = subprocess.run(["sops", "-e", "--filename-override", os.path.relpath(path, REPO), "--input-type", "binary",
+                          "--output-type", "yaml", "/dev/stdin"], input=text.encode(), cwd=REPO, capture_output=True)
+    if out.returncode:
+        sys.exit(f"{path}: sops could not encrypt it; nothing changed")
+    if not sealed_for(out.stdout.decode(), admin_recipient()):
+        sys.exit(f"{path}: the new blob is not encrypted to exactly the admin key; nothing changed")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(f".new-{path.name}")
+    try:
+        new.write_bytes(out.stdout)
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
+def check(area, doc):
+    if errors := validate(area, doc):
+        sys.exit("\n".join(errors))
+    return doc
+
+
+def plan(area, ca_file=None, insecure=False):
+    """What the playbooks print and check before any write; never a secret or a script."""
+    want = check(area, decrypt(state_dir() / f"{area}.sops.yaml"))
+    responses = fetch_area(area, ca_file, insecure)
+    live = normalize(area, responses)
+    unmanaged = unmanaged_aliases(responses, live) if area == "aliases" else set()
+    problems, deferred = references(area, live, want)
+    return {"changes": diff(area, live, want), "problems": problems + live_problems(area, live, want, unmanaged),
+            "servers": [s["name"] for s in live.get("servers", [])], "deferred": deferred}
+
+
+def feed(area):
+    """What the playbooks read: only into a pipe on fd 3, so a plain run can't print the plaintext."""
+    try:
+        mode = os.fstat(FEED_FD).st_mode
+    except OSError:
+        sys.exit("feed is for the playbooks only; use diff to look at the state")
+    if not stat.S_ISFIFO(mode) or os.isatty(FEED_FD):
+        sys.exit("feed is for the playbooks only; use diff to look at the state")
+    doc = check(area, decrypt(state_dir() / f"{area}.sops.yaml"))
+    if area == "monit":
+        doc["services"] = dependency_order(doc["services"])
+    with os.fdopen(FEED_FD, "w") as out:
+        out.write(json.dumps(doc))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="{export,diff}")
+    ex = sub.add_parser("export", help="read the area from the router (GET only) and encrypt it into state/")
+    df = sub.add_parser("diff", help="compare the router with the encrypted state; secrets are never shown")
+    fd = sub.add_parser("feed")
+    sealed = sub.add_parser("sealed")
+    reseal = sub.add_parser("reseal")
+    for p in (ex, df):
+        p.add_argument("area", choices=sorted(AREAS))
+        p.add_argument("--ca-file", help="CA bundle to trust (default: OPNSENSE_CA_FILE, else the system's)")
+        p.add_argument("--insecure", action="store_true", help="skip TLS verification (never by default)")
+    ex.add_argument("--stdout", action="store_true",
+                    help="unbound_hosts only: print the plaintext instead; never redirect it into the repo")
+    ex.add_argument("--with-keys", action="store_true",
+                    help="include WireGuard private keys and PSKs (only into the encrypted file)")
+    ex.add_argument("--allow-empty", action="store_true", help="let an empty section replace a non-empty one")
+    df.add_argument("--json", action="store_true", help="one JSON line (what the playbooks read); exit 0")
+    for p in (fd, sealed, reseal):
+        p.add_argument("area", choices=sorted(AREAS))
+    a = ap.parse_args(argv)
+
+    if a.cmd == "feed":
+        return feed(a.area)
+    if a.cmd == "sealed":
+        return check_sealed(export_target(a.area))
+    if a.cmd == "reseal":
+        text = sys.stdin.read()
+        try:
+            json.loads(text)
+        except ValueError:
+            sys.exit("STOP: not JSON, nothing written")
+        return encrypt(export_target(a.area), text)
+    if a.cmd == "diff":
+        try:
+            result = plan(a.area, a.ca_file, a.insecure)
+        except SystemExit as e:
+            if not a.json:
+                raise
+            result = {"changes": [], "problems": [str(e.code)], "servers": [], "deferred": {}}
+        if a.json:
+            print(json.dumps(result))
+            return
+        lines = result["changes"] + [f"PROBLEM: {p}" for p in result["problems"]]
+        print("\n".join(lines) or f"{a.area}: router matches the state")
+        sys.exit(1 if lines else 0)
+    if a.stdout and a.area != "unbound_hosts":
+        sys.exit(f"--stdout is only for unbound_hosts: {a.area} can hold keys, scripts or URLs with a token")
+    live = export(a.area, a.ca_file, a.insecure)
+    if has_secrets(live) and not a.with_keys:
+        sys.exit(f"{a.area} holds private keys or PSKs: re-run with --with-keys (they go only into the encrypted file)")
+    text = json.dumps(check(a.area, live), indent=2, sort_keys=True) + "\n"
+    if a.stdout:
+        sys.stdout.write(text)
+        return
+    target = export_target(a.area)
+    if target.exists() and not a.allow_empty:
+        old = decrypt(target)
+        if emptied := [n for n in AREAS[a.area] if old.get(n) and not live[n]]:
+            sys.exit(f"{a.area}: the router has no {', '.join(emptied)} but the state does; "
+                     "re-run with --allow-empty if that is right")
+    encrypt(target, text)
+    counts = ", ".join(f"{len(v)} {k}" for k, v in live.items() if isinstance(v, list))
+    print(f"{a.area}: {counts} encrypted into {target}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

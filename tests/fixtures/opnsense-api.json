@@ -1,0 +1,1359 @@
+{
+ "/api/firewall/alias/get": {
+  "alias": {
+   "aliases": {
+    "alias": {
+     "1f6c8a0e-0000-4000-8000-000000000001": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "192.0.2.10": {
+        "selected": 1,
+        "value": "192.0.2.10"
+       },
+       "192.0.2.11": {
+        "selected": 1,
+        "value": "192.0.2.11"
+       }
+      },
+      "counters": "0",
+      "description": "Example servers",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "EXAMPLE_SERVERS",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 0,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 1,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "1f6c8a0e-0000-4000-8000-000000000002": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 1,
+        "value": "example"
+       }
+      },
+      "content": {
+       "443": {
+        "selected": 1,
+        "value": "443"
+       },
+       "8443": {
+        "selected": 1,
+        "value": "8443"
+       }
+      },
+      "counters": "0",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "EXAMPLE_PORTS",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 0,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 1,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "1f6c8a0e-0000-4000-8000-000000000003": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "198.51.100.0/24": {
+        "selected": 1,
+        "value": "198.51.100.0/24"
+       },
+       "203.0.113.0/25": {
+        "selected": 1,
+        "value": "203.0.113.0/25"
+       }
+      },
+      "counters": "1",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "EXAMPLE_NETS",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 0,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 1,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "1f6c8a0e-0000-4000-8000-000000000004": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "EXAMPLE_NETS": {
+        "selected": 1,
+        "value": "EXAMPLE_NETS"
+       },
+       "EXAMPLE_SERVERS": {
+        "selected": 1,
+        "value": "EXAMPLE_SERVERS"
+       }
+      },
+      "counters": "0",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "EXAMPLE_GROUP",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 0,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 1,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "1f6c8a0e-0000-4000-8000-000000000005": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "": {
+        "selected": 1,
+        "value": ""
+       }
+      },
+      "counters": "0",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "crowdsec_example",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 1,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "1f6c8a0e-0000-4000-8000-000000000006": {
+      "authtype": {
+       "": {
+        "selected": 0,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 1,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "https://feed.example.com/list": {
+        "selected": 1,
+        "value": "https://feed.example.com/list"
+       }
+      },
+      "counters": "0",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "EXAMPLE_FEED",
+      "password": "FAKE-PASSWORD",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 0,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 1,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "__lan_network": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "192.0.2.0/24": {
+        "selected": 1,
+        "value": "192.0.2.0/24"
+       }
+      },
+      "counters": "0",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "__lan_network",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 0,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 1,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     },
+     "bogons": {
+      "authtype": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "Basic": {
+        "selected": 0,
+        "value": "Basic"
+       }
+      },
+      "categories": {
+       "0e4d6a5b-0000-4000-8000-00000000c001": {
+        "selected": 0,
+        "value": "example"
+       }
+      },
+      "content": {
+       "": {
+        "selected": 1,
+        "value": ""
+       }
+      },
+      "counters": "0",
+      "description": "",
+      "enabled": "1",
+      "expire": "",
+      "interface": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       },
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       }
+      },
+      "name": "bogons",
+      "password": "",
+      "path_expression": "",
+      "proto": {
+       "IPv4": {
+        "selected": 1,
+        "value": "IPv4"
+       }
+      },
+      "type": {
+       "asn": {
+        "selected": 0,
+        "value": "asn"
+       },
+       "dynipv6host": {
+        "selected": 0,
+        "value": "dynipv6host"
+       },
+       "external": {
+        "selected": 1,
+        "value": "external"
+       },
+       "geoip": {
+        "selected": 0,
+        "value": "geoip"
+       },
+       "host": {
+        "selected": 0,
+        "value": "host"
+       },
+       "internal": {
+        "selected": 0,
+        "value": "internal"
+       },
+       "mac": {
+        "selected": 0,
+        "value": "mac"
+       },
+       "network": {
+        "selected": 0,
+        "value": "network"
+       },
+       "networkgroup": {
+        "selected": 0,
+        "value": "networkgroup"
+       },
+       "port": {
+        "selected": 0,
+        "value": "port"
+       },
+       "url": {
+        "selected": 0,
+        "value": "url"
+       },
+       "urljson": {
+        "selected": 0,
+        "value": "urljson"
+       },
+       "urltable": {
+        "selected": 0,
+        "value": "urltable"
+       }
+      },
+      "updatefreq": "",
+      "username": ""
+     }
+    }
+   },
+   "geoip": {
+    "url": ""
+   }
+  }
+ },
+ "/api/monit/settings/get": {
+  "monit": {
+   "alert": {
+    "7f2c4a6e-0000-4000-8000-000000000001": {
+     "description": "",
+     "enabled": "1",
+     "events": {
+      "action": {
+       "selected": 0,
+       "value": "action"
+      },
+      "checksum": {
+       "selected": 0,
+       "value": "checksum"
+      },
+      "connection": {
+       "selected": 0,
+       "value": "connection"
+      },
+      "nonexist": {
+       "selected": 0,
+       "value": "nonexist"
+      },
+      "status": {
+       "selected": 1,
+       "value": "status"
+      },
+      "timeout": {
+       "selected": 1,
+       "value": "timeout"
+      }
+     },
+     "format": "",
+     "noton": "0",
+     "recipient": "alerts@example.com",
+     "reminder": "10"
+    }
+   },
+   "general": {
+    "enabled": "1",
+    "mailserver": "smtp.example.com",
+    "password": "FAKE-SMTP-PASSWORD"
+   },
+   "service": {
+    "6e1b3f5d-0000-4000-8000-000000000001": {
+     "address": "",
+     "depends": {},
+     "description": "",
+     "enabled": "1",
+     "interface": {
+      "": {
+       "selected": 1,
+       "value": "none"
+      },
+      "lan": {
+       "selected": 0,
+       "value": "LAN"
+      },
+      "wan": {
+       "selected": 0,
+       "value": "WAN"
+      }
+     },
+     "match": "",
+     "name": "ExampleHost",
+     "path": "",
+     "pidfile": "",
+     "polltime": "",
+     "start": "",
+     "stop": "",
+     "tests": {
+      "5d0a2e4c-0000-4000-8000-000000000001": {
+       "selected": 1,
+       "value": "ExampleCPU"
+      },
+      "5d0a2e4c-0000-4000-8000-000000000002": {
+       "selected": 0,
+       "value": "example_disk_test"
+      }
+     },
+     "timeout": "300",
+     "type": {
+      "custom": {
+       "selected": 0,
+       "value": "custom"
+      },
+      "directory": {
+       "selected": 0,
+       "value": "directory"
+      },
+      "fifo": {
+       "selected": 0,
+       "value": "fifo"
+      },
+      "file": {
+       "selected": 0,
+       "value": "file"
+      },
+      "filesystem": {
+       "selected": 0,
+       "value": "filesystem"
+      },
+      "host": {
+       "selected": 0,
+       "value": "host"
+      },
+      "network": {
+       "selected": 0,
+       "value": "network"
+      },
+      "process": {
+       "selected": 0,
+       "value": "process"
+      },
+      "system": {
+       "selected": 1,
+       "value": "system"
+      }
+     }
+    },
+    "6e1b3f5d-0000-4000-8000-000000000002": {
+     "address": "",
+     "depends": {},
+     "description": "Fake disk check: | $() ${} quotes newlines",
+     "enabled": "1",
+     "interface": {
+      "": {
+       "selected": 1,
+       "value": "none"
+      },
+      "lan": {
+       "selected": 0,
+       "value": "LAN"
+      },
+      "wan": {
+       "selected": 0,
+       "value": "WAN"
+      }
+     },
+     "match": "",
+     "name": "example_disk_check",
+     "path": "/bin/sh -c 'u=$(df -P / | awk \"NR==2 {print \\$5}\" | tr -d %); [ \"${u:-0}\" -lt 90 ] || { echo \"disk at \\\"${u}%\\\"\"; exit 1; }\necho \"disk $u%\" | logger -t example'",
+     "pidfile": "",
+     "polltime": "",
+     "start": "/bin/sh -c 'd=/tmp/example-check; mkdir -p \"$d\"; date +%s > \"$d/run-$(id -u).txt\"\nls \"$d\" | head -n 3 | xargs echo'",
+     "stop": "",
+     "tests": {
+      "5d0a2e4c-0000-4000-8000-000000000001": {
+       "selected": 0,
+       "value": "ExampleCPU"
+      },
+      "5d0a2e4c-0000-4000-8000-000000000002": {
+       "selected": 1,
+       "value": "example_disk_test"
+      }
+     },
+     "timeout": "300",
+     "type": {
+      "custom": {
+       "selected": 1,
+       "value": "custom"
+      },
+      "directory": {
+       "selected": 0,
+       "value": "directory"
+      },
+      "fifo": {
+       "selected": 0,
+       "value": "fifo"
+      },
+      "file": {
+       "selected": 0,
+       "value": "file"
+      },
+      "filesystem": {
+       "selected": 0,
+       "value": "filesystem"
+      },
+      "host": {
+       "selected": 0,
+       "value": "host"
+      },
+      "network": {
+       "selected": 0,
+       "value": "network"
+      },
+      "process": {
+       "selected": 0,
+       "value": "process"
+      },
+      "system": {
+       "selected": 0,
+       "value": "system"
+      }
+     }
+    }
+   },
+   "test": {
+    "5d0a2e4c-0000-4000-8000-000000000001": {
+     "action": {
+      "alert": {
+       "selected": 1,
+       "value": "alert"
+      },
+      "exec": {
+       "selected": 0,
+       "value": "exec"
+      },
+      "restart": {
+       "selected": 0,
+       "value": "restart"
+      },
+      "start": {
+       "selected": 0,
+       "value": "start"
+      },
+      "stop": {
+       "selected": 0,
+       "value": "stop"
+      },
+      "unmonitor": {
+       "selected": 0,
+       "value": "unmonitor"
+      }
+     },
+     "condition": "cpu usage is greater than 75%",
+     "name": "ExampleCPU",
+     "path": "",
+     "type": {
+      "Custom": {
+       "selected": 0,
+       "value": "Custom"
+      },
+      "Existence": {
+       "selected": 0,
+       "value": "Existence"
+      },
+      "NetworkInterface": {
+       "selected": 0,
+       "value": "NetworkInterface"
+      },
+      "NetworkPing": {
+       "selected": 0,
+       "value": "NetworkPing"
+      },
+      "ProcessResource": {
+       "selected": 0,
+       "value": "ProcessResource"
+      },
+      "ProgramStatus": {
+       "selected": 0,
+       "value": "ProgramStatus"
+      },
+      "SpaceUsage": {
+       "selected": 0,
+       "value": "SpaceUsage"
+      },
+      "SystemResource": {
+       "selected": 1,
+       "value": "SystemResource"
+      }
+     }
+    },
+    "5d0a2e4c-0000-4000-8000-000000000002": {
+     "action": {
+      "alert": {
+       "selected": 0,
+       "value": "alert"
+      },
+      "exec": {
+       "selected": 0,
+       "value": "exec"
+      },
+      "restart": {
+       "selected": 1,
+       "value": "restart"
+      },
+      "start": {
+       "selected": 0,
+       "value": "start"
+      },
+      "stop": {
+       "selected": 0,
+       "value": "stop"
+      },
+      "unmonitor": {
+       "selected": 0,
+       "value": "unmonitor"
+      }
+     },
+     "condition": "status != 0",
+     "name": "example_disk_test",
+     "path": "",
+     "type": {
+      "Custom": {
+       "selected": 0,
+       "value": "Custom"
+      },
+      "Existence": {
+       "selected": 0,
+       "value": "Existence"
+      },
+      "NetworkInterface": {
+       "selected": 0,
+       "value": "NetworkInterface"
+      },
+      "NetworkPing": {
+       "selected": 0,
+       "value": "NetworkPing"
+      },
+      "ProcessResource": {
+       "selected": 0,
+       "value": "ProcessResource"
+      },
+      "ProgramStatus": {
+       "selected": 1,
+       "value": "ProgramStatus"
+      },
+      "SpaceUsage": {
+       "selected": 0,
+       "value": "SpaceUsage"
+      },
+      "SystemResource": {
+       "selected": 0,
+       "value": "SystemResource"
+      }
+     }
+    }
+   }
+  }
+ },
+ "/api/unbound/settings/get": {
+  "unbound": {
+   "general": {
+    "enabled": "1"
+   },
+   "hosts": {
+    "host": {
+     "2a7d9b1f-0000-4000-8000-000000000001": {
+      "addptr": "1",
+      "description": "Example app",
+      "domain": "example.lan",
+      "enabled": "1",
+      "hostname": "app",
+      "mx": "",
+      "mxprio": "",
+      "rr": {
+       "A": {
+        "selected": 1,
+        "value": "A (IPv4 address)"
+       },
+       "AAAA": {
+        "selected": 0,
+        "value": "AAAA (IPv6 address)"
+       },
+       "MX": {
+        "selected": 0,
+        "value": "MX (Mail server)"
+       }
+      },
+      "server": "192.0.2.20"
+     },
+     "2a7d9b1f-0000-4000-8000-000000000002": {
+      "addptr": "0",
+      "description": "",
+      "domain": "example.lan",
+      "enabled": "1",
+      "hostname": "app",
+      "mx": "",
+      "mxprio": "",
+      "rr": {
+       "A": {
+        "selected": 0,
+        "value": "A (IPv4 address)"
+       },
+       "AAAA": {
+        "selected": 1,
+        "value": "AAAA (IPv6 address)"
+       },
+       "MX": {
+        "selected": 0,
+        "value": "MX (Mail server)"
+       }
+      },
+      "server": "2001:db8::20"
+     },
+     "2a7d9b1f-0000-4000-8000-000000000003": {
+      "addptr": "0",
+      "description": "",
+      "domain": "example.lan",
+      "enabled": "0",
+      "hostname": "mail",
+      "mx": "mx.example.com",
+      "mxprio": "10",
+      "rr": {
+       "A": {
+        "selected": 0,
+        "value": "A (IPv4 address)"
+       },
+       "AAAA": {
+        "selected": 0,
+        "value": "AAAA (IPv6 address)"
+       },
+       "MX": {
+        "selected": 1,
+        "value": "MX (Mail server)"
+       }
+      },
+      "server": ""
+     }
+    }
+   }
+  }
+ },
+ "/api/wireguard/client/get": {
+  "client": {
+   "clients": {
+    "client": {
+     "3b8e0c2a-0000-4000-8000-000000000001": {
+      "enabled": "1",
+      "keepalive": "25",
+      "name": "example-peer-a",
+      "psk": "EXAMPLE-PSK-NOT-REAL=",
+      "pubkey": "EXAMPLE-PEER-A-PUBLIC-KEY-NOT-REAL=",
+      "serveraddress": "203.0.113.5",
+      "serverport": "51820",
+      "servers": {
+       "4c9f1d3b-0000-4000-8000-000000000001": {
+        "selected": 1,
+        "value": "ExampleWG"
+       }
+      },
+      "tunneladdress": {
+       "198.51.100.2/32": {
+        "selected": 1,
+        "value": "198.51.100.2/32"
+       }
+      }
+     },
+     "3b8e0c2a-0000-4000-8000-000000000002": {
+      "enabled": "0",
+      "keepalive": "",
+      "name": "example-peer-b",
+      "psk": "",
+      "pubkey": "EXAMPLE-PEER-B-PUBLIC-KEY-NOT-REAL=",
+      "serveraddress": "",
+      "serverport": "",
+      "servers": {
+       "4c9f1d3b-0000-4000-8000-000000000001": {
+        "selected": 1,
+        "value": "ExampleWG"
+       }
+      },
+      "tunneladdress": {
+       "198.51.100.3/32": {
+        "selected": 1,
+        "value": "198.51.100.3/32"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "/api/wireguard/server/get": {
+  "server": {
+   "servers": {
+    "server": {
+     "4c9f1d3b-0000-4000-8000-000000000001": {
+      "carp_depend_on": {
+       "": {
+        "selected": 1,
+        "value": "none"
+       }
+      },
+      "disableroutes": "0",
+      "dns": {},
+      "enabled": "1",
+      "gateway": "",
+      "instance": "0",
+      "mtu": "1420",
+      "name": "ExampleWG",
+      "peers": {
+       "3b8e0c2a-0000-4000-8000-000000000001": {
+        "selected": 1,
+        "value": "example-peer-a"
+       },
+       "3b8e0c2a-0000-4000-8000-000000000002": {
+        "selected": 1,
+        "value": "example-peer-b"
+       }
+      },
+      "port": "51820",
+      "privkey": "EXAMPLE-SERVER-PRIVATE-KEY-NOT-REAL=",
+      "pubkey": "EXAMPLE-SERVER-PUBLIC-KEY-NOT-REAL=",
+      "tunneladdress": {
+       "198.51.100.1/24": {
+        "selected": 1,
+        "value": "198.51.100.1/24"
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

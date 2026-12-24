@@ -1,0 +1,30 @@
+---
+- name: OPNsense | apply one area
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/oxlorg.opnsense.all:
+      api_port: "{{ opnsense_api_port }}"
+      api_credential_file: "{{ opnsense_api_key_file }}"
+      ssl_verify: true
+      ssl_ca_file: "{{ opnsense_ca_file or omit }}"
+  tasks:
+    - name: OPNsense | exactly one area is selected
+      ansible.builtin.assert:
+        that:
+          - opnsense_area is defined
+          - opnsense_area in opnsense_areas
+        fail_msg: "pick one area: -e opnsense_area=<{{ opnsense_areas | join('|') }}>"
+        quiet: true
+
+    - name: OPNsense | WireGuard and Monit can cut a tunnel or run commands
+      ansible.builtin.assert:
+        that: opnsense_area not in ['wireguard', 'monit'] or opnsense_wireguard_confirmed
+        fail_msg: "{{ opnsense_area }} can cut a tunnel or run commands: run it from the LAN with -e confirm_wireguard=yes"
+        quiet: true
+
+    - name: OPNsense | preflight
+      ansible.builtin.include_tasks: tasks/preflight.yml
+
+    - name: OPNsense | apply the area
+      ansible.builtin.include_tasks: "tasks/areas/{{ opnsense_area }}.yml"
