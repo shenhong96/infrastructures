@@ -65,8 +65,8 @@ class Modules(unittest.TestCase):
     def setUp(self):
         self.api.fixture = json.loads(json.dumps(FIXTURE))
         self.api.requests.clear()
-        self.api.fail_writes = self.api.redirect = False
-        self.api.reload_reply = None
+        self.api.fail_writes, self.api.redirect = 0, False
+        self.api.reload_reply = self.api.on_get = None
         self.api.errors.clear()
         for area in ("aliases", "unbound_hosts", "wireguard", "monit"):
             self.seal(area, example(area))
@@ -139,6 +139,9 @@ class Modules(unittest.TestCase):
         code, text = self.play("apply.yml", "-e", "opnsense_area=wireguard", "-e", "confirm_wireguard=yes")
         self.assertEqual(code, 0, text[-1500:])
         self.assertIn(("POST", "/api/wireguard/service/reconfigure"), self.api.writes())
+        out = subprocess.run([sys.executable, str(OPN / "tools/state.py"), "diff", "wireguard"], env=self.env,
+                             capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "wireguard: router matches the state"), out.stdout)
 
     def converge(self, area, *extra):
         """Apply once (one reload), then a check finds nothing left to change; returns the apply's writes."""
@@ -222,10 +225,41 @@ class Modules(unittest.TestCase):
                 doc = example(area)
                 doc[name][0]["enabled"] = not doc[name][0]["enabled"]
                 self.seal(area, doc)
-                self.api.fail_writes = True
+                self.api.fail_writes = 99
                 code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
                 self.assertNotEqual(code, 0)
                 self.assertIn("withheld", text)
+
+    def test_a_failed_write_stops_the_loop(self):
+        changes = {"unbound_hosts": ("hosts", lambda i: i.update(description="changed")),
+                   "wireguard": ("peers", lambda i: i.update(keepalive=30)),
+                   "monit": ("tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles"))}
+        for area, (name, change) in changes.items():
+            with self.subTest(area):
+                self.setUp()
+                doc = example(area)
+                for item in doc[name][:2]:
+                    change(item)
+                self.seal(area, doc)
+                self.api.fail_writes = 1
+                code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"{name if area != 'unbound_hosts' else 'converge'} failed on the router", text)
+                self.assertIn("withheld", text)
+                self.assertEqual(len(self.api.writes()), 1, self.api.writes())
+
+    def test_apply_writes_the_state_it_checked(self):
+        doc = example("wireguard")
+        doc["peers"][0]["keepalive"] = 30
+        self.seal("wireguard", doc)
+        other = json.loads(json.dumps(doc))
+        other["peers"][0].pop("psk")
+        other["peers"][0]["allowed_ips"] = ["198.51.100.99/32"]
+        self.api.on_get = lambda: self.seal("wireguard", other)
+        code, text = self.play("apply.yml", "-e", "opnsense_area=wireguard", "-e", "confirm_wireguard=yes")
+        self.assertEqual(code, 0, text[-2500:])
+        self.assertIn("/api/wireguard/client/set_client", "".join(p for _, p in self.api.writes()))
+        self.assertNotIn("198.51.100.99", "".join(b or "" for _, _, b, _ in self.api.requests))
 
     def test_debug_mode_is_refused(self):
         self.env["ANSIBLE_DEBUG"] = "1"

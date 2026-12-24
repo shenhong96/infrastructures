@@ -59,8 +59,8 @@ class FakeApi:
 
     def __init__(self, cert, key):
         self.fixture, self.requests, self.errors = {}, [], []
-        self.fail_writes = self.redirect = False
-        self.reload_reply = None
+        self.fail_writes, self.redirect = 0, False
+        self.reload_reply = self.on_get = None
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -76,6 +76,9 @@ class FakeApi:
 
             def do_GET(self):
                 api.requests.append(("GET", self.path, None, self.headers.get("Authorization")))
+                if api.on_get:
+                    hook, api.on_get = api.on_get, None
+                    hook()
                 if api.redirect:
                     return self.reply(302, {}, [("Location", "/elsewhere" + self.path)])
                 if self.path in api.fixture:
@@ -100,6 +103,7 @@ class FakeApi:
                 if self.path in RELOADS:
                     return self.reply(*api.reload_reply or (200, {RELOADS[self.path]: "ok"}))
                 if api.fail_writes:
+                    api.fail_writes -= 1
                     return self.reply(500, {"echo": body, "smtp": "FAKE-SMTP-PASSWORD"})
                 route, _, uuid = self.path.rpartition("/")
                 if route in TOGGLES:

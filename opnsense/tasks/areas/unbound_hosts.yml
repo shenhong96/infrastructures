@@ -19,6 +19,8 @@
     reload: false
   loop: "{{ opnsense_desired.hosts }}"
   register: opnsense_unbound_hosts
+  loop_control:
+    break_when: opnsense_unbound_hosts.failed_when_suppressed_exception is defined
   when: not opnsense_reload_only
   no_log: true
   failed_when: false

@@ -1,7 +1,14 @@
 ---
-- name: Prepare | what would change (secrets and scripts never shown)
+- name: Prepare | read the state once, and plan against that same read (secrets and scripts never shown)
   ansible.builtin.set_fact:
-    opnsense_plan: "{{ lookup('ansible.builtin.pipe', opnsense_tool ~ ' diff ' ~ (opnsense_prepare | quote) ~ ' --json') | from_json }}"
+    opnsense_read: "{{ lookup('ansible.builtin.pipe', opnsense_tool ~ ' feed ' ~ (opnsense_prepare | quote) ~ ' 3>&1 >/dev/null') | from_json }}"
+  no_log: true
+
+- name: Prepare | the plan, and the state it checked
+  ansible.builtin.set_fact:
+    opnsense_plan: "{{ opnsense_read.plan }}"
+    opnsense_desired: "{{ opnsense_read.desired }}"
+  no_log: true
 
 - name: Prepare | changes
   ansible.builtin.debug:
@@ -17,8 +24,3 @@
   ansible.builtin.debug:
     msg: "{{ opnsense_plan.deferred }}"
   when: opnsense_dry_run and opnsense_plan.deferred.values() | flatten | length > 0
-
-- name: Prepare | read the desired state
-  ansible.builtin.set_fact:
-    opnsense_desired: "{{ lookup('ansible.builtin.pipe', opnsense_tool ~ ' feed ' ~ (opnsense_prepare | quote) ~ ' 3>&1 >/dev/null') | from_json }}"
-  no_log: true

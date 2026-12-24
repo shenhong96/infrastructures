@@ -20,6 +20,8 @@
     reload: false
   loop: "{{ opnsense_desired.peers }}"
   register: opnsense_wireguard_peers
+  loop_control:
+    break_when: opnsense_wireguard_peers.failed_when_suppressed_exception is defined
   when: not opnsense_reload_only
   no_log: true
   failed_when: false
@@ -51,6 +53,8 @@
     reload: false
   loop: "{{ opnsense_desired.servers }}"
   register: opnsense_wireguard_servers
+  loop_control:
+    break_when: opnsense_wireguard_servers.failed_when_suppressed_exception is defined
   when: not opnsense_reload_only and not (opnsense_dry_run and item.name in opnsense_plan.deferred.servers)
   no_log: true
   failed_when: false

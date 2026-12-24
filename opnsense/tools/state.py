@@ -27,6 +27,8 @@ ALIAS_TYPES = {"host", "network", "port", "url", "urltable", "urljson", "geoip",
                "dynipv6host"}
 URL_TYPES = {"url", "urltable", "urljson"}
 SECRET_FIELDS = {"private_key", "psk"}
+KEYS = {"private_key", "public_key", "psk"}
+LOCAL_FIELDS = {"unlink_peers", "unlink_servers"}
 HIDDEN_VALUES = {("monit", "services"): {"path", "match", "start", "stop"}, ("monit", "tests"): {"path", "condition"}}
 CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
 SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
@@ -296,7 +298,7 @@ def malformed(item):
             return v is None or type(v) is int
         if field in LISTS:
             return isinstance(v, list) and all(isinstance(x, str) for x in v)
-        return isinstance(v, str)
+        return isinstance(v, str) and (field not in KEYS or v == v.strip())
     return sorted(f for f, v in item.items() if not ok(f, v))
 
 
@@ -418,8 +420,8 @@ def diff(area, live, want):
         lines += [f"{name}: only on the router: {k} (apply never deletes it)" for k in sorted(have.keys() - need.keys())]
         lines += [f"{name}: to create: {k}" for k in sorted(need.keys() - have.keys())]
         for k in sorted(have.keys() & need.keys()):
-            for field in sorted(have[k].keys() | need[k].keys()):
-                a, b = have[k].get(field), need[k].get(field)
+            for field in sorted((have[k].keys() | need[k].keys()) - LOCAL_FIELDS):
+                a, b = (sorted(v) if isinstance(v, list) else v for v in (have[k].get(field), need[k].get(field)))
                 if a == b:
                     continue
                 if field in SECRET_FIELDS:
@@ -459,6 +461,9 @@ def live_problems(area, live, want, unmanaged=()):
     """What applying `want` would break on the router as it is: checked before any write."""
     problems = [f"aliases: {a['name']} is on the router but not managed here (a login, a plugin's or built in); "
                 "the state must not name it" for a in want.get("aliases", []) if a["name"] in unmanaged]
+    custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
+    problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
+                 for t in want.get("tests", []) if t["name"] in custom]
     if area != "wireguard":
         return problems
     have_peers, want_peers = keyed(area, "peers", live["peers"]), keyed(area, "peers", want["peers"])
@@ -628,9 +633,12 @@ def check(area, doc):
     return doc
 
 
-def plan(area, ca_file=None, insecure=False):
+def read_state(area):
+    return check(area, decrypt(state_dir() / f"{area}.sops.yaml"))
+
+
+def plan(area, want, ca_file=None, insecure=False):
     """What the playbooks print and check before any write; never a secret or a script."""
-    want = check(area, decrypt(state_dir() / f"{area}.sops.yaml"))
     responses = fetch_area(area, ca_file, insecure)
     live = normalize(area, responses)
     unmanaged = unmanaged_aliases(responses, live) if area == "aliases" else set()
@@ -640,18 +648,24 @@ def plan(area, ca_file=None, insecure=False):
 
 
 def feed(area):
-    """What the playbooks read: only into a pipe on fd 3, so a plain run can't print the plaintext."""
+    """The plan and the very state it checked, from one read, only into a pipe on fd 3, so a plain run can't print
+    the plaintext."""
     try:
         mode = os.fstat(FEED_FD).st_mode
     except OSError:
         sys.exit("feed is for the playbooks only; use diff to look at the state")
     if not stat.S_ISFIFO(mode) or os.isatty(FEED_FD):
         sys.exit("feed is for the playbooks only; use diff to look at the state")
-    doc = check(area, decrypt(state_dir() / f"{area}.sops.yaml"))
-    if area == "monit":
-        doc["services"] = dependency_order(doc["services"])
+    doc = None
+    try:
+        doc = read_state(area)
+        if area == "monit":
+            doc["services"] = dependency_order(doc["services"])
+        result = plan(area, doc)
+    except SystemExit as e:
+        result = {"changes": [], "problems": [str(e.code)], "servers": [], "deferred": {}}
     with os.fdopen(FEED_FD, "w") as out:
-        out.write(json.dumps(doc))
+        out.write(json.dumps({"plan": result, "desired": doc}))
 
 
 def main(argv=None):
@@ -671,7 +685,6 @@ def main(argv=None):
     ex.add_argument("--with-keys", action="store_true",
                     help="include WireGuard private keys and PSKs (only into the encrypted file)")
     ex.add_argument("--allow-empty", action="store_true", help="let an empty section replace a non-empty one")
-    df.add_argument("--json", action="store_true", help="one JSON line (what the playbooks read); exit 0")
     for p in (fd, sealed, reseal):
         p.add_argument("area", choices=sorted(AREAS))
     a = ap.parse_args(argv)
@@ -689,15 +702,7 @@ def main(argv=None):
         check(a.area, doc)
         return encrypt(export_target(a.area), text)
     if a.cmd == "diff":
-        try:
-            result = plan(a.area, a.ca_file, a.insecure)
-        except SystemExit as e:
-            if not a.json:
-                raise
-            result = {"changes": [], "problems": [str(e.code)], "servers": [], "deferred": {}}
-        if a.json:
-            print(json.dumps(result))
-            return
+        result = plan(a.area, read_state(a.area), a.ca_file, a.insecure)
         lines = result["changes"] + [f"PROBLEM: {p}" for p in result["problems"]]
         print("\n".join(lines) or f"{a.area}: router matches the state")
         sys.exit(1 if lines else 0)

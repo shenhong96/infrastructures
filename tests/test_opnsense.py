@@ -218,10 +218,8 @@ class Normalize(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("two peers entries are both example-peer-a", err)
         self.assertNotIn("NOT-REAL", out + err)
-        with mock.patch.object(state, "decrypt", return_value=example("wireguard")), \
-                mock.patch.object(state, "fetch_area", return_value=fx):
-            code, out, err = quiet(state.main, ["diff", "wireguard", "--json"])
-        self.assertIn("both example-peer-a", json.loads(out)["problems"][0])
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            self.assertIn("both example-peer-a", quiet(state.plan, "wireguard", example("wireguard"))[2])
         fx = json.loads(json.dumps(FIXTURE))
         host = fx["/api/unbound/settings/get"]["unbound"]["hosts"]["host"]["2a7d9b1f-0000-4000-8000-000000000002"]
         host["rr"] = {"A": {"value": "A", "selected": 1}}
@@ -316,6 +314,39 @@ class Validate(unittest.TestCase):
         self.assertEqual(state.validate("monit", doc, ENV), [])
         self.assertEqual(state.references("monit", norm("monit", fx), doc)[0], [],
                          "a service may still name the test the router keeps")
+
+    def test_a_custom_test_on_the_router_cannot_be_overwritten(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        test = fx["/api/monit/settings/get"]["monit"]["test"]["5d0a2e4c-0000-4000-8000-000000000001"]
+        for o in test["type"].values():
+            o["selected"] = int(o["value"] == "Custom")
+        problems = state.live_problems("monit", norm("monit", fx), example("monit"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("ExampleCPU is a Custom test", problems[0])
+        self.assertEqual(state.live_problems("monit", norm("monit"), example("monit")), [])
+
+    def test_a_wireguard_key_must_have_no_surrounding_space(self):
+        for section, field in (("peers", "psk"), ("peers", "public_key"), ("servers", "private_key"),
+                               ("servers", "public_key")):
+            for bad in (" ", "\t\n", " EXAMPLE-KEY-NOT-REAL=", "EXAMPLE-KEY-NOT-REAL=\n"):
+                with self.subTest(f"{section} {field} {bad!r}"):
+                    doc = example("wireguard")
+                    doc[section][0][field] = bad
+                    errors = state.validate("wireguard", doc, ENV)
+                    self.assertTrue(any(f"malformed {field}" in e for e in errors), errors)
+                    self.assertNotIn("NOT-REAL", "\n".join(errors))
+        for path, keys, field in (("/api/wireguard/client/get", ("client", "clients", "client"), "psk"),
+                                  ("/api/wireguard/client/get", ("client", "clients", "client"), "pubkey"),
+                                  ("/api/wireguard/server/get", ("server", "servers", "server"), "privkey")):
+            with self.subTest(f"live {field}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                node = fx[path]
+                for k in keys:
+                    node = node[k]
+                next(iter(node.values()))[field] = " "
+                code, out, err = quiet(state.normalize, "wireguard", fx)
+                self.assertNotEqual(code, 0)
+                self.assertIn("malformed field", err)
 
     def test_services_come_after_what_they_depend_on(self):
         doc = example("monit")
@@ -473,6 +504,21 @@ class Export(unittest.TestCase):
         self.assertNotIn("OTHER-FAKE", "\n".join(lines))
         self.assertEqual(state.diff("monit", norm("monit"), example("monit")), [])
 
+    def test_diff_ignores_unlink_lists_and_list_order(self):
+        want = example("wireguard")
+        want["servers"][0]["unlink_peers"] = ["example-peer-gone"]
+        want["peers"][1]["unlink_servers"] = ["ExampleWG-gone"]
+        for item in want["peers"] + want["servers"]:
+            item["allowed_ips"].reverse()
+            item.get("peers", item.get("servers")).reverse()
+        self.assertGreater(len(want["servers"][0]["peers"]), 1)
+        self.assertEqual(state.diff("wireguard", norm("wireguard"), want), [])
+        want = example("aliases")
+        want["aliases"][0]["content"].reverse()
+        self.assertEqual(state.diff("aliases", norm("aliases"), want), [])
+        want["aliases"][0]["content"].append("198.51.100.0/25")
+        self.assertEqual(len(state.diff("aliases", norm("aliases"), want)), 1)
+
     def test_diff_names_changed_scripts_and_url_lists_without_values(self):
         want = example("monit")
         want["services"][1]["start"] = "/bin/sh -c 'curl -H \"X-Api: FAKE-TOKEN-456\" https://example.com'"
@@ -525,7 +571,8 @@ class Blobs(unittest.TestCase):
         key = self.tmp / "key.txt"
         subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, check=True)
         self.pub = re.search(r"age1\w+", key.read_text()).group(0)
-        self.env = {**os.environ, "SOPS_AGE_KEY_FILE": str(key)}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("OPNSENSE_")}
+        self.env["SOPS_AGE_KEY_FILE"] = str(key)
 
     def seal(self, area, doc):
         out = subprocess.run(["sops", "-e", "--age", self.pub, "--input-type", "binary", "--output-type", "yaml",
@@ -543,7 +590,32 @@ class Blobs(unittest.TestCase):
                 self.seal(area, example(area))
                 out = self.feed(area)
                 self.assertEqual(out.returncode, 0, out.stderr)
-                self.assertEqual(json.loads(out.stdout), example(area))
+                fed = json.loads(out.stdout)
+                self.assertEqual(fed["desired"], example(area))
+                self.assertEqual(fed["plan"]["problems"], ["set OPNSENSE_API_KEY_FILE to the API key file OPNsense "
+                                                           "gave you"], "a failed plan is a problem, not a crash")
+
+    def test_the_plan_checks_the_state_feed_returns(self):
+        """One decrypt per run: replacing the blob while the plan reads the router changes nothing fed."""
+        self.seal("wireguard", example("wireguard"))
+        script = ("import sys, state\n"
+                  "real, calls = state.decrypt, []\n"
+                  "state.decrypt = lambda p: calls.append(p) or real(p)\n"
+                  "def plan(area, want):\n"
+                  "    open(sys.argv[1], 'w').write('x')\n"
+                  "    return {'changes': [], 'problems': [], 'servers': [], 'deferred': {}, 'saw': want}\n"
+                  "state.plan = plan\n"
+                  "state.main(['feed', 'wireguard'])\n"
+                  "print('decrypts', len(calls), file=sys.stderr)\n")
+        env = {**self.env, "OPNSENSE_STATE_DIR": str(self.tmp), "OPNSENSE_STATE_RECIPIENT": self.pub,
+               "PYTHONPATH": str(OPN / "tools")}
+        out = subprocess.run(["/bin/sh", "-c", '"$0" -c "$1" "$2" 3>&1 >/dev/null', sys.executable, script,
+                              str(self.tmp / "wireguard.sops.yaml")], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("decrypts 1", out.stderr)
+        fed = json.loads(out.stdout)
+        self.assertEqual(fed["desired"], example("wireguard"))
+        self.assertEqual(fed["plan"]["saw"], fed["desired"])
 
     def test_feed_never_prints_to_a_terminal_or_a_file(self):
         self.seal("wireguard", example("wireguard"))
@@ -565,7 +637,7 @@ class Blobs(unittest.TestCase):
         doc = example("monit")
         doc["services"][1]["path"] = doc["services"][1]["start"] = script
         self.seal("monit", doc)
-        out = json.loads(self.feed("monit").stdout)
+        out = json.loads(self.feed("monit").stdout)["desired"]
         self.assertEqual(out["services"][1]["path"].encode(), script.encode())
         self.assertEqual(out["services"][1]["start"], script)
 
@@ -585,21 +657,24 @@ class Blobs(unittest.TestCase):
         for text in (two, enc_first, pgp):
             self.assertFalse(state.sealed_for(text, self.pub))
             blob.write_text(text)
-            out = self.feed("aliases")
-            self.assertNotEqual(out.returncode, 0)
-            self.assertIn("not encrypted to exactly", out.stderr)
+            fed = json.loads(self.feed("aliases").stdout)
+            self.assertIsNone(fed["desired"])
+            self.assertIn("not encrypted to exactly", fed["plan"]["problems"][0])
 
     def test_a_tampered_or_invalid_blob_fails_closed(self):
         self.seal("aliases", example("aliases"))
         blob = self.tmp / "aliases.sops.yaml"
         blob.write_text(blob.read_text().replace("data: ENC[", "data: ENC[x", 1))
         out = self.feed("aliases")
-        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(json.loads(out.stdout), {"plan": {"changes": [], "problems": [
+            f"{self.tmp}/aliases.sops.yaml: sops could not decrypt it"], "servers": [], "deferred": {}}, "desired": None})
         self.assertNotIn("EXAMPLE_", out.stdout + out.stderr)
         bad = example("aliases")
         bad["aliases"][0]["name"] = "crowdsec_example"
         self.seal("aliases", bad)
-        self.assertNotEqual(self.feed("aliases").returncode, 0)
+        fed = json.loads(self.feed("aliases").stdout)
+        self.assertIsNone(fed["desired"])
+        self.assertIn("built in or owned by a plugin", fed["plan"]["problems"][0])
 
     def test_export_encrypts_to_exactly_the_admin_key_and_leaves_no_plaintext(self):
         target = self.tmp / "out" / "wireguard.sops.yaml"
@@ -734,6 +809,9 @@ class Invariants(unittest.TestCase):
         for name in ("check.yml", "apply.yml"):
             for play in yaml.safe_load((OPN / name).read_text()):
                 self.assertIs(play["module_defaults"]["group/oxlorg.opnsense.all"]["ssl_verify"], True)
+        text = "".join(f.read_text() for f in PLAYBOOK_FILES)
+        self.assertEqual(len(re.findall(r"opnsense_tool\b", text)), 2, "one state.py run (feed) reads the state")
+        self.assertEqual(re.findall(r"opnsense_tool ~ ' (\w+)", text), ["feed"])
         for f in sorted((OPN / "tasks").glob("**/*.yml")):
             tasks = yaml.safe_load(f.read_text())
             for task, after in zip(tasks, tasks[1:] + [{}]):
@@ -749,8 +827,12 @@ class Invariants(unittest.TestCase):
                     self.assertTrue(task.get("name"))
                     module = next(k for k in task if "." in k)
                     self.assertTrue(module.startswith(("ansible.builtin.", "oxlorg.opnsense.")))
-                    if module.startswith("oxlorg.opnsense.") or "opnsense_desired" in json.dumps(task):
+                    if module.startswith("oxlorg.opnsense.") or re.search(r"opnsense_(desired|read)", json.dumps(task)):
                         self.assertIs(task.get("no_log"), True)
+                    if module.startswith("oxlorg.opnsense.") and "loop" in task:
+                        self.assertEqual(task["loop_control"]["break_when"],
+                                         f"{task['register']}.failed_when_suppressed_exception is defined",
+                                         "a failed write must stop the loop before the next item is written")
                     if module == "oxlorg.opnsense.raw":
                         self.assertEqual((task[module]["command"], task[module]["action"]), ("reconfigure", "post"))
                         self.assertIn("not opnsense_dry_run", task["when"])

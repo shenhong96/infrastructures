@@ -15,6 +15,8 @@
     reload: false
   loop: "{{ opnsense_desired.tests }}"
   register: opnsense_monit_tests
+  loop_control:
+    break_when: opnsense_monit_tests.failed_when_suppressed_exception is defined
   when: not opnsense_reload_only
   no_log: true
   failed_when: false
@@ -50,6 +52,8 @@
     reload: false
   loop: "{{ opnsense_desired.services }}"
   register: opnsense_monit_services
+  loop_control:
+    break_when: opnsense_monit_services.failed_when_suppressed_exception is defined
   when: not opnsense_reload_only and not (opnsense_dry_run and item.name in opnsense_plan.deferred.services)
   no_log: true
   failed_when: false
@@ -78,6 +82,8 @@
     reload: false
   loop: "{{ opnsense_desired.alerts }}"
   register: opnsense_monit_alerts
+  loop_control:
+    break_when: opnsense_monit_alerts.failed_when_suppressed_exception is defined
   when: not opnsense_reload_only
   no_log: true
   failed_when: false
