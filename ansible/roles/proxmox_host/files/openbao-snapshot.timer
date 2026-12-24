@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly openbao-snapshot.service
+
+[Timer]
+OnCalendar=*-*-* 03:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -348,6 +348,8 @@ tests:
         values: '0x70'
       - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="sanoid"}'
         values: '0x70'
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="openbao-snapshot"}'
+        values: '0x70'
     alert_rule_test:
       - eval_time: 59m
         alertname: BatchJobUnreported
@@ -809,3 +811,66 @@ tests:
             exp_annotations: {summary: "aio is not fully running or has an unhealthy service"}
           - exp_labels: {stack: immich, severity: warning, tier: warn, parent_host: proxmox, runbook: komodo}
             exp_annotations: {summary: "immich is not fully running or has an unhealthy service"}
+  - name: an OpenBao snapshot job that never reported alerts after an hour
+    interval: 1m
+    input_series:
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="snapraid"}'
+        values: '0x70'
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="sanoid"}'
+        values: '0x70'
+      - series: 'batch_job_last_exit_code{job="node-exporter",host="proxmox",batch="apt-evidence"}'
+        values: '0x70'
+    alert_rule_test:
+      - eval_time: 61m
+        alertname: BatchJobUnreported
+        exp_alerts:
+          - exp_labels: {batch: openbao-snapshot, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "openbao-snapshot: its result file is missing on the host"}
+  - name: a nightly OpenBao snapshot is overdue after 30 hours, not before
+    interval: 1h
+    input_series:
+      - series: 'batch_job_last_success_timestamp_seconds{job="node-exporter",host="proxmox",batch="openbao-snapshot"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: BatchJobOverdue
+        exp_alerts: []
+      - eval_time: 31h
+        alertname: BatchJobOverdue
+        exp_alerts:
+          - exp_labels: {job: node-exporter, host: proxmox, batch: openbao-snapshot, severity: critical, tier: warn, parent_host: proxmox, runbook: batch-jobs}
+            exp_annotations: {summary: "openbao-snapshot has not succeeded within its allowed time"}
+  - name: a sealed OpenBao alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="openbao",instance="192.168.9.164:8202",host="bao_pve"}'
+        values: '1x10'
+      - series: 'vault_core_unsealed{job="openbao",instance="192.168.9.164:8202",host="bao_pve"}'
+        values: '1x2 0x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: OpenBaoDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: OpenBaoDown
+        exp_alerts:
+          - exp_labels: {job: openbao, instance: "192.168.9.164:8202", host: bao_pve, severity: warning, tier: warn, parent_host: proxmox, runbook: openbao}
+            exp_annotations: {summary: "OpenBao is down or sealed: no new reads or changes"}
+  - name: a healthy OpenBao is quiet, a missing one alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="openbao",instance="192.168.9.164:8202",host="bao_pve"}'
+        values: '1x10 _x10'
+      - series: 'vault_core_unsealed{job="openbao",instance="192.168.9.164:8202",host="bao_pve"}'
+        values: '1x10 _x10'
+      - series: 'vault_core_active{job="openbao",instance="192.168.9.164:8202",host="bao_pve"}'
+        values: '1x10 _x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: OpenBaoDown
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: OpenBaoDown
+        exp_alerts:
+          - exp_labels: {job: openbao, severity: warning, tier: warn, parent_host: proxmox, runbook: openbao}
+            exp_annotations: {summary: "OpenBao is down or sealed: no new reads or changes"}

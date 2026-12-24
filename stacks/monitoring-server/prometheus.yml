@@ -138,3 +138,12 @@ scrape_configs:
         target_label: __param_target
       - target_label: __address__
         replacement: pve-exporter:9221
+
+  - job_name: "openbao"
+    scheme: https
+    metrics_path: /v1/sys/metrics
+    params: {format: [prometheus]}
+    tls_config: {ca_file: /etc/prometheus/openbao-ca.crt}
+    static_configs:
+      - targets: ["192.168.9.164:8202"]
+        labels: {host: bao_pve}

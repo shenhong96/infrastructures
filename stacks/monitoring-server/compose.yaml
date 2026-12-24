@@ -12,6 +12,7 @@ services:
       - ./lxc-rules.yml:/etc/prometheus/lxc-rules.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
       - ./caddy-sites.yml:/etc/prometheus/caddy-sites.yml:ro
+      - ./openbao-ca.crt:/etc/prometheus/openbao-ca.crt:ro
       - /mnt/storage/appdata/monitoring/prometheus:/prometheus
     command:
       - '--web.enable-remote-write-receiver'
