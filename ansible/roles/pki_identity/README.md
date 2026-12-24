@@ -73,7 +73,9 @@ Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795
 4. Run `--tags pki_identity`, then `--tags vpn`.
 5. Set `COVERAGE_MTLS: "on"` in `stacks/host-monitoring/compose.yaml` and merge. Check: `docker exec hermes-homelab-gateway cat /etc/nginx/upstream/coverage.conf` names port 8796, and `/coverage/` paths answer.
 
-The gateway falls back to 8795 only when it starts or reloads with no usable certificate of its own; its log says so. If coverage's certificate is wrong or expired, `/coverage/` answers 502 and nothing else is affected. `journalctl -u episode-coverage-api` names the reason for a refused caller.
+The gateway falls back to 8795 only when it starts or reloads with no usable certificate of its own. It says so in the container's log at a start, and in `journalctl -u pki-identity@gateway-client` after a reload. That unit then fails, and tries again every hour.
+
+The access log's `upstream_addr` shows which port answered. Before 8795 closes, take this fallback out of `40-mtls.sh`: with nothing behind it, it would only hide the reason. If coverage's certificate is wrong or expired, `/coverage/` answers 502 and nothing else is affected. `journalctl -u episode-coverage-api` names the reason for a refused caller.
 
 Back: `COVERAGE_MTLS: "off"`, merge. Then `vpn_coverage_mtls_port: 0` and `--tags vpn` close 8796.
 
