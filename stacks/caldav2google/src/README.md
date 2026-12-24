@@ -52,7 +52,7 @@ This writes `token.json`. (Uses the same scope as the tool:
 ## Deploy
 
 - **Token:** put `token.json` in `/opt/caldav2google/data/` on the machine (`credentials.json` is not needed at runtime).
-- **Config and secrets:** `sops ../secrets.sops.env`, with the keys listed in `secrets.env.example`. Komodo decrypts it to `secrets.env` before each deploy.
+- **Config and secrets:** in OpenBao, named in `../secrets.bao`, with the keys listed in `secrets.env.example`. Komodo writes them to `secrets.env` before each deploy.
 - **Start:** deploy the `caldav2google` stack in Komodo, then watch `docker logs -f caldav2google`.
 - **After a change in this folder:** a deploy never builds, because the image `caldav2google:pinned` already exists. On the machine, in an up-to-date clone of `stacks/caldav2google`, run `docker compose -p caldav2google -f compose.yaml build`, then deploy.
 
@@ -76,7 +76,7 @@ CalDAV → "Retrieved N events" → "Adding N new events" → "sync OK".
 | `sync_logic.py` | Patched: all-day events and iCal-format recurrence values, which Google otherwise rejects (HTTP 400) |
 | `entrypoint.sh` | The sync loop (+ optional Uptime Kuma push) |
 | `../compose.yaml` | Service def, `extra_hosts` → Caddy, data volume |
-| `../secrets.sops.env`, `secrets.env.example` | CalDAV URL/user/app-pw + calendar names |
+| `../secrets.bao`, `secrets.env.example` | CalDAV URL/user/app-pw + calendar names |
 | `mint-token.py` | Run on a browser machine to mint `token.json` |
 | `data/` | `token.json` + auto-managed `calendar_sync.json` (gitignored) |
 

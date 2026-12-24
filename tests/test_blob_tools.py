@@ -112,7 +112,7 @@ class PreCommitHook(unittest.TestCase):
         return run(["bash", ".githooks/pre-commit"], self.repo)
 
     def test_real_blobs_pass(self):
-        files = {p.relative_to(ROOT).as_posix(): p.read_text() for p in (ROOT / "stacks").rglob("*.sops.yaml") if p.parent.name in ("homepage", "smokeping")}
+        files = {p.relative_to(ROOT).as_posix(): p.read_text() for p in (ROOT / "opnsense/state").glob("*.sops.yaml")}
         self.assertTrue(files)
         out = self.staged(files)
         self.assertEqual((out.returncode, out.stderr), (0, ""))
@@ -134,7 +134,7 @@ class PreCommitHook(unittest.TestCase):
             self.assertIn("placeholder", out.stderr)
 
     def test_a_blob_with_a_plaintext_value_is_refused(self):
-        good = next(p for p in (ROOT / "stacks").rglob("*.sops.yaml") if p.parent.name == "smokeping").read_text()
+        good = next((ROOT / "opnsense/state").glob("*.sops.yaml")).read_text()
         bad = good.replace("data: ENC[", "data: hello ENC[", 1)
         out = self.staged({"stacks/aio/smokeping/Targets.sops.yaml": bad})
         self.assertEqual(out.returncode, 1)

@@ -12,9 +12,9 @@ branch = "main"
 git_provider = "github.com"
 run_directory = "stacks/abs-session-api"
 file_paths = ["compose.yaml"]
-pre_deploy.command = "/usr/local/sbin/komodo-decrypt-env secrets.sops.env"
+pre_deploy.command = "/usr/local/sbin/komodo-fetch-env secrets.bao"
 config_files = [
-  { path = "secrets.sops.env", requires = "Redeploy" },
+  { path = "secrets.bao", requires = "Redeploy" },
   { path = "server.js", services = ["abs-session-api"], requires = "Restart" },
   { path = "index.html", services = ["abs-session-api"], requires = "Restart" },
   { path = "widget.html", services = ["abs-session-api"], requires = "Restart" },
