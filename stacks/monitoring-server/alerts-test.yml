@@ -489,15 +489,15 @@ tests:
             exp_annotations: {summary: "offsite-set-a has not succeeded within its allowed time"}
           - exp_labels: {job: node-exporter, host: proxmox, batch: offsite-check-proxmox, severity: critical, tier: warn, parent_host: proxmox, runbook: backup}
             exp_annotations: {summary: "offsite-check-proxmox has not succeeded within its allowed time"}
-  - name: pending sectors alert after an hour and clear; a clean disk stays quiet
+  - name: pending sectors alert after an hour and clear two hours after the last bad sample; a clean disk stays quiet
     interval: 1m
     input_series:
       - series: 'smart_pending_sectors{disk="d1",host="proxmox"}'
-        values: '8x89 0x40'
+        values: '8x89 0x150'
       - series: 'smart_offline_uncorrectable{disk="d1",host="proxmox"}'
-        values: '8x89 0x40'
+        values: '8x89 0x150'
       - series: 'smart_pending_sectors{disk="d2",host="proxmox"}'
-        values: '0x129'
+        values: '0x240'
     alert_rule_test:
       - eval_time: 30m
         alertname: SmartPendingSectors
@@ -507,9 +507,37 @@ tests:
         exp_alerts:
           - exp_labels: {disk: d1, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
             exp_annotations: {summary: "d1 has pending or uncorrectable sectors"}
-      - eval_time: 100m
+      - eval_time: 215m
         alertname: SmartPendingSectors
         exp_alerts: []
+  - name: a gap in the samples does not resolve a bad disk
+    interval: 1m
+    input_series:
+      - series: 'smart_healthy{disk="d1",host="proxmox"}'
+        values: '0x100 _x60 0x60'
+      - series: 'smart_pending_sectors{disk="d1",host="proxmox"}'
+        values: '8x100 stale _x60 8x60'
+      - series: 'smart_reallocated_sectors{disk="d1",host="proxmox"}'
+        values: '4x100 _x60 4x60'
+      - series: 'smart_nvme_critical_warning{disk="d1",host="proxmox"}'
+        values: '1x100 _x60 1x60'
+      - series: 'smart_nvme_percentage_used{disk="d1",host="proxmox"}'
+        values: '90x100 _x60 90x60'
+      - series: 'smart_first_seen_timestamp_seconds{disk="d1",host="proxmox"}'
+        values: '0x180'
+    promql_expr_test:
+      # ALERTS has one sample per firing alert, so this counts them.
+      - expr: count by (alertname) (ALERTS{alertstate="firing",alertname=~"Smart(HealthFailed|PendingSectors|ReallocatedSectors|NvmeError|NvmeWear)"})
+        eval_time: 150m
+        exp_samples: &bad
+          - {labels: '{alertname="SmartHealthFailed"}', value: 1}
+          - {labels: '{alertname="SmartNvmeError"}', value: 1}
+          - {labels: '{alertname="SmartNvmeWear"}', value: 1}
+          - {labels: '{alertname="SmartPendingSectors"}', value: 1}
+          - {labels: '{alertname="SmartReallocatedSectors"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing",alertname=~"Smart(HealthFailed|PendingSectors|ReallocatedSectors|NvmeError|NvmeWear)"})
+        eval_time: 170m
+        exp_samples: *bad
   - name: failed health, reallocated sectors, new CRC and media errors and wear alert; old counts don't
     interval: 1m
     input_series:
@@ -644,6 +672,27 @@ tests:
         exp_alerts:
           - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
             exp_annotations: {summary: "No SMART collection for two hours"}
+  - name: a disk that only got its label after the boot is not missing; an unmounted or replaced one is
+    interval: 1m
+    input_series:
+      - series: 'smart_disk_info{disk="sdf",device="sdf",role="unassigned",model="My Passport",serial_tail="AAAA",host="proxmox"}'
+        values: '1x10 stale'
+      - series: 'smart_disk_info{disk="passport",device="sdf",role="backup-usb",model="My Passport",serial_tail="AAAA",host="proxmox"}'
+        values: '_x11 1x60'
+      - series: 'smart_disk_info{disk="sdg",device="sdg",role="unassigned",model="Spare",serial_tail="BBBB",host="proxmox"}'
+        values: '1x10 stale'
+      - series: 'smart_disk_info{disk="d1",device="sda",role="snapraid-data",model="WD",serial_tail="CCCC",host="proxmox"}'
+        values: '1x10 stale'
+      - series: 'smart_disk_info{disk="sda",device="sda",role="unassigned",model="WD",serial_tail="CCCC",host="proxmox"}'
+        values: '_x11 1x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: SmartDiskMissing
+        exp_alerts:
+          - exp_labels: {disk: d1, severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "d1 was reported in the last 24h and is gone"}
+          - exp_labels: {disk: sdg, severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "sdg was reported in the last 24h and is gone"}
   - name: a pool that is not online alerts; an online one doesn't
     interval: 1m
     input_series:

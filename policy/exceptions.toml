@@ -68,8 +68,9 @@ alloy = [
   "mount: /var/lib/docker",
 ]
 
-# The folder holds only this proxy's own certificate and key.
+# The entrypoint picks the plain or the mTLS receiver. Each folder holds only that service's own certificate and key.
 [compose."stacks/monitoring-server/compose.yaml"]
+alertmanager = ["entrypoint is not allowed", "mount: /etc/pki-identity/alertmanager"]
 prometheus-mtls = ["mount: /etc/pki-identity/prometheus"]
 
 # Nextcloud is a privileged LXC, so docker-default AppArmor applies and blocks docker.sock.

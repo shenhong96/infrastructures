@@ -63,11 +63,16 @@ services:
     image: prom/alertmanager:v0.35.1
     container_name: alertmanager
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/alertmanager/start.sh"]
     command:
-      - '--config.file=/etc/alertmanager/alertmanager.yml'
       - '--storage.path=/alertmanager'
+    environment:
+      HERMES_MTLS: "off" # "on" only after the steps in README.md: the heartbeat goes this way too
     volumes:
       - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./alertmanager-start.sh:/etc/alertmanager/start.sh:ro
+      # The folder, not its files: a renewal replaces them. Empty until roles/pki_identity is on.
+      - /etc/pki-identity/alertmanager:/etc/pki-identity:ro
       # Must be readable by uid 65534; create_host_path: false fails the deploy instead of creating a directory.
       - type: bind
         source: /opt/alertmanager/hermes-bearer-token

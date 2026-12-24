@@ -36,6 +36,20 @@ class MonitoringServerConfig(unittest.TestCase):
                         image("prom/prometheus"), "check", "config", "--syntax-only", "/etc/prometheus/prometheus.yml")
         self.assertEqual(code, 0, out)
 
+    def test_alertmanager_config_loads(self):
+        code, out = run("docker", "run", "--rm", "-v", f"{SERVER}:/w:ro", "--entrypoint", "amtool",
+                        image("prom/alertmanager"), "check-config", "/w/alertmanager.yml")
+        self.assertEqual(code, 0, out)
+
+    def test_only_the_heartbeat_and_disk_alerts_go_to_hermes(self):
+        names = re.findall(r"^\s+- alert: (\w+)", (SERVER / "alerts.yml").read_text(), re.M)
+        self.assertIn("SmartHealthFailed", names)
+        script = "for a in " + " ".join(names) + "; do echo $a $(amtool config routes test --config.file=/w/alertmanager.yml alertname=$a disk=d1); done"
+        code, out = run("docker", "run", "--rm", "-v", f"{SERVER}:/w:ro", "--entrypoint", "sh", image("prom/alertmanager"), "-c", script)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(dict(line.split() for line in out.splitlines()),
+                         {n: "hermes" if n == "Watchdog" or n.startswith("Smart") else "digest" for n in names})
+
     def test_loki_config_verifies(self):
         code, out = run("docker", "run", "--rm", "-v", f"{SERVER / 'loki-config.yaml'}:/etc/loki/loki-config.yaml:ro",
                         image("grafana/loki"), "-config.file=/etc/loki/loki-config.yaml", "-verify-config")

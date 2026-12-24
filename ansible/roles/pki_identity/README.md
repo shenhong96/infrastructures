@@ -86,7 +86,7 @@ Needs `gateway-client` from the section above. The container `prometheus-mtls` s
 **This does not close port 9090.** Prometheus has one web configuration for all its callers, and Alloy on every machine, Grafana and the owner's Mac use 9090 without a certificate. So anyone on the LAN can still read Prometheus there, and write to it. What this adds: the gateway knows it is talking to the real Prometheus, and nobody on the way can read or change its answers.
 
 1. A key pair for the provisioner `prometheus` in `pki_server_provisioners`, name `prometheus.mtls.home.arpa`. Private half: `pki_identity_jwks.prometheus` in `ansible/host_vars/monitoring/secrets.sops.yml`.
-2. In `ansible/host_vars/monitoring/main.yml`, then `--tags pki_identity`:
+2. In `ansible/host_vars/monitoring/main.yml`, in the same list as `alertmanager`, then `--tags pki_identity`:
 
    ```yaml
    pki_identity_list:
