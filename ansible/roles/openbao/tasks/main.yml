@@ -1,0 +1,113 @@
+- name: Unused daemons removed
+  ansible.builtin.apt:
+    name: [openssh-server, postfix]
+    state: absent
+    purge: true
+
+- name: Packages
+  ansible.builtin.apt:
+    name: [ca-certificates, jq, logrotate]
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+
+# The host gives the unlock key to group 100971, which is 971 in here.
+- name: Service group
+  ansible.builtin.group:
+    name: openbao
+    gid: 971
+    system: true
+
+- name: Service user
+  ansible.builtin.user:
+    name: openbao
+    uid: 971
+    group: openbao
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/openbao
+    create_home: false
+
+- name: Release archive
+  ansible.builtin.get_url:
+    url: https://github.com/openbao/openbao/releases/download/v{{ openbao_version }}/openbao_{{ openbao_version }}_linux_amd64.tar.gz
+    dest: /var/cache/openbao_{{ openbao_version }}.tar.gz
+    checksum: sha256:{{ openbao_sha256 }}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Binary
+  ansible.builtin.unarchive:
+    src: /var/cache/openbao_{{ openbao_version }}.tar.gz
+    dest: /usr/local/bin
+    include: [bao]
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  when: not ansible_check_mode # the archive may not be there yet
+  notify: Restart openbao
+
+- name: Config folder
+  ansible.builtin.file:
+    path: /etc/openbao
+    state: directory
+    owner: root
+    group: openbao
+    mode: "0750"
+
+- name: Data and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: openbao
+    group: openbao
+    mode: "0700"
+  loop: [/var/lib/openbao, /var/log/openbao]
+
+- name: Config and certificates
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/openbao/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [bao.hcl, ca.crt, tls.crt]
+  notify: Restart openbao
+
+- name: TLS key
+  ansible.builtin.copy:
+    content: "{{ openbao_tls_key }}"
+    dest: /etc/openbao/tls.key
+    owner: root
+    group: openbao
+    mode: "0440"
+  no_log: true
+  diff: false
+  notify: Restart openbao
+
+- name: Unit
+  ansible.builtin.copy:
+    src: openbao.service
+    dest: /etc/systemd/system/openbao.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart openbao
+
+- name: Log rotation
+  ansible.builtin.copy:
+    src: openbao.logrotate
+    dest: /etc/logrotate.d/openbao
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Service enabled and running
+  ansible.builtin.systemd_service:
+    name: openbao.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not ansible_check_mode # the first run has no unit yet

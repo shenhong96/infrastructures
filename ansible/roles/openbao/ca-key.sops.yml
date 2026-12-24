@@ -1,0 +1,16 @@
+openbao_ca_key: ENC[AES256_GCM,data:Nk0grMw2h7df4P2gBDiONMGByRyau0vlUloCHwTsXku07h+5qHC4cGP85cGPEgvFwQojj7LeoQm/4hg+f6DjCQPL1vGxwiNH98dImZYhlHhM3Wx5t0qG7zrjmUNjqgQVWuOYTDJZBA+7QZrPIzBQWoZcQTA0qLrLmZr0YO4cxYj1LklWts9nlU49XZUBnj+0aiprRVEtRT30xAAqeB5Z/giFSprb/zKe2JrF0qjz0H0eZxDocpcJsX5t5wjn04aafmS3nps/7iNW20RT2tF74tyhsLnbRPWyIqef8PEf7raSUoMrvDelZC7cYCW8lf65ZQ==,iv:W1vjPcZR7XnuT51wFFMghl73uoNYHu4Z2i5bhidQ9k0=,tag:UeIYUF0vJJPhiSblyPwLbQ==,type:str]
+sops:
+    age:
+        - recipient: age1wk8xfnvlt0avl0m9pnwd4f0q64qezvlh6d60yzcsm7yjj34mjyjs7udrhc
+          enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBGVDRBTHZQNFFMaHpZcytj
+            bytQMTF5WlNnVVpHSXQ1TXpDRlIrbDJkbkVFCkpDTXMzMDNHNlo2dm5EOTRBVjJW
+            Qm9KN1doQUxXVVZLMDFvMk5MNVkzSUEKLS0tIDZ3S2hjTytEbkRONHpvMWE2WmV2
+            Y0hhQ1cvMjBhWU1ZUmZGUDdOY0dDc3MKkKhhzqBWHUxMB5zoyILCRAqu5bpJ+FUs
+            uhFx7JdlXaMB7ifK23gOtd4kmo2z6RxDkiD2PYTcWa2VUIYaScBSGw==
+            -----END AGE ENCRYPTED FILE-----
+    lastmodified: "2026-12-24T09:06:35Z"
+    mac: ENC[AES256_GCM,data:L5oJj02AauaKpJdsoHAPaIL7ULBpwe/jeLVcT531ewIqvknPsEVcy05uvUBnNf3lhDAMU+hy9Fg/lorA5RujWeQXFt136R/E2WPCyZBCT+h2jKC1Ktp8kZWU23hXWNNt9BnDd79kOoWMRq0PH5V2JIzh/q4TVvmSxv24NI83b5o=,iv:/R9vIg7NGf5X/+soq0OxyFcbC3G7pbr990p0IhB6ozw=,tag:4ACSvQQbTLZoaxs8dP6gmQ==,type:str]
+    unencrypted_suffix: _unencrypted
+    version: 3.12.2

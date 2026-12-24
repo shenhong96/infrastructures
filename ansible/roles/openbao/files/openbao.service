@@ -1,0 +1,25 @@
+[Unit]
+Description=OpenBao
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=openbao
+Group=openbao
+ExecStart=/usr/local/bin/bao server -config=/etc/openbao/bao.hcl
+WorkingDirectory=/var/log/openbao
+UMask=0077
+KillSignal=SIGINT
+Restart=always
+RestartSec=5
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/openbao /var/log/openbao
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
