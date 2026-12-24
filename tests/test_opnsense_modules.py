@@ -34,11 +34,12 @@ CHANGES = {
     "monit": lambda d: d["services"][1].update(start=d["services"][1]["start"] + "\necho ${HOSTNAME:-x} | cat"),
     "dnsmasq": lambda d: (d["ranges"][1].update(lease_time=7200), d["options"][0].update(value="192.0.2.2"),
                           d["general"].update(cache_size=1000)),
+    "nat": lambda d: (d["destination"][2].update(local_port="8443"), d["source"][1].update(log=True)),
 }
 RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/api/unbound/service/reconfigure",
              "unbound_aliases": "/api/unbound/service/reconfigure", "unbound_forwards": "/api/unbound/service/reconfigure",
              "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure",
-             "dnsmasq": "/api/dnsmasq/service/reconfigure"}
+             "dnsmasq": "/api/dnsmasq/service/reconfigure", "nat": "/api/firewall/d_nat/apply"}
 
 
 @unittest.skipUnless(READY, "needs opnsense/.venv, opnsense/collections, sops, age-keygen and openssl")
@@ -73,8 +74,10 @@ class Modules(unittest.TestCase):
         self.api.requests.clear()
         self.api.fail_writes, self.api.redirect = 0, False
         self.api.reload_reply = self.api.on_get = None
+        self.api.detail_patch = {}
         self.api.errors.clear()
-        for area in ("aliases", "unbound_hosts", "unbound_aliases", "unbound_forwards", "wireguard", "monit", "dnsmasq"):
+        for area in ("aliases", "unbound_hosts", "unbound_aliases", "unbound_forwards", "wireguard", "monit", "dnsmasq",
+                     "nat"):
             self.seal(area, example(area))
 
     def seal(self, area, doc):
@@ -641,6 +644,175 @@ class Modules(unittest.TestCase):
                 self.assertIn(message, text)
                 self.assertEqual(self.api.writes(), [])
 
+    def test_check_sees_each_nat_change_before_apply(self):
+        changes = {
+            "forward target": lambda d: d["destination"][2].update(target="192.0.2.11"),
+            "forward local port": lambda d: d["destination"][2].update(local_port="8443"),
+            "forward destination port": lambda d: d["destination"][1].update(destination_port="2222"),
+            "forward interfaces": lambda d: d["destination"][2].update(interface=["opt1", "wan"]),
+            "forward any ip protocol": lambda d: d["destination"][2].update(ip_protocol="any"),
+            "forward protocol": lambda d: d["destination"][2].update(protocol="udp"),
+            "forward source": lambda d: d["destination"][1].update(source_invert=False),
+            "forward reflection": lambda d: d["destination"][2].update(nat_reflection="disable"),
+            "forward pool": lambda d: d["destination"][2].update(pool_opts="random"),
+            "forward categories": lambda d: d["destination"][0].update(categories=["games"]),
+            "forward sync": lambda d: d["destination"][1].update(sync=True),
+            "forward sequence": lambda d: d["destination"][2].update(sequence=5),
+            "forward redirect": lambda d: d["destination"][1].update(no_port_forward=False),
+            "forward on": lambda d: d["destination"][0].update(enabled=True),
+            "forward tag": lambda d: d["destination"][1].update(tag=""),
+            "outbound target": lambda d: d["source"][1].update(target="203.0.113.6"),
+            "outbound target port": lambda d: d["source"][0].update(target_port=4500),
+            "outbound static port": lambda d: d["source"][0].update(static_port=False),
+            "outbound protocol": lambda d: d["source"][0].update(protocol="TCP"),
+            "outbound no NAT": lambda d: d["source"][1].update(no_nat=True),
+            "outbound off": lambda d: d["source"][1].update(enabled=False),
+            "outbound interface": lambda d: d["source"][1].update(interface="opt1"),
+            "outbound sequence": lambda d: d["source"][1].update(sequence=15),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.setUp()
+                doc = example("nat")
+                change(doc)
+                self.seal("nat", doc)
+                code, text = self.play("check.yml", "-e", "opnsense_area=nat")
+                self.assertEqual(code, 0, text[-2500:])
+                self.assertEqual(self.recap(text)["changed"], "1", "check mode must see the change, and only it")
+                self.assertEqual(self.api.writes(), [])
+
+    def nat_converges(self, doc):
+        self.seal("nat", doc)
+        writes = self.converge("nat", "-e", "confirm_wireguard=yes")
+        sys.path.insert(0, str(OPN / "tools"))
+        import state
+        rows = self.api.fixture["/api/firewall/source_nat/search_rule"]["rows"]
+        details = {state.SNAT_DETAIL + r["uuid"]: self.api.snat_detail(r["uuid"])
+                   for r in rows if not r.get("is_automatic")}
+        self.assertEqual(state.normalize("nat", {**self.api.fixture, **details}),
+                         {**doc, **{k: sorted(doc[k], key=lambda i: i["description"]) for k in ("destination", "source")}})
+        return writes
+
+    def test_nat_changes_converge_and_leave_unmanaged_fields_alone(self):
+        rules = self.api.fixture["/api/firewall/d_nat/get"]["DNat"]["rule"]
+        rules["7d1e3c5a-0000-4000-8000-000000000001"]["associated-rule-id"] = "kept"
+        rows = self.api.fixture["/api/firewall/source_nat/search_rule"]["rows"]
+        rows[0].update(poolopts="random", tag="kept", nosync="1")
+        doc = example("nat")
+        doc["destination"][2].update(target="192.0.2.11", interface=["opt1", "wan"], ip_protocol="any",
+                                     categories=[], pool_opts="random", sequence=5)
+        doc["destination"][1].update(source_invert=False, source_net="any", sync=True, tag="")
+        doc["destination"].append(dict(doc["destination"][1], description="New forward", associated_rule="",
+                                       destination_port="8080", local_port="80", categories=["games"]))
+        doc["source"][1].update(target="203.0.113.6", target_port=4500, interface="opt1")
+        doc["source"].append(dict(doc["source"][0], description="New outbound", protocol="TCP", sequence=30))
+        writes = self.nat_converges(doc)
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/firewall/d_nat/add_rule", "/api/firewall/d_nat/apply",
+                          "/api/firewall/d_nat/set_rule", "/api/firewall/d_nat/set_rule",
+                          "/api/firewall/source_nat/add_rule", "/api/firewall/source_nat/set_rule"])
+        self.assertEqual(rules["7d1e3c5a-0000-4000-8000-000000000001"]["associated-rule-id"], "kept")
+        self.assertEqual((rows[0]["poolopts"], rows[0]["tag"], rows[0]["nosync"]), ("random", "kept", "1"),
+                         "fields the module never sends")
+        self.assertEqual(len([r for r in rows if r.get("is_automatic")]), 2, "automatic rules untouched")
+
+    def test_turning_nat_rules_on_and_off_uses_the_toggles(self):
+        doc = example("nat")
+        doc["destination"][0]["enabled"] = True
+        doc["source"][0]["enabled"] = False
+        code, text = self.play("check.yml", "-e", "opnsense_area=nat") if self.seal("nat", doc) is None else (1, "")
+        self.assertEqual(code, 0, text[-2500:])
+        self.assertIn("Game ports: OPENS a port forward", text)
+        writes = self.nat_converges(doc)
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/firewall/d_nat/apply", "/api/firewall/d_nat/toggle_rule",
+                          "/api/firewall/source_nat/toggle_rule"])
+
+    def test_a_nat_state_the_plan_refuses_stops_before_any_write(self):
+        new = dict(example("nat")["destination"][2], description="New forward")
+        cases = {"linked rule": (lambda d: d["destination"].append(new), "would create a linked filter rule"),
+                 "associated rule": (lambda d: d["destination"][1].update(associated_rule="rule"),
+                                     "changes associated_rule"),
+                 "automatic name": (lambda d: d["source"][1].update(description="Auto created rule"),
+                                    "an automatic rule on the router has this description"),
+                 "interface": (lambda d: d["destination"][2].update(interface=["opt9"]),
+                               "an interface it names is not on the router"),
+                 "category": (lambda d: d["destination"][2].update(categories=["gone"]),
+                              "a category it names is not on the router"),
+                 "case": (lambda d: d["destination"][2].update(protocol="TCP"), "protocol is not in the case"),
+                 "forward protocol": (lambda d: d["destination"][2].update(protocol="bogus"),
+                                      "its protocol is not one the router offers"),
+                 "outbound protocol": (lambda d: d["source"][1].update(protocol="BOGUS"),
+                                       "its protocol is not one the router offers")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                doc = example("nat")
+                doc["source"][0]["log"] = True
+                change(doc)
+                self.seal("nat", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=nat", "-e", "confirm_wireguard=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(message, text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_router_nat_values_the_exporter_refuses_stop_before_any_write(self):
+        cases = {"outbound mode": (lambda fx: fx["/api/firewall/source_nat/get"]["filter"]["general"].update(
+                     snat_mode={"automatic": {"value": "Automatic", "selected": 1}}), "exactly one of hybrid or manual"),
+                 "a detail the module would compare instead": (lambda fx: self.api.detail_patch.update({
+                     "9a4b2c6d-0000-4000-8000-000000000002": {"target": "203.0.113.9"}}),
+                     "differs from its search row"),
+                 "a detail for another rule": (lambda fx: self.api.detail_patch.update({
+                     "9a4b2c6d-0000-4000-8000-000000000002": {"uuid": "9a4b2c6d-0000-4000-8000-000000000001"}}),
+                     "differs from its search row"),
+                 "is_automatic as text": (lambda fx: fx["/api/firewall/source_nat/search_rule"]["rows"][0].update(
+                     is_automatic="0"), "malformed is_automatic"),
+                 "blank target": (lambda fx: fx["/api/firewall/d_nat/get"]["DNat"]["rule"][
+                     "7d1e3c5a-0000-4000-8000-000000000002"].update(target=""), "blank target")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                change(self.api.fixture)
+                doc = example("nat")
+                doc["source"][0]["log"] = True
+                self.seal("nat", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=nat", "-e", "confirm_wireguard=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(message, text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_outbound_rules_past_the_modules_first_page_are_refused(self):
+        snat = self.api.fixture["/api/firewall/source_nat/search_rule"]
+        auto = snat["rows"][-1]
+        snat["rows"] += [dict(auto, uuid=f"automatic_x{n}") for n in range(995)]
+        snat["total"] = snat["rowCount"] = len(snat["rows"])
+        doc = example("nat")
+        doc["source"].append(dict(doc["source"][0], description="New outbound", sequence=30))
+        writes = self.nat_converges(doc)
+        self.assertEqual(sorted(p for _, p in writes), ["/api/firewall/d_nat/apply", "/api/firewall/source_nat/add_rule"])
+        doc["source"].append(dict(doc["source"][0], description="Another outbound", sequence=31))
+        self.seal("nat", doc)
+        for play in ("check.yml", "apply.yml"):
+            code, text = self.play(play, "-e", "opnsense_area=nat", "-e", "confirm_wireguard=yes")
+            self.assertNotEqual(code, 0)
+            self.assertIn("would make 1001 rows", text)
+            self.assertEqual(self.api.writes(), [])
+
+    def test_the_first_nat_rules_are_created_into_empty_lists(self):
+        self.api.fixture["/api/firewall/d_nat/get"]["DNat"]["rule"] = []
+        snat = self.api.fixture["/api/firewall/source_nat/search_rule"]
+        snat["rows"] = [r for r in snat["rows"] if r.get("is_automatic")]
+        snat["total"] = snat["rowCount"] = len(snat["rows"])
+        doc = example("nat")
+        doc["destination"] = [dict(d, categories=[]) for d in doc["destination"] if d["associated_rule"] != "rule"]
+        code, text = self.play("check.yml", "-e", "opnsense_area=nat") if self.seal("nat", doc) is None else (1, "")
+        self.assertEqual(code, 0, text[-2500:])
+        self.assertIn("destination: to create: Game ports", text)
+        writes = self.nat_converges(doc)
+        self.assertEqual(sorted(p for _, p in writes), ["/api/firewall/d_nat/add_rule"] * 2
+                         + ["/api/firewall/d_nat/apply"] + ["/api/firewall/source_nat/add_rule"] * 2)
+
     def test_an_empty_alias_list_writes_nothing(self):
         self.seal("aliases", {"area": "aliases", "aliases": []})
         code, text = self.play("check.yml", "-e", "opnsense_area=aliases")
@@ -666,7 +838,9 @@ class Modules(unittest.TestCase):
                    ("wireguard", "peers", lambda i: i.update(keepalive=30)),
                    ("monit", "tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles")),
                    ("dnsmasq", "ranges", lambda i: i.update(lease_time=7200)),
-                   ("dnsmasq", "options", lambda i: i.update(force=not i["force"])))
+                   ("dnsmasq", "options", lambda i: i.update(force=not i["force"])),
+                   ("nat", "destination", lambda i: i.update(local_port="8080")),
+                   ("nat", "source", lambda i: i.update(log=not i["log"])))
         for area, name, change in changes:
             with self.subTest(f"{area}: {name}"):
                 self.setUp()
@@ -788,7 +962,7 @@ class Modules(unittest.TestCase):
         self.assertEqual(self.api.writes(), [])
 
     def test_monit_and_wireguard_need_the_confirmation(self):
-        for area in ("monit", "wireguard", "dnsmasq"):
+        for area in ("monit", "wireguard", "dnsmasq", "nat"):
             code, text = self.play("apply.yml", "-e", f"opnsense_area={area}")
             self.assertNotEqual(code, 0)
             self.assertIn("confirm_wireguard=yes", text)

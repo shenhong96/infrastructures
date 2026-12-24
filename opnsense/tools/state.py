@@ -46,11 +46,12 @@ DNSMASQ_GENERAL_NUMBERS = ("port", "dns_forward_max", "cache_size", "local_ttl",
 # The general module's on/off fields that the API holds inverted: module field -> API field.
 DNSMASQ_INVERTED = {"resolve_etc_hosts": "no_hosts", "ident": "no_ident", "resolv_system": "no_resolv",
                     "forward_private_reverse": "no_private_reverse", "dhcp_hasync": "dhcp.nosync"}
-BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on", "forward_tcp", "sync", "force",
+BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on", "forward_tcp", "sync", "force", "log",
+         "source_invert", "destination_invert", "no_port_forward", "no_nat", "static_port",
          *DNSMASQ_FLAGS, *DNSMASQ_INVERTED, *(f"dhcp_{f}" for f in DNSMASQ_DHCP_FLAGS)}
 NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder", "prefix_len", "lease_time", "ra_mtu",
            "ra_interval", "ra_router_lifetime", "option", "option6", "dns_forward_max", "cache_size", "local_ttl",
-           "dhcp_lease_max", "dhcp_reply_delay"}
+           "dhcp_lease_max", "dhcp_reply_delay", "sequence", "target_port"}
 LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
          "unlink_peers", "unlink_servers", "mode", "ra_mode", "tag", "interfaces", "dhcp_disable_interfaces"}
 NAMED = {"servers", "peers", "tests", "depends", "categories", "host"}
@@ -59,7 +60,8 @@ PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): (
 DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
                      ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",),
                      ("unbound_forwards", "forwards"): ("port",), ("unbound_forwards", "dots"): ("port",),
-                     ("dnsmasq", "ranges"): ("lease_time",), ("dnsmasq", "general"): ("port",)}
+                     ("dnsmasq", "ranges"): ("lease_time",), ("dnsmasq", "general"): ("port",),
+                     ("nat", "destination"): ("sequence",), ("nat", "source"): ("sequence",)}
 FEED_FD = 3
 # The pinned collection's alias content checks (helper/alias.py validate_values and helper/validate.py), verbatim.
 COLLECTION_BUILTIN = re.compile(r"^(bogons|bogonsv6|sshlockout|virusprot|__wazuh_agent_drop|crowdsec_blocklists|"
@@ -75,6 +77,22 @@ MATCH_URL = re.compile(
     r"(?P<public_ip>(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])" + MIDDLE + r"{2}" + LAST + r")|"
     r"(?:(?:[a-z\u00a1-\uffff0-9]-?)*[a-z\u00a1-\uffff0-9]+)(?:\.(?:[a-z\u00a1-\uffff0-9]-?)*[a-z\u00a1-\uffff0-9]+)*"
     r"(?:\.(?:[a-z\u00a1-\uffff]{2,})))(?::\d{2,5})?(?:/\S*)?(?:\?\S*)?$", re.UNICODE | re.I)
+# The NAT modules' choices and limits (module arguments): a value outside them stops a module run, check mode included.
+NAT_CHOICES = {"destination": {"ip_protocol": {"any", "inet", "inet6", "inet46"},
+                               "pool_opts": {"", "round-robin", "round-robin sticky-address", "random",
+                                             "random sticky-address", "source-hash", "bitmask"},
+                               "nat_reflection": {"", "purenat", "disable"}, "associated_rule": {"", "pass", "rule"}},
+               "source": {"ip_protocol": {"inet", "inet6", "inet46"}}}
+NAT_SEQUENCE = {"destination": 999999, "source": 99999}
+NAT_SCALARS = ("ipprotocol", "protocol", "poolopts", "natreflection", "pass")
+NAT_MANUAL_MODES = ("hybrid", "advanced")
+NAT_SEARCH_LIMIT = 1000
+SNAT_DETAIL = "/api/firewall/source_nat/get_rule/"
+# The outbound fields nat_source compares, as the API names them; for a matching rule it reads them from get_rule.
+SNAT_FIELDS = {"bools": ("enabled", "nonat", "source_not", "destination_not", "log", "staticnatport"),
+               "selects": ("interface", "ipprotocol", "protocol"),
+               "texts": ("sequence", "target", "target_port", "description", "source_net", "source_port",
+                         "destination_net", "destination_port")}
 # What a section names in another section: (area, section, field) -> (target section, check-mode defers it).
 REFS = {("wireguard", "peers", "servers"): ("servers", False), ("wireguard", "servers", "peers"): ("peers", True),
         ("monit", "services", "tests"): ("tests", True), ("monit", "services", "depends"): ("services", True)}
@@ -541,15 +559,261 @@ def dnsmasq_live_checks(name, entries):
             sys.exit(f"{where}: options entry {uuid} has an option code that is not a number; nothing written")
 
 
+def nat_destination(raw):
+    """A port forward as nat_destination reads it from the model: source/destination are flattened by live_entries."""
+    out = {"description": raw["descr"], "enabled": not flag(raw["disabled"]), "sequence": number(raw["sequence"]),
+           "interface": selected_keys(raw["interface"]), "ip_protocol": selected(raw["ipprotocol"]) or "any",
+           "protocol": selected(raw["protocol"]), "no_port_forward": flag(raw["nordr"]), "target": raw["target"],
+           "local_port": raw["local-port"], "pool_opts": selected(raw["poolopts"]), "log": flag(raw["log"]),
+           "tag": raw["tag"], "tagged": raw["tagged"], "nat_reflection": selected(raw["natreflection"]),
+           "associated_rule": selected(raw["pass"]), "categories": selected_values(raw["category"]),
+           "sync": not flag(raw["nosync"])}
+    for side in ("source", "destination"):
+        out.update({f"{side}_invert": flag(raw[f"{side}.not"]), f"{side}_net": raw[f"{side}.network"],
+                    f"{side}_port": raw[f"{side}.port"]})
+    return out
+
+
+def nat_source(raw):
+    """An outbound NAT rule as nat_source reads it from its search answer (flat values)."""
+    return {"description": raw["description"], "enabled": flag(raw["enabled"]), "sequence": number(raw["sequence"]),
+            "no_nat": flag(raw["nonat"]), "interface": selected(raw["interface"]), "target": raw["target"],
+            "target_port": number(raw["target_port"]), "ip_protocol": selected(raw["ipprotocol"]),
+            "protocol": selected(raw["protocol"]), "source_invert": flag(raw["source_not"]),
+            "source_net": raw["source_net"], "source_port": raw["source_port"],
+            "destination_invert": flag(raw["destination_not"]), "destination_net": raw["destination_net"],
+            "destination_port": raw["destination_port"], "log": flag(raw["log"]),
+            "static_port": flag(raw["staticnatport"])}
+
+
+def nat_errors(name, item):
+    """The NAT modules' own checks of one rule, which stop a module run, check mode included, and the values they
+    would rewrite or never match. Values are never echoed."""
+    errors = []
+    if not item["description"].strip():
+        errors.append("blank description, and the collection finds a rule only by its description")
+    if any(isinstance(v, str) and collection_text(v) != v for v in item.values()):
+        errors.append("the collection would read a number in a text field as another number (leading zeros or "
+                      "other digits)")
+    for field, choices in NAT_CHOICES[name].items():
+        if item[field] not in choices:
+            errors.append(f"{field} is not one the module accepts")
+    if item["sequence"] is not None and not 1 <= item["sequence"] <= NAT_SEQUENCE[name]:
+        errors.append(f"sequence must be 1 to {NAT_SEQUENCE[name]} for the module")
+    want = item["protocol"].lower() if name == "destination" else (
+        "any" if item["protocol"].lower() == "any" else item["protocol"].upper())
+    if item["protocol"] != want:
+        errors.append("protocol is not in the case the module sends (lower for port forwards; upper, or any, for "
+                      "outbound rules), so it would never converge")
+    if name == "destination" and not item["target"].strip():
+        errors.append("blank target, and the module refuses a port forward without one")
+    for field in ("interface", "categories") if name == "destination" else ():
+        if any(not v.strip() for v in item[field]) or len(set(item[field])) != len(item[field]):
+            errors.append(f"{field} has a blank or repeated entry")
+    if name == "source" and not item["interface"].strip():
+        errors.append("blank interface, and the module refuses an outbound rule without one")
+    if name == "source" and item["target_port"] is not None and not 1 <= item["target_port"] <= 65535:
+        errors.append("target_port must be 1 to 65535")
+    return errors
+
+
+def nat_rows(responses, path):
+    """{id: row} of a NAT search answer, automatic rows included: the module reads it whole, in one page."""
+    answer = responses.get(path)
+    rows = answer.get("rows") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or type(answer.get("total")) is not int or answer["total"] != len(rows):
+        sys.exit(f"GET {path}: unexpected answer (not one page of rows with its total); nothing written")
+    if path == AREAS["nat"]["source"]["path"] and len(rows) > NAT_SEARCH_LIMIT:
+        sys.exit(f"GET {path}: more than {NAT_SEARCH_LIMIT} rows (automatic ones count), and the module reads only "
+                 f"the first {NAT_SEARCH_LIMIT}; nothing written")
+    out = {}
+    for n, row in enumerate(rows):
+        if not isinstance(row, dict) or not isinstance(row.get("uuid"), str) or row["uuid"] in out:
+            sys.exit(f"GET {path}: a row has no uuid of its own; nothing written")
+        # The module skips a row whose is_automatic is truthy in Python, so "0" would hide a manual rule.
+        if type(row.get("is_automatic", False)) is not bool:
+            sys.exit(f"GET {path}: row {n} has a malformed is_automatic; nothing written")
+        if not row.get("is_automatic") and not UUID.fullmatch(row["uuid"]):
+            sys.exit(f"GET {path}: a manual row's uuid is not a UUID; nothing written")
+        out[row["uuid"]] = row
+    return out
+
+
+def nat_options(path, maps, field):
+    """The option keys every map lists alike; None when there is no map to read them from."""
+    keys = [set(m or {}) - ({""} if field == "interface" else set()) for m in maps]
+    if any(k != keys[0] for k in keys):
+        sys.exit(f"GET {path}: the rules list different {field} options; nothing written")
+    return keys[0] if keys else None
+
+
+def nat_names(responses):
+    """(interface ids, category names, {section: automatic rules' descriptions}, {section: protocols}) the collection
+    and the router know: the option lists every port forward (and, for outbound protocols, every outbound rule's
+    detail) carries. Interfaces and protocols are None when no rule shows them; categories are empty then."""
+    path = AREAS["nat"]["destination"]["path"]
+    entries = live_entries("nat", "destination", responses, automatic=True)
+    if any(flag(e.get("is_automatic")) for e in entries.values()):
+        sys.exit(f"GET {path}: an automatic rule in the port forwards' model, which the module would read as a manual "
+                 "one; nothing written")
+    interfaces = nat_options(path, [e["interface"] for e in entries.values()], "interface")
+    categories = nat_options(path, [e["category"] for e in entries.values()], "category") or set()
+    details = [responses[SNAT_DETAIL + u]["rule"]["protocol"]
+               for u in live_entries("nat", "source", responses)]
+    protocols = {"destination": nat_options(path, [e["protocol"] for e in entries.values()], "protocol"),
+                 "source": nat_options(SNAT_DETAIL, [d for d in details if isinstance(d, dict)], "protocol")}
+    manual = [r for r in nat_rows(responses, "/api/firewall/d_nat/search_rule").values() if not r.get("is_automatic")]
+    if any(r["uuid"] not in entries or r.get("descr") != entries[r["uuid"]]["descr"] for r in manual):
+        sys.exit("GET /api/firewall/d_nat/search_rule: a manual row is not a port forward of the model, or shows "
+                 "another description; nothing written")
+    automatic = {}
+    for name, path, field in (("destination", "/api/firewall/d_nat/search_rule", "descr"),
+                              ("source", AREAS["nat"]["source"]["path"], "description")):
+        rows = nat_rows(responses, path).values()
+        if any(not isinstance(r.get(field) if r.get("is_automatic") else r.get(field, ""), str) for r in rows):
+            sys.exit(f"GET {path}: a row has a missing or malformed {field}; nothing written")
+        automatic[name] = {r[field] for r in rows if r.get("is_automatic")} - {""}
+    return interfaces, categories, automatic, protocols
+
+
+def nat_live_checks(name, responses, entries):
+    """The collection runs int() on every numeric text of every rule it reads, takes the first of several selected
+    options, sends a category's name and checks it against the option keys, and sees manual outbound rules only in
+    the hybrid and manual modes."""
+    where = f"GET {AREAS['nat'][name]['path']}"
+    for uuid, raw in entries.items():
+        if any(isinstance(v, str) and collection_text(v) is None for v in raw.values()):
+            sys.exit(f"{where}: {name} rule {uuid} has digits the collection can't read as a number; fix it in the UI; "
+                     "nothing written")
+        if bad := [f for f in NAT_SCALARS if isinstance(raw.get(f), dict)
+                   and sum(flag(o["selected"]) for o in raw[f].values()) > 1]:
+            sys.exit(f"{where}: {name} rule {uuid} selects more than one {', '.join(bad)}; nothing written")
+        if bad := [f for f in NAT_SCALARS if raw.get(f) == []]:
+            sys.exit(f"{where}: {name} rule {uuid} has an empty list for {', '.join(bad)}, which the collection "
+                     "would never match; nothing written")
+        if name == "destination" and any(raw.get(f"{side}.address", "") != "" for side in ("source", "destination")):
+            sys.exit(f"{where}: destination rule {uuid} has a source or destination address, which the module "
+                     "never reads or writes (it uses network); fix it in the UI; nothing written")
+        if name == "destination" and selected(raw["ipprotocol"]) == "any":
+            sys.exit(f"{where}: destination rule {uuid} has an IP protocol option named any, and the module sends "
+                     "a blank for any; nothing written")
+        if name == "destination" and any(flag(o["selected"]) and o["value"] != k
+                                         for k, o in (raw["category"] or {}).items()):
+            sys.exit(f"{where}: destination rule {uuid} has a category whose name is not its key, and the module "
+                     "would send the name; nothing written")
+        if name == "source" and not re.fullmatch(r"[0-9]*", raw["target_port"]):
+            sys.exit(f"{where}: source rule {uuid} has a target port that is not a number (a range, a name or an "
+                     "alias), which the module can't send; set a number in the UI; nothing written")
+        if name == "source" and snat_detail_differs(raw, responses.get(SNAT_DETAIL + uuid)):
+            sys.exit(f"GET {SNAT_DETAIL}{uuid}: the rule's detail, which the module compares, is missing or differs "
+                     "from its search row; nothing written")
+    if name == "source":
+        general = responses.get("/api/firewall/source_nat/get")
+        general = general.get("filter") if isinstance(general, dict) else None
+        general = general.get("general") if isinstance(general, dict) else None
+        mode = general.get("snat_mode") if isinstance(general, dict) else None
+        if not option_map(mode) or mode == []:
+            sys.exit("GET /api/firewall/source_nat/get: unexpected answer (no filter.general.snat_mode); "
+                     "nothing written")
+        if sum(flag(o["selected"]) for o in mode.values()) != 1 or selected(mode) not in NAT_MANUAL_MODES:
+            sys.exit("GET /api/firewall/source_nat/get: outbound NAT is not in exactly one of hybrid or manual mode, "
+                     "so the router may list no manual rule and the module can't find or write one; nothing written")
+
+
+def snat_detail_differs(row, detail):
+    """Whether get_rule, which the module overlays on a matching row before it compares, tells another story."""
+    rule = detail.get("rule") if isinstance(detail, dict) else None
+    if not isinstance(rule, dict) or rule.get("uuid", row["uuid"]) != row["uuid"]:
+        return True
+    for f in SNAT_FIELDS["bools"]:
+        if rule.get(f) not in ("0", "1", "") or flag(rule[f]) != flag(row[f]):
+            return True
+    for f in SNAT_FIELDS["selects"]:
+        v = rule.get(f)
+        if not (isinstance(v, str) or option_map(v) and v != [] and sum(flag(o["selected"]) for o in v.values()) <= 1):
+            return True
+        if selected(v) != row[f]:
+            return True
+    return any(rule.get(f) != row[f] for f in SNAT_FIELDS["texts"])
+
+
+def nat_link_errors(doc, interfaces, categories, automatic, protocols):
+    """What the router would refuse at the write, after earlier writes went through, and descriptions an automatic
+    rule shows too (the modules never read automatic rules, but the UI would show two rules of one name)."""
+    errors = []
+    for name in ("destination", "source"):
+        for i in doc[name]:
+            if i["description"] in automatic[name]:
+                errors.append(f"{name}: {i['description']}: an automatic rule on the router has this description; "
+                              "give the rule another one")
+            chosen = i["interface"] if name == "destination" else [i["interface"]]
+            if interfaces is not None and any(k not in interfaces for k in chosen):
+                errors.append(f"{name}: {i['description']}: an interface it names is not on the router")
+            if protocols[name] is not None and i["protocol"] not in protocols[name]:
+                errors.append(f"{name}: {i['description']}: its protocol is not one the router offers")
+    errors += [f"destination: {i['description']}: a category it names is not on the router"
+               for i in doc["destination"] if categories and any(c not in categories for c in i["categories"])
+               or not categories and i["categories"]]
+    return errors
+
+
+def nat_write_problems(live, want):
+    """A linked filter rule the router would make or change on its own is done in the UI."""
+    have = keyed("nat", "destination", live["destination"])
+    problems = []
+    for i in want["destination"]:
+        old = have.get(i["description"])
+        if old is None and i["associated_rule"] == "rule":
+            problems.append(f"destination: {i['description']}: a new port forward with associated_rule rule, for which "
+                            "the router would create a linked filter rule; create it in the UI")
+        elif old is not None and old["associated_rule"] != i["associated_rule"]:
+            problems.append(f"destination: {i['description']}: changes associated_rule (how its filter rule is made); "
+                            "do that in the UI")
+    return problems
+
+
+def nat_row_room(responses, live, want):
+    """The module reads only the first page of outbound rows, so the rows after this apply must fit in it."""
+    rows = len(nat_rows(responses, AREAS["nat"]["source"]["path"]))
+    new = len(keyed("nat", "source", want["source"]).keys() - keyed("nat", "source", live["source"]).keys())
+    if rows + new > NAT_SEARCH_LIMIT:
+        return [f"source: {new} new outbound rules would make {rows + new} rows (automatic ones count), and the module "
+                f"reads only the first {NAT_SEARCH_LIMIT}; remove rules in the UI first"]
+    return []
+
+
+def nat_forwards(rule):
+    """A port forward redirects traffic only when it is on and not a no-redirect exception."""
+    return rule is not None and rule["enabled"] and not rule["no_port_forward"]
+
+
+def nat_notes(live, want):
+    """Port forwards the apply turns on, and linked filter rules that follow a change: shown, not refused."""
+    have = keyed("nat", "destination", live["destination"])
+    notes = []
+    for i in want["destination"]:
+        old = have.get(i["description"])
+        if nat_forwards(i) and not nat_forwards(old):
+            notes.append(f"destination: {i['description']}: OPENS a port forward that is off, a no-redirect exception or not on the router "
+                         f"({i['protocol'] or 'any'} {i['destination_port'] or 'any port'} on "
+                         f"{', '.join(i['interface']) or 'no interface'} to {i['target']})")
+        if old is not None and diff("nat", {"destination": [old], "source": []}, {"destination": [i], "source": []}) \
+                and old["associated_rule"] == "rule":
+            notes.append(f"destination: {i['description']}: its registered filter rule changes with it")
+    return notes
+
+
 def section(path, entries, normalize, key, required, optional=(), strings="", maps="", bools="", numbers="",
-            single=False):
+            single=False, rows=False, nested=(), kinds=None, extra=()):
     """The API's fields every live entry must have, since a missing or null one reads as off, blank or unlinked:
-    strings are strings, maps option maps (each option a value and a selected 0 or 1), bools "0" or "1", numbers
-    digits or blank. single: one settings object, not a list."""
+    strings are strings, maps option maps (each option a value and a selected 0 or 1), bools "0" or "1" (or blank
+    for rows and nested entries, whose booleans have no default), numbers digits or blank. single: one settings
+    object, not a list; rows: a search answer's rows; nested: sub-objects flattened as <name>.<field>; kinds: a
+    state field's type where it differs from its name's elsewhere; extra: other paths the area reads."""
     return {"path": path, "entries": entries, "normalize": normalize, "key": key,
             "required": set(required.split()), "optional": set(optional), "strings": tuple(strings.split()),
             "maps": tuple(maps.split()), "bools": tuple(bools.split()), "numbers": tuple(numbers.split()),
-            "single": single}
+            "single": single, "rows": rows, "nested": nested, "kinds": kinds or {}, "extra": extra}
 
 
 # Sections in apply order: what a later one references must exist first.
@@ -622,6 +886,24 @@ AREAS = {
                                   *(f"dhcp.{f}" for f in DNSMASQ_DHCP_FLAGS)]),
             "port dns_forward_max cache_size local_ttl dhcp.lease_max dhcp.reply_delay", single=True),
     },
+    "nat": {
+        "destination": section(
+            "/api/firewall/d_nat/get", ("DNat", "rule"), nat_destination, ("description",),
+            "description enabled sequence interface ip_protocol protocol source_invert source_net source_port "
+            "destination_invert destination_net destination_port no_port_forward target local_port pool_opts log tag "
+            "tagged nat_reflection associated_rule categories sync", (),
+            "descr target local-port tag tagged source.network source.port destination.network destination.port",
+            "interface ipprotocol protocol poolopts natreflection pass category",
+            "disabled nordr log nosync source.not destination.not", "sequence", nested=("source", "destination"),
+            kinds={"interface": "list", "tag": "str"}, extra=("/api/firewall/d_nat/search_rule",)),
+        "source": section(
+            "/api/firewall/source_nat/search_rule", (), nat_source, ("description",),
+            "description enabled sequence no_nat interface target target_port ip_protocol protocol source_invert "
+            "source_net source_port destination_invert destination_net destination_port log static_port", (),
+            "description interface target target_port ipprotocol protocol source_net source_port destination_net "
+            "destination_port", "", "enabled nonat source_not destination_not log staticnatport", "sequence",
+            rows=True, extra=("/api/firewall/source_nat/get",)),
+    },
 }
 
 
@@ -642,7 +924,7 @@ def live_entries(area, name, responses, automatic=False):
     """{uuid: raw entry} of one section; anything unexpected stops the run. automatic: keep the automatic entries,
     checked the same way."""
     spec, where = AREAS[area][name], f"GET {AREAS[area][name]['path']}"
-    entries = responses.get(spec["path"])
+    entries = nat_rows(responses, spec["path"]) if spec["rows"] else responses.get(spec["path"])
     for k in spec["entries"]:
         if not isinstance(entries, dict) or k not in entries:
             sys.exit(f"{where}: unexpected answer (no {'.'.join(spec['entries'])}); nothing written")
@@ -658,14 +940,23 @@ def live_entries(area, name, responses, automatic=False):
     if not isinstance(entries, dict):
         sys.exit(f"{where}: unexpected answer ({'.'.join(spec['entries'])} is not a list of entries)")
     out = {}
-    for uuid, raw in entries.items():
+    for n, (uuid, raw) in enumerate(entries.items()):
         if not isinstance(raw, dict):
-            sys.exit(f"{where}: entry {uuid} is not an object")
+            sys.exit(f"{where}: entry {n} is not an object; nothing written")
+        if spec["rows"] and raw.get("is_automatic"):
+            if automatic:
+                out[uuid] = raw
+            continue
         if not spec["single"] and not UUID.fullmatch(str(uuid)):
             if area == "aliases" and raw.get("name") == uuid:
                 continue
             sys.exit(f"{where}: an entry's key is not a UUID")
-        if type(raw.get("is_automatic", "")) not in (str, int) or raw.get("is_automatic", "") not in AUTOMATIC:
+        if spec["nested"]:
+            if any("." in str(k) for k in raw) or not all(isinstance(raw.get(n), dict) for n in spec["nested"]):
+                sys.exit(f"{where}: entry {uuid} has no {' or '.join(spec['nested'])} object; nothing written")
+            raw = {**raw, **{f"{n}.{k}": v for n in spec["nested"] for k, v in raw[n].items()}}
+        if (not spec["rows"] and type(raw.get("is_automatic", "")) not in (str, int)
+                or raw.get("is_automatic", "") not in AUTOMATIC):
             sys.exit(f"{where}: entry {uuid} has a malformed is_automatic; nothing written")
         if flag(raw.get("is_automatic")) and not automatic:
             continue
@@ -674,7 +965,7 @@ def live_entries(area, name, responses, automatic=False):
         if bad := [f for f in spec["strings"] if not isinstance(raw[f], str)] + [
                 f for f in spec["maps"] if not option_map(raw[f]) or f in NAMED and raw[f] and any(
                     flag(o["selected"]) and not o["value"] for o in raw[f].values())] + [
-                f for f in spec["bools"] if raw[f] not in ("0", "1")] + [
+                f for f in spec["bools"] if raw[f] not in ("0", "1", *[""] * bool(spec["rows"] or spec["nested"]))] + [
                 f for f in spec["numbers"] if not (isinstance(raw[f], str) and re.fullmatch(r"[0-9]*", raw[f]))]:
             sys.exit(f"{where}: entry {uuid} has a malformed {', '.join(bad)}; nothing written")
         out[uuid] = raw
@@ -767,7 +1058,9 @@ def normalize(area, responses):
             dnsmasq_live_checks(name, entries)
             if name != "general":
                 dnsmasq_tag_names(name, entries, items, dnsmasq_names(responses)[1])
-        if any(malformed(i) for i in items):
+        if area == "nat":
+            nat_live_checks(name, responses, entries)
+        if any(malformed(i, spec["kinds"]) for i in items):
             sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
         seen = set()
         for i in items:
@@ -780,6 +1073,9 @@ def normalize(area, responses):
     if area == "dnsmasq" and (errors := dnsmasq_link_errors(doc, *dnsmasq_names(responses))):
         sys.exit(f"GET {AREAS[area]['general']['path']}: {'; '.join(errors)}; fix it in the UI, then export again; "
                  "nothing written")
+    if area == "nat" and (errors := nat_link_errors(doc, *nat_names(responses))):
+        sys.exit(f"GET {AREAS[area]['destination']['path']}: {'; '.join(errors)}; fix it in the UI, then export "
+                 "again; nothing written")
     return doc
 
 
@@ -791,13 +1087,14 @@ def unmanaged_aliases(responses, live):
     return names - {a["name"] for a in live["aliases"]}
 
 
-def malformed(item):
+def malformed(item, kinds=None):
     def ok(field, v):
-        if field in BOOLS:
+        kind = (kinds or {}).get(field)
+        if kind is None and field in BOOLS:
             return isinstance(v, bool)
-        if field in NUMBERS:
+        if kind is None and field in NUMBERS:
             return v is None or type(v) is int
-        if field in LISTS:
+        if kind == "list" or kind is None and field in LISTS:
             return isinstance(v, list) and all(isinstance(x, str) for x in v)
         return isinstance(v, str) and (field not in KEYS or v == v.strip())
     return sorted(f for f, v in item.items() if not ok(f, v))
@@ -924,13 +1221,13 @@ def validate(area, doc, env=None):
                 errors.append(f"{where}: missing {', '.join(sorted(missing))}")
             if extra := item.keys() - spec["required"] - spec["optional"]:
                 errors.append(f"{where}: unmanaged fields {', '.join(sorted(extra))}")
-            if bad := malformed(item):
+            if bad := malformed(item, spec["kinds"]):
                 errors.append(f"{where}: malformed {', '.join(bad)}")
                 continue
             key = tuple(str(item.get(k)) for k in spec["key"])
             if key in seen and area == "unbound_forwards":
                 errors.append(f"{where}: same domain and target as {name}[{seen[key]}]")
-            elif key in seen and area == "dnsmasq":
+            elif key in seen and area in ("dnsmasq", "nat"):
                 errors.append(f"{where}: same description as {name}[{seen[key]}]")
             elif key in seen:
                 errors.append(f"{where}: duplicate {'/'.join(spec['key'])} {'/'.join(key)}")
@@ -966,6 +1263,8 @@ def validate(area, doc, env=None):
                 errors += [f"{where}: {e}" for e in forward_errors(name, item)]
             if area == "dnsmasq" and not missing:
                 errors += [f"{where}: {e}" for e in dnsmasq_errors(name, item)]
+            if area == "nat" and not missing:
+                errors += [f"{where}: {e}" for e in nat_errors(name, item)]
             for field in DEFAULTED_NUMBERS.get((area, name), ()):
                 if field in item and item[field] is None:
                     errors.append(f"{where}: {field} is blank on the router, and the module would send its own "
@@ -1067,6 +1366,8 @@ def live_problems(area, live, want, unmanaged=(), names=()):
                                                 {d["target"] for d in want["dots"]})]
     if area == "dnsmasq":
         problems += dnsmasq_link_errors(want, *names[:3]) + dhcp_stops(live, want, names[3])
+    if area == "nat":
+        problems += nat_link_errors(want, *names) + nat_write_problems(live, want)
     custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
     problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
                  for t in want.get("tests", []) if t["name"] in custom]
@@ -1145,8 +1446,13 @@ def fetch_area(area, ca_file=None, insecure=False):
         sys.exit("set OPNSENSE_HOST to the router's name on its certificate")
     port = int(os.environ.get("OPNSENSE_PORT") or 443)
     ctx = tls_context(ca_file or os.environ.get("OPNSENSE_CA_FILE") or None, insecure)
-    paths = {spec["path"] for spec in AREAS[area].values()}
-    return {p: fetch(host, port, p, auth, ctx) for p in sorted(paths)}
+    paths = {p for spec in AREAS[area].values() for p in (spec["path"], *spec["extra"])}
+    responses = {p: fetch(host, port, p, auth, ctx) for p in sorted(paths)}
+    if area == "nat":
+        details = [SNAT_DETAIL + u for u, r in nat_rows(responses, AREAS["nat"]["source"]["path"]).items()
+                   if not r.get("is_automatic")]
+        responses.update({p: fetch(host, port, p, auth, ctx) for p in details})
+    return responses
 
 
 def export(area, ca_file=None, insecure=False):
@@ -1261,9 +1567,15 @@ def plan(area, want, ca_file=None, insecure=False):
             sys.exit(f"GET {AREAS[area]['general']['path']}: the router fails the export's checks: "
                      f"{'; '.join(errors)}; fix it in the UI, then export again")
         names = (*dnsmasq_names(responses), automatic_ranges(responses))
+    if area == "nat":
+        if errors := validate(area, live):
+            sys.exit(f"GET {AREAS[area]['destination']['path']}: the router fails the export's checks: "
+                     f"{'; '.join(errors)}; fix it in the UI, then export again")
+        names = nat_names(responses)
     problems, deferred = references(area, live, want)
-    return {"changes": diff(area, live, want),
-            "problems": problems + live_problems(area, live, want, unmanaged, names),
+    return {"changes": diff(area, live, want) + (nat_notes(live, want) if area == "nat" else []),
+            "problems": problems + live_problems(area, live, want, unmanaged, names)
+            + (nat_row_room(responses, live, want) if area == "nat" else []),
             "servers": [s["name"] for s in live.get("servers", [])], "deferred": deferred}
 
 

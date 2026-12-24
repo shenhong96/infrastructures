@@ -33,7 +33,8 @@ import state  # noqa: E402
 
 ENV = {"HOME": "/home/x", "PATH": "/bin"}
 ALLOWED_MODULES = {"alias_multi", "unbound_host", "unbound_host_alias", "unbound_forward", "unbound_dot", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
-                   "monit_alert", "dnsmasq_range", "dnsmasq_option", "dnsmasq_general", "raw", "all"}
+                   "monit_alert", "dnsmasq_range", "dnsmasq_option", "dnsmasq_general", "nat_destination", "nat_source", "raw",
+                   "all"}
 PLAYBOOK_FILES = sorted(OPN.glob("*.yml")) + sorted(OPN.glob("tasks/**/*.yml"))
 
 
@@ -1145,6 +1146,308 @@ class Dnsmasq(unittest.TestCase):
             "6c2f0a1e-0000-4000-8000-0000000000a1"].pop("nosync")))
 
 
+DNAT, DNAT_ROWS = "/api/firewall/d_nat/get", "/api/firewall/d_nat/search_rule"
+SNAT_ROWS, SNAT_GET = "/api/firewall/source_nat/search_rule", "/api/firewall/source_nat/get"
+WEB, GAMES, SSH = (f"7d1e3c5a-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+GUEST_OUT = "9a4b2c6d-0000-4000-8000-000000000001"
+SNAT_DETAIL = f"/api/firewall/source_nat/get_rule/{GUEST_OUT}"
+
+
+def guest_out(fx, **fields):
+    """The router changed the rule: its search row and its detail agree."""
+    fx[SNAT_ROWS]["rows"][0].update(fields)
+    fx[SNAT_DETAIL]["rule"].update(fields)
+
+
+def dnat_row(fx, **row):
+    fx[DNAT_ROWS]["rows"].append(row)
+    fx[DNAT_ROWS]["total"] = len(fx[DNAT_ROWS]["rows"])
+
+
+class Nat(unittest.TestCase):
+    def raw(self, change):
+        fx = json.loads(json.dumps(FIXTURE))
+        change(fx)
+        return fx
+
+    def refused(self, change):
+        code, out, err = quiet(state.normalize, "nat", self.raw(change))
+        self.assertNotEqual(code, 0)
+        return out + err
+
+    def plan(self, change, fx=FIXTURE):
+        doc = example("nat")
+        change(doc)
+        self.assertEqual(state.validate("nat", doc, ENV), [])
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            return state.plan("nat", doc)
+
+    def test_port_forwards_and_outbound_rules_come_from_what_the_modules_read(self):
+        doc = norm("nat")
+        self.assertEqual(sorted(doc), ["area", "destination", "source"])
+        self.assertEqual([d["description"] for d in doc["destination"]], ["Game ports", "SSH from the office",
+                                                                           "Web server"])
+        self.assertEqual([d["description"] for d in doc["source"]], ["Console static port", "Guest network out"])
+        games, ssh = doc["destination"][0], doc["destination"][1]
+        self.assertEqual((games["enabled"], games["log"], games["categories"]), (False, True, ["example", "games"]))
+        self.assertEqual((ssh["ip_protocol"], ssh["interface"], ssh["sync"], ssh["no_port_forward"]),
+                         ("any", ["opt1", "wan"], False, True), "blank ipprotocol is any; nosync is inverted")
+        self.assertEqual((ssh["source_invert"], ssh["source_net"]), (True, "198.51.100.0/24"))
+        self.assertEqual((doc["source"][1]["target"], doc["source"][1]["target_port"]), ("", None),
+                         "a blank target is the interface's address")
+        self.assertEqual({p for spec in state.AREAS["nat"].values() for p in (spec["path"], *spec["extra"])},
+                         {DNAT, DNAT_ROWS, SNAT_ROWS, SNAT_GET})
+
+    def test_automatic_rules_are_never_exported(self):
+        self.assertNotIn("Auto created rule", json.dumps(norm("nat")))
+        self.assertNotIn("Example automatic redirect", json.dumps(norm("nat")))
+        self.assertIn("automatic rule in the port forwards' model", self.refused(
+            lambda fx: fx[DNAT]["DNat"]["rule"][WEB].update(is_automatic="1")))
+
+    def test_a_row_the_module_would_skip_or_miss_is_refused(self):
+        cases = {"is_automatic as text": (lambda fx: fx[SNAT_ROWS]["rows"][0].update(is_automatic="0"),
+                                          "malformed is_automatic"),
+                 "a second page": (lambda fx: fx[SNAT_ROWS].update(total=9), "not one page of rows"),
+                 "a manual row without a UUID": (lambda fx: fx[SNAT_ROWS]["rows"][0].update(uuid="x"),
+                                                 "not a UUID"),
+                 "a dotted key": (lambda fx: fx[DNAT]["DNat"]["rule"][WEB].update({"source.network": "any"}),
+                                  "has no source or destination object"),
+                 "no nested source": (lambda fx: fx[DNAT]["DNat"]["rule"][WEB].pop("source"),
+                                      "has no source or destination object"),
+                 "a missing field": (lambda fx: fx[DNAT]["DNat"]["rule"][WEB].pop("pass"), "has no pass"),
+                 "a missing outbound field": (lambda fx: fx[SNAT_ROWS]["rows"][0].pop("staticnatport"),
+                                              "has no staticnatport"),
+                 "two protocols": (lambda fx: fx[DNAT]["DNat"]["rule"][WEB]["protocol"]["udp"].update(selected=1),
+                                   "selects more than one protocol"),
+                 "a category named apart from its key": (
+                     lambda fx: fx[DNAT]["DNat"]["rule"][WEB]["category"]["example"].update(value="Example"),
+                     "a category whose name is not its key"),
+                 "unreadable digits": (lambda fx: fx[SNAT_ROWS]["rows"][0].update(tag="\u00b2"),
+                                       "digits the collection can't read"),
+                 "a target port range": (lambda fx: fx[SNAT_ROWS]["rows"][1].update(target_port="1000:2000"),
+                                         "target port that is not a number"),
+                 "automatic outbound mode": (lambda fx: fx[SNAT_GET]["filter"]["general"].update(
+                     snat_mode={"automatic": {"value": "Automatic", "selected": 1}}), "exactly one of hybrid or manual"),
+                 "hybrid and automatic": (lambda fx: fx[SNAT_GET]["filter"]["general"]["snat_mode"][
+                     "automatic"].update(selected=1), "exactly one of hybrid or manual"),
+                 "automatic and hybrid": (lambda fx: fx[SNAT_GET]["filter"]["general"].update(snat_mode={
+                     "automatic": {"value": "Automatic", "selected": 1}, "hybrid": {"value": "Hybrid", "selected": 1}}),
+                     "exactly one of hybrid or manual"),
+                 "no total": (lambda fx: fx[SNAT_ROWS].pop("total"), "not one page of rows with its total"),
+                 "a text total": (lambda fx: fx[DNAT_ROWS].update(total="2"), "not one page of rows with its total"),
+                 "over the module's search limit": (lambda fx: fx[SNAT_ROWS].update(
+                     rows=fx[SNAT_ROWS]["rows"] + [dict(fx[SNAT_ROWS]["rows"][3], uuid=f"automatic_x{n}")
+                                                   for n in range(997)], total=1001), "more than 1000 rows"),
+                 "a port forward IP protocol option named any": (
+                     lambda fx: fx[DNAT]["DNat"]["rule"][WEB].update(ipprotocol={
+                         "any": {"value": "any", "selected": 1}, "inet": {"value": "IPv4", "selected": 0}}),
+                     "IP protocol option named any"),
+                 "no detail": (lambda fx: fx.pop(SNAT_DETAIL), "detail, which the module compares, is missing"),
+                 "a detail that differs": (lambda fx: fx[SNAT_DETAIL]["rule"].update(log="1"),
+                                           "differs from its search row"),
+                 "a detail with another interface": (lambda fx: fx[SNAT_DETAIL]["rule"].update(
+                     interface={"opt1": {"value": "EXAMPLE_OPT", "selected": 1}}), "differs from its search row"),
+                 "a detail with another target": (lambda fx: fx[SNAT_DETAIL]["rule"].update(target="203.0.113.9"),
+                                                  "differs from its search row"),
+                 "a detail for another rule": (lambda fx: fx[SNAT_DETAIL]["rule"].update(uuid=SNAT_DETAIL[:-1] + "2"),
+                                               "differs from its search row"),
+                 "a source address": (lambda fx: fx[DNAT]["DNat"]["rule"][WEB]["source"].update(address="192.0.2.5"),
+                                      "has a source or destination address"),
+                 "a destination address": (lambda fx: fx[DNAT]["DNat"]["rule"][WEB]["destination"].update(
+                     address="192.0.2.6"), "has a source or destination address"),
+                 "an automatic outbound row without a description": (
+                     lambda fx: fx[SNAT_ROWS]["rows"][3].pop("description"), "missing or malformed description"),
+                 "an automatic port forward row without a description": (
+                     lambda fx: fx[DNAT_ROWS]["rows"][0].pop("descr"), "missing or malformed descr"),
+                 "a null filter": (lambda fx: fx[SNAT_GET].update(filter=None), "no filter.general.snat_mode"),
+                 "a null general": (lambda fx: fx[SNAT_GET]["filter"].update(general=None),
+                                    "no filter.general.snat_mode"),
+                 "a list answer": (lambda fx: fx.update({SNAT_GET: []}), "no filter.general.snat_mode"),
+                 "a manual search row of no port forward": (lambda fx: dnat_row(fx, uuid=WEB[:-1] + "9", descr="Web server"), "a manual row is not a port forward"),
+                 "a manual search row with another description": (lambda fx: dnat_row(fx, uuid=WEB, descr="Other"), "a manual row is not a port forward"),
+                 "port forwards with different interface options": (
+                     lambda fx: fx[DNAT]["DNat"]["rule"][GAMES].update(interface=[]), "different interface options"),
+                 "port forwards with different protocol options": (
+                     lambda fx: fx[DNAT]["DNat"]["rule"][SSH]["protocol"].pop("icmp"), "different protocol options"),
+                 "no outbound mode": (lambda fx: fx[SNAT_GET]["filter"].pop("general"), "no filter.general.snat_mode")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                self.assertIn(message, self.refused(change))
+
+    def test_an_address_the_module_never_reads_stops_the_plan(self):
+        for side in ("source", "destination"):
+            with self.subTest(side):
+                fx = self.raw(lambda fx: fx[DNAT]["DNat"]["rule"][WEB][side].update(address="192.0.2.5"))
+                with mock.patch.object(state, "fetch_area", return_value=fx):
+                    code, _, err = quiet(state.plan, "nat", example("nat"))
+                self.assertNotEqual(code, 0)
+                self.assertIn("has a source or destination address", err)
+
+    def test_a_matching_manual_search_row_passes(self):
+        fx = self.raw(lambda fx: dnat_row(fx, uuid=WEB, descr="Web server"))
+        self.assertEqual(norm("nat", fx), example("nat"))
+
+    def test_a_non_object_model_entry_never_echoes_its_key(self):
+        err = self.refused(lambda fx: fx[DNAT]["DNat"]["rule"].update({"FAKE-SECRET-KEY": "x"}))
+        self.assertIn("entry 3 is not an object", err)
+        self.assertNotIn("FAKE-SECRET", err)
+
+    def test_interfaces_and_protocols_are_checked_against_every_option_map(self):
+        def no_interfaces(fx):
+            for r in fx[DNAT]["DNat"]["rule"].values():
+                r["interface"] = []
+        err = self.refused(no_interfaces)
+        self.assertIn("source: Guest network out: an interface it names is not on the router", err)
+        for section, n, protocol in (("destination", 0, "bogus"), ("source", 0, "BOGUS")):
+            with self.subTest(section):
+                problems = self.plan(lambda d: d[section][n].update(protocol=protocol))["problems"]
+                self.assertTrue(any("its protocol is not one the router offers" in p for p in problems), problems)
+
+    def test_a_blank_automatic_description_is_kept_out(self):
+        fx = self.raw(lambda fx: (fx[SNAT_ROWS]["rows"][3].update(description=""),
+                                  fx[DNAT_ROWS]["rows"][0].update(descr="")))
+        self.assertEqual(norm("nat", fx), example("nat"))
+
+    def test_outbound_rows_after_the_apply_must_fit_the_modules_first_page(self):
+        def pad(total):
+            def change(fx):
+                auto = fx[SNAT_ROWS]["rows"][3]
+                fx[SNAT_ROWS]["rows"] += [dict(auto, uuid=f"automatic_x{n}") for n in range(total - 4)]
+                fx[SNAT_ROWS]["total"] = total
+            return change
+        new = dict(example("nat")["source"][0], description="New outbound")
+        self.assertEqual(self.plan(lambda d: d["source"].append(new), self.raw(pad(999)))["problems"], [])
+        problems = self.plan(lambda d: d["source"].append(new), self.raw(pad(1000)))["problems"]
+        self.assertTrue(any("would make 1001 rows" in p for p in problems), problems)
+        self.assertEqual(self.plan(lambda d: None, self.raw(pad(1000)))["problems"], [])
+
+    def test_a_reordered_list_is_no_change_to_a_linked_rule(self):
+        def both(fx):
+            rule = fx[DNAT]["DNat"]["rule"][WEB]
+            rule["interface"]["opt1"]["selected"] = 1
+            rule["category"]["games"]["selected"] = 1
+        result = self.plan(lambda d: d["destination"][2].update(interface=["wan", "opt1"],
+                                                                categories=["games", "example"]), self.raw(both))
+        self.assertEqual(result["changes"], [])
+
+    def test_a_malformed_is_automatic_never_echoes_the_row_id(self):
+        err = self.refused(lambda fx: fx[SNAT_ROWS]["rows"][2].update(uuid="FAKE-ROW-ID", is_automatic="1"))
+        self.assertIn("row 2 has a malformed is_automatic", err)
+        self.assertNotIn("FAKE-ROW-ID", err)
+
+    def test_no_categories_on_the_router_is_an_empty_list(self):
+        def none(fx):
+            for r in fx[DNAT]["DNat"]["rule"].values():
+                r["category"] = []
+        doc = norm("nat", self.raw(none))
+        self.assertEqual([d["categories"] for d in doc["destination"]], [[], [], []])
+        self.assertEqual(state.validate("nat", doc, ENV), [])
+        with mock.patch.object(state, "fetch_area", return_value=self.raw(none)):
+            problems = state.plan("nat", example("nat"))["problems"]
+        self.assertIn("destination: Web server: a category it names is not on the router", problems)
+
+    def test_blank_booleans_read_as_off_as_the_module_reads_them(self):
+        fx = self.raw(lambda fx: (fx[DNAT]["DNat"]["rule"][WEB].update(log="", nosync=""),
+                                  guest_out(fx, staticnatport="")))
+        self.assertEqual(norm("nat", fx), example("nat"))
+        self.assertIn("has a malformed log", self.refused(lambda fx: fx[DNAT]["DNat"]["rule"][WEB].update(log="2")))
+
+    def test_values_the_modules_would_refuse_or_rewrite_are_refused(self):
+        cases = {
+            "blank description": (("destination", 0, {"description": " "}), "blank description"),
+            "numeric description": (("source", 0, {"description": "007"}), "would read a number"),
+            "upper port forward protocol": (("destination", 0, {"protocol": "TCP"}), "protocol is not in the case"),
+            "lower outbound protocol": (("source", 0, {"protocol": "udp"}), "protocol is not in the case"),
+            "blank target": (("destination", 0, {"target": ""}), "blank target"),
+            "blank outbound interface": (("source", 0, {"interface": ""}), "blank interface"),
+            "sequence over the module's limit": (("source", 0, {"sequence": 100000}), "sequence must be 1 to 99999"),
+            "sequence zero": (("destination", 0, {"sequence": 0}), "sequence must be 1 to 999999"),
+            "blank sequence": (("destination", 0, {"sequence": None}), "sequence is blank on the router"),
+            "unknown ip protocol": (("destination", 0, {"ip_protocol": ""}), "ip_protocol is not one"),
+            "outbound any ip protocol": (("source", 0, {"ip_protocol": "any"}), "ip_protocol is not one"),
+            "unknown pool option": (("destination", 0, {"pool_opts": "rr"}), "pool_opts is not one"),
+            "repeated interface": (("destination", 0, {"interface": ["wan", "wan"]}), "interface has a blank or"),
+            "target port": (("source", 0, {"target_port": 70000}), "target_port must be 1 to 65535"),
+            "interface as text": (("destination", 0, {"interface": "wan"}), "malformed interface"),
+            "tag as list": (("destination", 0, {"tag": []}), "malformed tag"),
+        }
+        for name, ((section, n, change), message) in cases.items():
+            with self.subTest(name):
+                doc = example("nat")
+                doc[section][n].update(change)
+                errors = state.validate("nat", doc, ENV)
+                self.assertTrue(any(message in e for e in errors), errors)
+                self.assertNotIn("007", "".join(errors))
+        doc = example("nat")
+        doc["source"].append(dict(doc["source"][0]))
+        self.assertIn("source[2]: same description as source[0]", state.validate("nat", doc, ENV))
+        fx = self.raw(lambda fx: fx[DNAT]["DNat"]["rule"][SSH].update(descr="Web server"))
+        self.assertIn("both Web server", quiet(state.normalize, "nat", fx)[2])
+        fx = self.raw(lambda fx: fx[DNAT]["DNat"]["rule"][SSH].update(target=""))
+        self.assertIn("blank target", quiet(state.check, "nat", norm("nat", fx))[2])
+
+    def test_the_plan_runs_the_export_checks_on_the_router(self):
+        fx = self.raw(lambda fx: guest_out(fx, description=""))
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            code, _, err = quiet(state.plan, "nat", example("nat"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("the router fails the export's checks", err)
+        self.assertIn("blank description", err)
+
+    def test_the_router_matches_the_example(self):
+        result = self.plan(lambda d: None)
+        self.assertEqual((result["changes"], result["problems"]), ([], []))
+
+    def test_a_port_forward_that_opens_is_shown(self):
+        result = self.plan(lambda d: d["destination"][0].update(enabled=True))
+        self.assertIn("destination: Game ports: enabled: false -> true", result["changes"])
+        self.assertTrue(any(c.startswith("destination: Game ports: OPENS a port forward") and "192.0.2.20" in c
+                            for c in result["changes"]), result["changes"])
+        self.assertEqual(result["problems"], [])
+        new = dict(example("nat")["destination"][1], description="New forward", no_port_forward=False)
+        result = self.plan(lambda d: d["destination"].append(new))
+        self.assertIn("destination: to create: New forward", result["changes"])
+        self.assertTrue(any("New forward: OPENS" in c for c in result["changes"]))
+        result = self.plan(lambda d: d["destination"].append(dict(new, no_port_forward=True)))
+        self.assertFalse(any("OPENS" in c for c in result["changes"]), "a new no-redirect exception opens nothing")
+        result = self.plan(lambda d: d["destination"][1].update(no_port_forward=False))
+        self.assertTrue(any(c.startswith("destination: SSH from the office: OPENS") for c in result["changes"]),
+                        "an exception that becomes a redirect opens a port")
+        result = self.plan(lambda d: d["destination"][2].update(no_port_forward=True))
+        self.assertFalse(any("OPENS" in c for c in result["changes"]))
+        result = self.plan(lambda d: d["destination"][0].update(enabled=True, no_port_forward=True))
+        self.assertFalse(any("OPENS" in c for c in result["changes"]), "turned on as an exception redirects nothing")
+        result = self.plan(lambda d: d["destination"][2].update(local_port="8443"))
+        self.assertIn("destination: Web server: its registered filter rule changes with it", result["changes"])
+
+    def test_what_the_router_would_do_on_its_own_or_refuse_stops_the_plan(self):
+        new = dict(example("nat")["destination"][2], description="New forward")
+        cases = {
+            "a new linked rule": (lambda d: d["destination"].append(new), "would create a linked filter rule"),
+            "associated rule changed": (lambda d: d["destination"][1].update(associated_rule=""),
+                                        "changes associated_rule"),
+            "an automatic rule's description": (lambda d: d["source"][0].update(description="Auto created rule"),
+                                                "an automatic rule on the router has this description"),
+            "an automatic port forward's description": (
+                lambda d: d["destination"][0].update(description="Example automatic redirect"),
+                "an automatic rule on the router has this description"),
+            "unknown interface": (lambda d: d["destination"][0].update(interface=["opt9"]),
+                                  "an interface it names is not on the router"),
+            "unknown outbound interface": (lambda d: d["source"][0].update(interface="opt9"),
+                                           "an interface it names is not on the router"),
+            "unknown category": (lambda d: d["destination"][0].update(categories=["gone"]),
+                                 "a category it names is not on the router"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                problems = self.plan(change)["problems"]
+                self.assertTrue(any(message in p for p in problems), problems)
+
+    def test_an_automatic_description_on_a_manual_rule_is_refused_at_export(self):
+        fx = self.raw(lambda fx: guest_out(fx, description="Auto created rule"))
+        self.assertIn("an automatic rule on the router has this description", quiet(state.normalize, "nat", fx)[2])
+
+
 class Export(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -1208,6 +1511,18 @@ class Export(unittest.TestCase):
         self.assertIn("3 ranges, 2 options", err)
         self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "dnsmasq", "--stdout")[2])
         self.assertEqual({(m, u) for m, u, _ in self.calls}, {("GET", "https://fw.example.lan:443/api/dnsmasq/settings/get")})
+
+    def test_nat_exports_into_the_encrypted_file_only(self):
+        sealed = {}
+        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
+                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+            code, out, err = self.run_tool("export", "nat")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(sealed["nat.sops.yaml"]), example("nat"))
+        self.assertIn("3 destination, 2 source", err)
+        self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "nat", "--stdout")[2])
+        self.assertEqual({(m, u) for m, u, _ in self.calls}, {("GET", f"https://fw.example.lan:443{p}") for p in (
+            DNAT, DNAT_ROWS, SNAT_ROWS, SNAT_GET, SNAT_DETAIL, SNAT_DETAIL[:-1] + "2")})
 
     def test_wireguard_keys_never_reach_stdout(self):
         for argv in (("export", "wireguard", "--stdout"), ("export", "wireguard", "--with-keys", "--stdout")):
@@ -1543,7 +1858,8 @@ class Invariants(unittest.TestCase):
     def test_apply_needs_an_area_and_a_wireguard_confirmation(self):
         text = (OPN / "apply.yml").read_text()
         self.assertIn("opnsense_area in opnsense_areas", text)
-        self.assertIn("opnsense_area not in ['wireguard', 'monit', 'dnsmasq'] or opnsense_wireguard_confirmed", text)
+        self.assertIn("opnsense_area not in ['wireguard', 'monit', 'dnsmasq', 'nat'] or opnsense_wireguard_confirmed",
+                      text)
 
     @unittest.skipIf(yaml is None, "needs PyYAML")
     def test_playbook_structure(self):
@@ -1580,7 +1896,8 @@ class Invariants(unittest.TestCase):
                                          f"{task['register']}.failed_when_suppressed_exception is defined",
                                          "a failed write must stop the loop before the next item is written")
                     if module == "oxlorg.opnsense.raw":
-                        self.assertEqual((task[module]["command"], task[module]["action"]), ("reconfigure", "post"))
+                        self.assertEqual((task[module]["command"], task[module]["action"]),
+                                         ("apply" if f.stem == "nat" else "reconfigure", "post"))
                         self.assertIn("not opnsense_dry_run", task["when"])
                     elif module.startswith("oxlorg.opnsense."):
                         self.assertIs(task[module].get("reload"), False)

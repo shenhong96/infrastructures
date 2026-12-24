@@ -1468,6 +1468,741 @@
    }
   }
  },
+ "/api/firewall/d_nat/get": {
+  "DNat": {
+   "rule": {
+    "7d1e3c5a-0000-4000-8000-000000000001": {
+     "associated-rule-id": "",
+     "audit": "",
+     "categories": "",
+     "category": {
+      "example": {
+       "selected": 1,
+       "value": "example"
+      },
+      "games": {
+       "selected": 0,
+       "value": "games"
+      }
+     },
+     "created": "",
+     "descr": "Web server",
+     "destination": {
+      "address": "",
+      "network": "wanip",
+      "not": "0",
+      "port": "443"
+     },
+     "disabled": "0",
+     "interface": {
+      "lan": {
+       "selected": 0,
+       "value": "LAN"
+      },
+      "opt1": {
+       "selected": 0,
+       "value": "EXAMPLE_OPT"
+      },
+      "wan": {
+       "selected": 1,
+       "value": "WAN"
+      }
+     },
+     "ipprotocol": {
+      "": {
+       "selected": 0,
+       "value": "any"
+      },
+      "inet": {
+       "selected": 1,
+       "value": "IPv4"
+      },
+      "inet46": {
+       "selected": 0,
+       "value": "IPv4+IPv6"
+      },
+      "inet6": {
+       "selected": 0,
+       "value": "IPv6"
+      }
+     },
+     "local-port": "443",
+     "log": "0",
+     "natreflection": {
+      "": {
+       "selected": 0,
+       "value": "Use system default"
+      },
+      "disable": {
+       "selected": 0,
+       "value": "Disable"
+      },
+      "purenat": {
+       "selected": 1,
+       "value": "Enable"
+      }
+     },
+     "nordr": "0",
+     "nosync": "0",
+     "pass": {
+      "": {
+       "selected": 0,
+       "value": "Manual"
+      },
+      "pass": {
+       "selected": 0,
+       "value": "Pass"
+      },
+      "rule": {
+       "selected": 1,
+       "value": "Register rule"
+      }
+     },
+     "poolopts": {
+      "": {
+       "selected": 1,
+       "value": "Default"
+      },
+      "random": {
+       "selected": 0,
+       "value": "Random"
+      },
+      "round-robin": {
+       "selected": 0,
+       "value": "Round Robin"
+      },
+      "source-hash": {
+       "selected": 0,
+       "value": "Source Hash"
+      }
+     },
+     "protocol": {
+      "": {
+       "selected": 0,
+       "value": "any"
+      },
+      "icmp": {
+       "selected": 0,
+       "value": "ICMP"
+      },
+      "tcp": {
+       "selected": 1,
+       "value": "TCP"
+      },
+      "tcp/udp": {
+       "selected": 0,
+       "value": "TCP/UDP"
+      },
+      "udp": {
+       "selected": 0,
+       "value": "UDP"
+      }
+     },
+     "sequence": "10",
+     "source": {
+      "address": "",
+      "network": "any",
+      "not": "0",
+      "port": ""
+     },
+     "tag": "",
+     "tagged": "",
+     "target": "192.0.2.10"
+    },
+    "7d1e3c5a-0000-4000-8000-000000000002": {
+     "associated-rule-id": "",
+     "audit": "",
+     "categories": "",
+     "category": {
+      "example": {
+       "selected": 1,
+       "value": "example"
+      },
+      "games": {
+       "selected": 1,
+       "value": "games"
+      }
+     },
+     "created": "",
+     "descr": "Game ports",
+     "destination": {
+      "address": "",
+      "network": "wanip",
+      "not": "0",
+      "port": "27015:27030"
+     },
+     "disabled": "1",
+     "interface": {
+      "lan": {
+       "selected": 0,
+       "value": "LAN"
+      },
+      "opt1": {
+       "selected": 0,
+       "value": "EXAMPLE_OPT"
+      },
+      "wan": {
+       "selected": 1,
+       "value": "WAN"
+      }
+     },
+     "ipprotocol": {
+      "": {
+       "selected": 0,
+       "value": "any"
+      },
+      "inet": {
+       "selected": 1,
+       "value": "IPv4"
+      },
+      "inet46": {
+       "selected": 0,
+       "value": "IPv4+IPv6"
+      },
+      "inet6": {
+       "selected": 0,
+       "value": "IPv6"
+      }
+     },
+     "local-port": "27015",
+     "log": "1",
+     "natreflection": {
+      "": {
+       "selected": 1,
+       "value": "Use system default"
+      },
+      "disable": {
+       "selected": 0,
+       "value": "Disable"
+      },
+      "purenat": {
+       "selected": 0,
+       "value": "Enable"
+      }
+     },
+     "nordr": "0",
+     "nosync": "0",
+     "pass": {
+      "": {
+       "selected": 1,
+       "value": "Manual"
+      },
+      "pass": {
+       "selected": 0,
+       "value": "Pass"
+      },
+      "rule": {
+       "selected": 0,
+       "value": "Register rule"
+      }
+     },
+     "poolopts": {
+      "": {
+       "selected": 1,
+       "value": "Default"
+      },
+      "random": {
+       "selected": 0,
+       "value": "Random"
+      },
+      "round-robin": {
+       "selected": 0,
+       "value": "Round Robin"
+      },
+      "source-hash": {
+       "selected": 0,
+       "value": "Source Hash"
+      }
+     },
+     "protocol": {
+      "": {
+       "selected": 0,
+       "value": "any"
+      },
+      "icmp": {
+       "selected": 0,
+       "value": "ICMP"
+      },
+      "tcp": {
+       "selected": 0,
+       "value": "TCP"
+      },
+      "tcp/udp": {
+       "selected": 1,
+       "value": "TCP/UDP"
+      },
+      "udp": {
+       "selected": 0,
+       "value": "UDP"
+      }
+     },
+     "sequence": "20",
+     "source": {
+      "address": "",
+      "network": "any",
+      "not": "0",
+      "port": ""
+     },
+     "tag": "",
+     "tagged": "",
+     "target": "192.0.2.20"
+    },
+    "7d1e3c5a-0000-4000-8000-000000000003": {
+     "associated-rule-id": "",
+     "audit": "",
+     "categories": "",
+     "category": {
+      "example": {
+       "selected": 0,
+       "value": "example"
+      },
+      "games": {
+       "selected": 0,
+       "value": "games"
+      }
+     },
+     "created": "",
+     "descr": "SSH from the office",
+     "destination": {
+      "address": "",
+      "network": "any",
+      "not": "0",
+      "port": "22"
+     },
+     "disabled": "0",
+     "interface": {
+      "lan": {
+       "selected": 0,
+       "value": "LAN"
+      },
+      "opt1": {
+       "selected": 1,
+       "value": "EXAMPLE_OPT"
+      },
+      "wan": {
+       "selected": 1,
+       "value": "WAN"
+      }
+     },
+     "ipprotocol": {
+      "": {
+       "selected": 1,
+       "value": "any"
+      },
+      "inet": {
+       "selected": 0,
+       "value": "IPv4"
+      },
+      "inet46": {
+       "selected": 0,
+       "value": "IPv4+IPv6"
+      },
+      "inet6": {
+       "selected": 0,
+       "value": "IPv6"
+      }
+     },
+     "local-port": "",
+     "log": "0",
+     "natreflection": {
+      "": {
+       "selected": 1,
+       "value": "Use system default"
+      },
+      "disable": {
+       "selected": 0,
+       "value": "Disable"
+      },
+      "purenat": {
+       "selected": 0,
+       "value": "Enable"
+      }
+     },
+     "nordr": "1",
+     "nosync": "1",
+     "pass": {
+      "": {
+       "selected": 0,
+       "value": "Manual"
+      },
+      "pass": {
+       "selected": 1,
+       "value": "Pass"
+      },
+      "rule": {
+       "selected": 0,
+       "value": "Register rule"
+      }
+     },
+     "poolopts": {
+      "": {
+       "selected": 1,
+       "value": "Default"
+      },
+      "random": {
+       "selected": 0,
+       "value": "Random"
+      },
+      "round-robin": {
+       "selected": 0,
+       "value": "Round Robin"
+      },
+      "source-hash": {
+       "selected": 0,
+       "value": "Source Hash"
+      }
+     },
+     "protocol": {
+      "": {
+       "selected": 0,
+       "value": "any"
+      },
+      "icmp": {
+       "selected": 0,
+       "value": "ICMP"
+      },
+      "tcp": {
+       "selected": 1,
+       "value": "TCP"
+      },
+      "tcp/udp": {
+       "selected": 0,
+       "value": "TCP/UDP"
+      },
+      "udp": {
+       "selected": 0,
+       "value": "UDP"
+      }
+     },
+     "sequence": "30",
+     "source": {
+      "address": "",
+      "network": "198.51.100.0/24",
+      "not": "1",
+      "port": ""
+     },
+     "tag": "office",
+     "tagged": "",
+     "target": "192.0.2.30"
+    }
+   }
+  }
+ },
+ "/api/firewall/d_nat/search_rule": {
+  "current": 1,
+  "rowCount": 2,
+  "rows": [
+   {
+    "%interface": "LAN",
+    "%ipprotocol": "IPv4",
+    "%protocol": "TCP",
+    "descr": "Example automatic redirect",
+    "destination.network": "192.0.2.1",
+    "destination.not": "0",
+    "destination.port": "53",
+    "disabled": "0",
+    "interface": "lan",
+    "ipprotocol": "inet",
+    "is_automatic": true,
+    "local-port": "53053",
+    "natreflection": "",
+    "nordr": "0",
+    "prio_group": "100000",
+    "protocol": "tcp",
+    "ref": "",
+    "sort_order": "100000.0000001",
+    "source.network": "",
+    "source.not": "0",
+    "source.port": "",
+    "target": "192.0.2.1",
+    "uuid": "automatic_example_1"
+   },
+   {
+    "%interface": "LAN",
+    "%ipprotocol": "IPv4",
+    "%protocol": "UDP",
+    "descr": "",
+    "destination.network": "192.0.2.1",
+    "destination.not": "0",
+    "destination.port": "53",
+    "disabled": "0",
+    "interface": "lan",
+    "ipprotocol": "inet",
+    "is_automatic": true,
+    "local-port": "53053",
+    "natreflection": "",
+    "nordr": "0",
+    "prio_group": "100000",
+    "protocol": "udp",
+    "ref": "",
+    "sort_order": "100000.0000002",
+    "source.network": "",
+    "source.not": "0",
+    "source.port": "",
+    "target": "192.0.2.1",
+    "uuid": "automatic_example_2"
+   }
+  ],
+  "total": 2
+ },
+ "/api/firewall/source_nat/get": {
+  "filter": {
+   "general": {
+    "snat_mode": {
+     "advanced": {
+      "selected": 0,
+      "value": "Manual Source NAT rule generation"
+     },
+     "automatic": {
+      "selected": 0,
+      "value": "Automatic Source NAT rule generation"
+     },
+     "disabled": {
+      "selected": 0,
+      "value": "Disable Source NAT rule generation"
+     },
+     "hybrid": {
+      "selected": 1,
+      "value": "Hybrid Source NAT rule generation"
+     }
+    }
+   }
+  }
+ },
+ "/api/firewall/source_nat/get_rule/9a4b2c6d-0000-4000-8000-000000000001": {
+  "rule": {
+   "audit": "",
+   "categories": "",
+   "category_colors": [],
+   "description": "Guest network out",
+   "destination_net": "any",
+   "destination_not": "0",
+   "destination_port": "",
+   "enabled": "1",
+   "endpoint-independent": "0",
+   "interface": {
+    "wan": {
+     "selected": 1,
+     "value": "wan"
+    }
+   },
+   "ipprotocol": {
+    "inet": {
+     "selected": 1,
+     "value": "inet"
+    }
+   },
+   "log": "0",
+   "nonat": "0",
+   "nosync": "0",
+   "poolopts": "",
+   "poolopts_sourcehashkey": "",
+   "prio_group": "",
+   "protocol": {
+    "ICMP": {
+     "selected": 0,
+     "value": "ICMP"
+    },
+    "TCP": {
+     "selected": 0,
+     "value": "TCP"
+    },
+    "TCP/UDP": {
+     "selected": 0,
+     "value": "TCP/UDP"
+    },
+    "UDP": {
+     "selected": 0,
+     "value": "UDP"
+    },
+    "any": {
+     "selected": 1,
+     "value": "any"
+    }
+   },
+   "sequence": "10",
+   "sort_order": "",
+   "source_net": "198.51.100.0/24",
+   "source_not": "0",
+   "source_port": "",
+   "staticnatport": "0",
+   "tag": "",
+   "tagged": "",
+   "target": "",
+   "target_port": ""
+  }
+ },
+ "/api/firewall/source_nat/get_rule/9a4b2c6d-0000-4000-8000-000000000002": {
+  "rule": {
+   "audit": "",
+   "categories": "",
+   "category_colors": [],
+   "description": "Console static port",
+   "destination_net": "any",
+   "destination_not": "0",
+   "destination_port": "3074",
+   "enabled": "1",
+   "endpoint-independent": "0",
+   "interface": {
+    "wan": {
+     "selected": 1,
+     "value": "wan"
+    }
+   },
+   "ipprotocol": {
+    "inet": {
+     "selected": 1,
+     "value": "inet"
+    }
+   },
+   "log": "1",
+   "nonat": "0",
+   "nosync": "0",
+   "poolopts": "",
+   "poolopts_sourcehashkey": "",
+   "prio_group": "",
+   "protocol": {
+    "ICMP": {
+     "selected": 0,
+     "value": "ICMP"
+    },
+    "TCP": {
+     "selected": 0,
+     "value": "TCP"
+    },
+    "TCP/UDP": {
+     "selected": 0,
+     "value": "TCP/UDP"
+    },
+    "UDP": {
+     "selected": 1,
+     "value": "UDP"
+    },
+    "any": {
+     "selected": 0,
+     "value": "any"
+    }
+   },
+   "sequence": "20",
+   "sort_order": "",
+   "source_net": "192.0.2.40",
+   "source_not": "0",
+   "source_port": "",
+   "staticnatport": "1",
+   "tag": "",
+   "tagged": "",
+   "target": "203.0.113.5",
+   "target_port": ""
+  }
+ },
+ "/api/firewall/source_nat/search_rule": {
+  "current": 1,
+  "rowCount": 4,
+  "rows": [
+   {
+    "%interface": "WAN",
+    "%ipprotocol": "IPv4",
+    "%protocol": "any",
+    "audit": "",
+    "categories": "",
+    "category_colors": [],
+    "description": "Guest network out",
+    "destination_net": "any",
+    "destination_not": "0",
+    "destination_port": "",
+    "enabled": "1",
+    "endpoint-independent": "0",
+    "interface": "wan",
+    "ipprotocol": "inet",
+    "log": "0",
+    "nonat": "0",
+    "nosync": "0",
+    "poolopts": "",
+    "poolopts_sourcehashkey": "",
+    "prio_group": "",
+    "protocol": "any",
+    "sequence": "10",
+    "sort_order": "",
+    "source_net": "198.51.100.0/24",
+    "source_not": "0",
+    "source_port": "",
+    "staticnatport": "0",
+    "tag": "",
+    "tagged": "",
+    "target": "",
+    "target_port": "",
+    "uuid": "9a4b2c6d-0000-4000-8000-000000000001"
+   },
+   {
+    "%interface": "WAN",
+    "%ipprotocol": "IPv4",
+    "%protocol": "UDP",
+    "audit": "",
+    "categories": "",
+    "category_colors": [],
+    "description": "Console static port",
+    "destination_net": "any",
+    "destination_not": "0",
+    "destination_port": "3074",
+    "enabled": "1",
+    "endpoint-independent": "0",
+    "interface": "wan",
+    "ipprotocol": "inet",
+    "log": "1",
+    "nonat": "0",
+    "nosync": "0",
+    "poolopts": "",
+    "poolopts_sourcehashkey": "",
+    "prio_group": "",
+    "protocol": "UDP",
+    "sequence": "20",
+    "sort_order": "",
+    "source_net": "192.0.2.40",
+    "source_not": "0",
+    "source_port": "",
+    "staticnatport": "1",
+    "tag": "",
+    "tagged": "",
+    "target": "203.0.113.5",
+    "target_port": "",
+    "uuid": "9a4b2c6d-0000-4000-8000-000000000002"
+   },
+   {
+    "%interface": "WAN",
+    "%ipprotocol": "IPv4",
+    "description": "Auto created rule for ISAKMP",
+    "destination_port": "500",
+    "enabled": "1",
+    "interface": "wan",
+    "ipprotocol": "inet",
+    "is_automatic": true,
+    "prio_group": "500000",
+    "protocol": "any",
+    "sequence": "1",
+    "sort_order": "500000.0000001",
+    "source_net": "192.0.2.0/24",
+    "staticnatport": "1",
+    "uuid": "automatic_isakmp_wan"
+   },
+   {
+    "%interface": "WAN",
+    "%ipprotocol": "IPv4",
+    "description": "Auto created rule",
+    "enabled": "1",
+    "interface": "wan",
+    "ipprotocol": "inet",
+    "is_automatic": true,
+    "prio_group": "500000",
+    "protocol": "any",
+    "sequence": "2",
+    "sort_order": "500000.0000002",
+    "source_net": "192.0.2.0/24",
+    "staticnatport": "0",
+    "uuid": "automatic_wan"
+   }
+  ],
+  "total": 4
+ },
  "/api/monit/settings/get": {
   "monit": {
    "alert": {

@@ -17,11 +17,12 @@
         fail_msg: "pick one area: -e opnsense_area=<{{ opnsense_areas | join('|') }}>"
         quiet: true
 
-    - name: OPNsense | WireGuard, Monit and dnsmasq can cut a tunnel, run commands or stop DHCP
+    - name: OPNsense | WireGuard, Monit, dnsmasq and NAT can cut a tunnel, run commands, stop DHCP or open ports
       ansible.builtin.assert:
-        that: opnsense_area not in ['wireguard', 'monit', 'dnsmasq'] or opnsense_wireguard_confirmed
+        that: opnsense_area not in ['wireguard', 'monit', 'dnsmasq', 'nat'] or opnsense_wireguard_confirmed
         fail_msg: >-
-          {{ opnsense_area }} can cut a tunnel, run commands or stop DHCP: run it from the LAN with -e confirm_wireguard=yes
+          {{ opnsense_area }} can cut a tunnel, run commands, stop DHCP or open ports: run it from the LAN with
+          -e confirm_wireguard=yes
         quiet: true
 
     - name: OPNsense | preflight
