@@ -362,6 +362,13 @@
         siteMonitor: http://192.168.9.151:8765
         server: my-docker
         container: wallabag
+    - Gym logbook:
+        icon: mdi-dumbbell
+        href: https://gymlog.ahlooii.com
+        description: Gym log with offline sync
+        siteMonitor: https://gymlog.ahlooii.com
+        server: my-docker
+        container: gymlog
     - Librespeed:
         icon: librespeed.png
         href: http://192.168.9.151:82
