@@ -1,0 +1,55 @@
+{
+  "aliases": [
+    {
+      "categories": [],
+      "content": [
+        "198.51.100.0/24",
+        "203.0.113.0/25"
+      ],
+      "description": "",
+      "enabled": true,
+      "name": "EXAMPLE_NETS",
+      "statistics": true,
+      "type": "network"
+    },
+    {
+      "categories": [
+        "example"
+      ],
+      "content": [
+        "443",
+        "8443"
+      ],
+      "description": "",
+      "enabled": true,
+      "name": "EXAMPLE_PORTS",
+      "statistics": false,
+      "type": "port"
+    },
+    {
+      "categories": [],
+      "content": [
+        "192.0.2.10",
+        "192.0.2.11"
+      ],
+      "description": "Example servers",
+      "enabled": true,
+      "name": "EXAMPLE_SERVERS",
+      "statistics": false,
+      "type": "host"
+    },
+    {
+      "categories": [],
+      "content": [
+        "EXAMPLE_NETS",
+        "EXAMPLE_SERVERS"
+      ],
+      "description": "",
+      "enabled": true,
+      "name": "EXAMPLE_GROUP",
+      "statistics": false,
+      "type": "networkgroup"
+    }
+  ],
+  "area": "aliases"
+}

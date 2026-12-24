@@ -1,0 +1,33 @@
+---
+- name: Preflight | the router is named, and nothing keeps plaintext on disk
+  ansible.builtin.assert:
+    that:
+      - opnsense_firewall | length > 0
+      - ansible_pipelining | bool
+      - not (lookup('ansible.builtin.config', 'DEFAULT_KEEP_REMOTE_FILES') | bool)
+      - not (lookup('ansible.builtin.config', 'DEFAULT_DEBUG') | bool)
+      - not lookup('ansible.builtin.config', 'DEFAULT_LOG_PATH')
+      - lookup('ansible.builtin.config', 'CACHE_PLUGIN') == 'memory'
+    fail_msg: >-
+      set OPNSENSE_HOST; keep pipelining on, and ANSIBLE_KEEP_REMOTE_FILES, ANSIBLE_DEBUG, ANSIBLE_LOG_PATH and fact caching off
+    quiet: true
+
+- name: Preflight | look at the API key file
+  ansible.builtin.stat:
+    path: "{{ opnsense_api_key_file | realpath }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: opnsense_key_stat
+  when: opnsense_api_key_file | length > 0
+
+- name: Preflight | the key file is a 0600 regular file outside the repo
+  ansible.builtin.assert:
+    that:
+      - opnsense_api_key_file | length > 0
+      - opnsense_key_stat.stat.exists
+      - opnsense_key_stat.stat.isreg
+      - opnsense_key_stat.stat.mode == '0600'
+      - not ((opnsense_api_key_file | realpath) ~ '/').startswith((playbook_dir | dirname | realpath) ~ '/')
+    fail_msg: OPNSENSE_API_KEY_FILE must name a regular file with mode 0600 outside the repo
+    quiet: true

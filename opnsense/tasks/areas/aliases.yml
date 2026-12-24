@@ -1,0 +1,54 @@
+---
+- name: Aliases | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: aliases
+
+- name: Aliases | converge
+  oxlorg.opnsense.alias_multi:
+    firewall: "{{ opnsense_firewall }}"
+    multi: "{{ opnsense_desired.aliases }}"
+    multi_control:
+      fail_verify: true
+    reload: false
+  register: opnsense_aliases
+  when: not opnsense_reload_only and opnsense_desired.aliases | length > 0
+  no_log: true
+  failed_when: false
+
+- name: Aliases | converge went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_aliases.results | default([opnsense_aliases])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      converge failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Aliases | reload once
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: firewall
+    controller: alias
+    command: reconfigure
+    action: post
+  when: (opnsense_aliases is changed or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: Aliases | reload once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: Aliases | what changed
+  ansible.builtin.debug:
+    msg: "{{ 'aliases changed' if opnsense_aliases is changed else 'no change' }}"

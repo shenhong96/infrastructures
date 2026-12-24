@@ -1,0 +1,21 @@
+---
+all:
+  hosts:
+    localhost:
+      ansible_connection: local
+      ansible_pipelining: true
+      ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  vars:
+    opnsense_firewall: "{{ lookup('ansible.builtin.env', 'OPNSENSE_HOST') }}"
+    opnsense_api_port: "{{ lookup('ansible.builtin.env', 'OPNSENSE_PORT', default='443') | int }}"
+    opnsense_api_key_file: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_KEY_FILE') }}"
+    opnsense_ca_file: "{{ lookup('ansible.builtin.env', 'OPNSENSE_CA_FILE') }}"
+    opnsense_dry_run: "{{ ansible_check_mode or opnsense_check_play | default(false) }}"
+    opnsense_wireguard_confirmed: "{{ (confirm_wireguard | default('')) == 'yes' }}"
+    opnsense_reload_only: "{{ (reload_only | default('')) == 'yes' and not opnsense_dry_run }}"
+    opnsense_tool: "{{ ansible_playbook_python | quote }} {{ (playbook_dir ~ '/tools/state.py') | quote }}"
+    opnsense_areas:
+      - aliases
+      - unbound_hosts
+      - wireguard
+      - monit

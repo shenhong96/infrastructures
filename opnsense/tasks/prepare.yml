@@ -1,0 +1,26 @@
+---
+- name: Prepare | read the state once, and plan against that same read (secrets and scripts never shown)
+  ansible.builtin.set_fact:
+    opnsense_read: "{{ lookup('ansible.builtin.pipe', opnsense_tool ~ ' feed ' ~ (opnsense_prepare | quote) ~ ' 3>&1 >/dev/null') | from_json }}"
+  no_log: true
+
+- name: Prepare | the plan, and the state it checked
+  ansible.builtin.set_fact:
+    opnsense_plan: "{{ opnsense_read.plan }}"
+    opnsense_desired: "{{ opnsense_read.desired }}"
+  no_log: true
+
+- name: Prepare | changes
+  ansible.builtin.debug:
+    msg: "{{ opnsense_plan.changes }}"
+
+- name: Prepare | nothing on the router would break
+  ansible.builtin.assert:
+    that: opnsense_plan.problems | length == 0
+    fail_msg: "{{ opnsense_plan.problems }}"
+    quiet: true
+
+- name: Prepare | would create or change, dependent check deferred (it needs an object this run creates first)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_plan.deferred }}"
+  when: opnsense_dry_run and opnsense_plan.deferred.values() | flatten | length > 0

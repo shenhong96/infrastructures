@@ -1,0 +1,33 @@
+{
+  "area": "unbound_hosts",
+  "hosts": [
+    {
+      "add_ptr": true,
+      "description": "Example app",
+      "domain": "example.lan",
+      "enabled": true,
+      "hostname": "app",
+      "record_type": "A",
+      "value": "192.0.2.20"
+    },
+    {
+      "add_ptr": false,
+      "description": "",
+      "domain": "example.lan",
+      "enabled": true,
+      "hostname": "app",
+      "record_type": "AAAA",
+      "value": "2001:db8::20"
+    },
+    {
+      "add_ptr": false,
+      "description": "",
+      "domain": "example.lan",
+      "enabled": false,
+      "hostname": "mail",
+      "prio": 10,
+      "record_type": "MX",
+      "value": "mx.example.com"
+    }
+  ]
+}

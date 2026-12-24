@@ -1,0 +1,916 @@
+import contextlib
+import http.server
+import io
+import ipaddress
+import json
+import os
+import random
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+ROOT = Path(__file__).resolve().parent.parent
+OPN = ROOT / "opnsense"
+TOOL = OPN / "tools/state.py"
+FIXTURE = json.loads((ROOT / "tests/fixtures/opnsense-api.json").read_text())
+sys.path.insert(0, str(OPN / "tools"))
+sys.path.insert(0, str(ROOT / "policy"))
+import gate  # noqa: E402
+import state  # noqa: E402
+
+ENV = {"HOME": "/home/x", "PATH": "/bin"}
+ALLOWED_MODULES = {"alias_multi", "unbound_host", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
+                   "monit_alert", "raw", "all"}
+PLAYBOOK_FILES = sorted(OPN.glob("*.yml")) + sorted(OPN.glob("tasks/**/*.yml"))
+
+
+def example(area):
+    return json.loads((OPN / f"examples/{area}.json").read_text())
+
+
+def quiet(fn, *args):
+    """(exit code, stdout, stderr and any exit message)"""
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            fn(*args)
+        except SystemExit as e:
+            code = e.code or 0
+    return code, out.getvalue(), err.getvalue() + (code if isinstance(code, str) else "")
+
+
+def norm(area, responses=FIXTURE):
+    with contextlib.redirect_stderr(io.StringIO()):
+        return state.normalize(area, responses)
+
+
+class Normalize(unittest.TestCase):
+    def test_fixture_normalizes_to_the_examples(self):
+        for area in state.AREAS:
+            with self.subTest(area):
+                self.assertEqual(norm(area), example(area))
+
+    def test_order_of_the_api_response_does_not_matter(self):
+        shuffled = json.loads(json.dumps(FIXTURE), object_hook=lambda d: dict(random.sample(list(d.items()), len(d))))
+        for area in state.AREAS:
+            self.assertEqual(json.dumps(norm(area, shuffled), sort_keys=True),
+                             json.dumps(example(area), sort_keys=True))
+
+    def test_excluded_aliases_are_dropped(self):
+        _, _, err = quiet(state.normalize, "aliases", FIXTURE)
+        names = [a["name"] for a in norm("aliases")["aliases"]]
+        for gone in ("crowdsec_example", "bogons", "__lan_network", "EXAMPLE_FEED"):
+            self.assertNotIn(gone, names)
+        self.assertIn("EXAMPLE_FEED", err)
+        self.assertNotIn("FAKE-PASSWORD", json.dumps(norm("aliases")))
+        self.assertEqual(names[-1], "EXAMPLE_GROUP", "a network group comes after the aliases it holds")
+
+    def test_automatic_entries_are_dropped_and_malformed_ones_refused(self):
+        hosts = {"/api/unbound/settings/get": {"unbound": {"hosts": {"host": {
+            "not-a-uuid": {"hostname": "ghost", "domain": "example.com", "rr": "A"}}}}}}
+        self.assertIn("not a UUID", quiet(state.normalize, "unbound_hosts", hosts)[2])
+        auto = {"/api/firewall/alias/get": {"alias": {"aliases": {"alias": {
+            "1f6c8a0e-0000-4000-8000-0000000000aa": {"name": "AUTO", "type": "host", "is_automatic": "1"}}}}}}
+        self.assertEqual(norm("aliases", auto)["aliases"], [])
+
+    def test_booleans_selections_and_numbers(self):
+        a = {x["name"]: x for x in norm("aliases")["aliases"]}
+        self.assertIs(a["EXAMPLE_NETS"]["statistics"], True)
+        self.assertEqual(a["EXAMPLE_PORTS"]["categories"], ["example"])
+        self.assertEqual(a["EXAMPLE_SERVERS"]["content"], ["192.0.2.10", "192.0.2.11"])
+        mx = norm("unbound_hosts")["hosts"][-1]
+        self.assertEqual((mx["record_type"], mx["value"], mx["prio"], mx["enabled"]),
+                         ("MX", "mx.example.com", 10, False))
+        self.assertNotIn("prio", norm("unbound_hosts")["hosts"][0])
+        peer = norm("wireguard")["peers"][0]
+        self.assertEqual((peer["port"], peer["keepalive"], peer["servers"]), (51820, 25, ["ExampleWG"]))
+
+    def test_blanks_stay_blank(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        srv = next(iter(fx["/api/wireguard/server/get"]["server"]["servers"]["server"].values()))
+        srv["mtu"] = srv["port"] = ""
+        monit = fx["/api/monit/settings/get"]["monit"]
+        next(iter(monit["service"].values()))["timeout"] = ""
+        next(iter(monit["alert"].values()))["reminder"] = ""
+        wg, mon = norm("wireguard", fx), norm("monit", fx)
+        self.assertEqual((wg["servers"][0]["mtu"], wg["servers"][0]["port"]), (None, None))
+        self.assertIn(None, [s["service_timeout"] for s in mon["services"]])
+        self.assertIsNone(mon["alerts"][0]["reminder"])
+        errors = state.validate("wireguard", wg, ENV) + state.validate("monit", mon, ENV)
+        self.assertEqual(len(errors), 3, "a blank the module would replace with its default is refused")
+        self.assertEqual(sum(": port " in e for e in errors), 0, "a blank port is fine: the module keeps it blank")
+
+    def test_a_truncated_entry_is_refused(self):
+        for area, name, field in (("wireguard", "peers", "psk"), ("wireguard", "peers", "servers"),
+                                  ("wireguard", "peers", "enabled"), ("wireguard", "servers", "peers"),
+                                  ("wireguard", "servers", "privkey"), ("wireguard", "servers", "enabled"),
+                                  ("wireguard", "servers", "tunneladdress"), ("wireguard", "servers", "disableroutes"),
+                                  ("aliases", "aliases", "password"), ("aliases", "aliases", "enabled"),
+                                  ("unbound_hosts", "hosts", "enabled"), ("monit", "services", "tests"),
+                                  ("monit", "services", "enabled"), ("monit", "alerts", "enabled")):
+            with self.subTest(f"{name}.{field}"):
+                spec = state.AREAS[area][name]
+                fx = json.loads(json.dumps(FIXTURE))
+                entries = fx[spec["path"]]
+                for k in spec["entries"]:
+                    entries = entries[k]
+                next(v for k, v in entries.items() if state.UUID.fullmatch(k)).pop(field)
+                self.assertIn(f"has no {field}", quiet(state.normalize, area, fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        fx["/api/wireguard/client/get"]["client"]["clients"]["client"]["3b8e0c2a-0000-4000-8000-000000000001"] = "x"
+        self.assertIn("not an object", quiet(state.normalize, "wireguard", fx)[2])
+
+    def test_a_malformed_value_is_refused(self):
+        for field, value in (("enabled", "yes"), ("enabled", 1), ("disableroutes", ""), ("port", "51820a"),
+                             ("mtu", None), ("pubkey", {"x": {"selected": 1}})):
+            with self.subTest(f"{field}={value!r}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                next(iter(fx["/api/wireguard/server/get"]["server"]["servers"]["server"].values()))[field] = value
+                code, _, err = quiet(state.normalize, "wireguard", fx)
+                self.assertNotEqual(code, 0)
+                self.assertIn("malformed", err)
+
+    def test_a_null_value_or_a_malformed_selection_is_refused(self):
+        peer, srv = "3b8e0c2a-0000-4000-8000-000000000001", "/api/wireguard/server/get"
+        cases = (("client", "psk", None), ("client", "pubkey", None), ("client", "psk", 1), ("server", "privkey", None),
+                 ("server", "pubkey", ["x"]), ("client", "servers", ""), ("client", "servers", None),
+                 ("client", "servers", {"x": "ExampleWG"}), ("client", "servers", {"x": {"value": "ExampleWG"}}),
+                 ("client", "servers", {"x": {"value": "ExampleWG", "selected": "yes"}}),
+                 ("client", "servers", {"x": {"value": None, "selected": 1}}), ("server", "peers", {"x": None}))
+        for kind, field, value in cases:
+            with self.subTest(f"{kind}.{field}={value!r}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                if kind == "client":
+                    fx["/api/wireguard/client/get"]["client"]["clients"]["client"][peer][field] = value
+                else:
+                    next(iter(fx[srv]["server"]["servers"]["server"].values()))[field] = value
+                code, out, err = quiet(state.normalize, "wireguard", fx)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"malformed {field}", err)
+                self.assertNotIn("NOT-REAL", out + err)
+        for field in ("tests", "depends"):
+            with self.subTest(f"monit.{field}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))[field] = {"x": {"selected": 1}}
+                self.assertIn(f"malformed {field}", quiet(state.normalize, "monit", fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        fx["/api/wireguard/client/get"]["client"]["clients"]["client"][peer]["servers"] = []
+        self.assertEqual(norm("wireguard", fx)["peers"][0]["servers"], [], "PHP sends an empty map as []")
+        self.assertNotIn("psk", norm("wireguard")["peers"][1], "an empty PSK is no PSK")
+
+    def test_a_url_with_a_login_or_token_is_never_exported(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        entries = fx["/api/firewall/alias/get"]["alias"]["aliases"]["alias"]
+        uuid = next(k for k, v in entries.items() if v["name"] == "EXAMPLE_NETS")
+        for url in ("https://feed.example.com/list?api_token=FAKE-TOKEN-123", "https://u:FAKE-TOKEN-123@feed.example.com/"):
+            with self.subTest(url):
+                entries[uuid]["content"] = {url: {"value": url, "selected": 1}}
+                code, out, err = quiet(state.normalize, "aliases", fx)
+                self.assertNotIn("EXAMPLE_NETS", [a["name"] for a in norm("aliases", fx)["aliases"]])
+                self.assertNotIn("FAKE-TOKEN", out + err)
+                doc = example("aliases")
+                doc["aliases"][0].update(type="url", content=[url])
+                errors = state.validate("aliases", doc, ENV)
+                self.assertTrue(errors)
+                self.assertNotIn("FAKE-TOKEN", "\n".join(errors))
+        doc = example("aliases")
+        doc["aliases"][0].update(type="url", content=["https://feed.example.com/list.txt?format=plain"])
+        self.assertEqual(state.validate("aliases", doc, ENV), [])
+
+    def test_an_unexpected_answer_is_refused(self):
+        for broken in ({}, {"alias": {}}, {"alias": {"aliases": {"alias": "nope"}}}, {"alias": {"aliases": None}}):
+            with self.subTest(broken):
+                code, _, err = quiet(state.normalize, "aliases", {"/api/firewall/alias/get": broken})
+                self.assertIn("unexpected answer", err)
+        empty = {"/api/firewall/alias/get": {"alias": {"aliases": {"alias": []}}}}
+        self.assertEqual(norm("aliases", empty)["aliases"], [])
+
+    def test_monit_general_settings_are_never_exported(self):
+        out = json.dumps(norm("monit"))
+        self.assertNotIn("FAKE-SMTP-PASSWORD", out)
+        self.assertNotIn("smtp.example.com", out)
+
+    def test_an_instance_on_a_carp_vip_is_refused(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        srv = next(iter(fx["/api/wireguard/server/get"]["server"]["servers"]["server"].values()))
+        srv["carp_depend_on"] = {"vip1": {"value": "[192.0.2.1]", "selected": 1}}
+        self.assertNotEqual(quiet(state.normalize, "wireguard", fx)[0], 0)
+
+    def test_two_live_entries_with_the_same_identity_are_refused(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        peers = fx["/api/wireguard/client/get"]["client"]["clients"]["client"]
+        peers["3b8e0c2a-0000-4000-8000-000000000002"]["name"] = "example-peer-a"
+        code, out, err = quiet(state.normalize, "wireguard", fx)
+        self.assertNotEqual(code, 0)
+        self.assertIn("two peers entries are both example-peer-a", err)
+        self.assertNotIn("NOT-REAL", out + err)
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            self.assertIn("both example-peer-a", quiet(state.plan, "wireguard", example("wireguard"))[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        host = fx["/api/unbound/settings/get"]["unbound"]["hosts"]["host"]["2a7d9b1f-0000-4000-8000-000000000002"]
+        host["rr"] = {"A": {"value": "A", "selected": 1}}
+        self.assertIn("both app/example.lan/A", quiet(state.normalize, "unbound_hosts", fx)[2])
+
+    def test_a_selected_option_without_a_name_is_refused(self):
+        paths = {"client": ("/api/wireguard/client/get", ("client", "clients", "client"), "servers", "wireguard"),
+                 "server": ("/api/wireguard/server/get", ("server", "servers", "server"), "peers", "wireguard"),
+                 "tests": ("/api/monit/settings/get", ("monit", "service"), "tests", "monit"),
+                 "depends": ("/api/monit/settings/get", ("monit", "service"), "depends", "monit")}
+        for kind, (path, keys, field, area) in paths.items():
+            with self.subTest(kind):
+                fx = json.loads(json.dumps(FIXTURE))
+                node = fx[path]
+                for k in keys:
+                    node = node[k]
+                blank = {"0e4d6a5b-0000-4000-8000-0000000000ff": {"value": "", "selected": 1}}
+                next(iter(node.values()))[field] = blank
+                self.assertIn(f"malformed {field}", quiet(state.normalize, area, fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))["interface"] = {
+            "": {"value": "", "selected": 1}}
+        self.assertEqual(norm("monit", fx)["services"][0]["interface"], "", "a blank single choice is fine")
+
+
+class Validate(unittest.TestCase):
+    def test_examples_are_valid(self):
+        for area in state.AREAS:
+            with self.subTest(area):
+                self.assertEqual(state.validate(area, example(area), ENV), [])
+
+    def test_rejects(self):
+        def broken(area, change):
+            doc = example(area)
+            change(doc)
+            return state.validate(area, doc, ENV)
+        cases = {
+            "unknown area": state.validate("firewall_rules", {}, ENV),
+            "wrong area": state.validate("aliases", example("monit"), ENV),
+            "extra section": broken("aliases", lambda d: d.update(rules=[])),
+            "unmanaged field": broken("aliases", lambda d: d["aliases"][0].update(url_password="x")),
+            "missing field": broken("unbound_hosts", lambda d: d["hosts"][0].pop("value")),
+            "duplicate": broken("aliases", lambda d: d["aliases"].append(dict(d["aliases"][0]))),
+            "crowdsec alias": broken("aliases", lambda d: d["aliases"][0].update(name="crowdsec_example")),
+            "builtin alias": broken("aliases", lambda d: d["aliases"][0].update(name="bogons")),
+            "external alias": broken("aliases", lambda d: d["aliases"][0].update(type="external")),
+            "record type": broken("unbound_hosts", lambda d: d["hosts"][0].update(record_type="TXT")),
+            "env var in a path": broken("monit", lambda d: d["services"][1].update(path="/bin/sh -c 'cd $HOME'")),
+            "home in a path": broken("monit", lambda d: d["tests"][0].update(path="~/x.sh")),
+            "no private key": broken("wireguard", lambda d: d["servers"][0].update(private_key="")),
+            "no public key": broken("wireguard", lambda d: d["peers"][0].update(public_key="")),
+            "one-sided instance": broken("wireguard", lambda d: d["servers"][0]["peers"].pop()),
+            "one-sided peer": broken("wireguard", lambda d: d["peers"][0]["servers"].clear()),
+            "blank refresh": broken("aliases", lambda d: d["aliases"].append(
+                dict(d["aliases"][0], name="EXAMPLE_TABLE", type="urltable", updatefreq_days=""))),
+            "enabled as text": broken("wireguard", lambda d: d["servers"][0].update(enabled="yes")),
+            "port as text": broken("wireguard", lambda d: d["peers"][0].update(port="51820")),
+            "addresses not a list": broken("wireguard", lambda d: d["servers"][0].update(allowed_ips="198.51.100.1/24")),
+            "depends cycle": broken("monit", lambda d: (d["services"][0].update(depends=["example_disk_check"]),
+                                                        d["services"][1].update(depends=["ExampleHost"]))),
+            "depends on itself": broken("monit", lambda d: d["services"][0].update(depends=["ExampleHost"])),
+            "duplicate peer": broken("wireguard", lambda d: d["peers"].append(dict(d["peers"][1]))),
+            "duplicate host": broken("unbound_hosts", lambda d: d["hosts"].append(dict(d["hosts"][0]))),
+            "custom test": broken("monit", lambda d: d["tests"][0].update(type="Custom")),
+            "hostname address": broken("monit", lambda d: d["services"][0].update(address="host.example.com")),
+        }
+        for name, errors in cases.items():
+            with self.subTest(name):
+                self.assertTrue(errors)
+
+    def test_a_monit_address_must_be_an_ip(self):
+        doc = example("monit")
+        for ok in ("192.0.2.5", "2001:db8::5", "[2001:db8::5]", " "):
+            doc["services"][0]["address"] = ok
+            self.assertEqual(state.validate("monit", doc, ENV), [], ok)
+        fx = json.loads(json.dumps(FIXTURE))
+        next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))["address"] = "host.example.com"
+        code, _, err = quiet(state.check, "monit", norm("monit", fx))
+        self.assertIn("address must be an IP", err)
+        self.assertNotIn("host.example.com", err)
+
+    def test_a_custom_test_stays_in_the_ui(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        test = fx["/api/monit/settings/get"]["monit"]["test"]["5d0a2e4c-0000-4000-8000-000000000001"]
+        for o in test["type"].values():
+            o["selected"] = int(o["value"] == "Custom")
+        err = io.StringIO()
+        with mock.patch.object(state, "fetch_area", return_value=fx), contextlib.redirect_stderr(err):
+            doc = state.export("monit")
+        self.assertIn("skipped test ExampleCPU", err.getvalue())
+        self.assertEqual([t["name"] for t in doc["tests"]], ["example_disk_test"])
+        self.assertEqual(state.validate("monit", doc, ENV), [])
+        self.assertEqual(state.references("monit", norm("monit", fx), doc)[0], [],
+                         "a service may still name the test the router keeps")
+
+    def test_a_custom_test_on_the_router_cannot_be_overwritten(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        test = fx["/api/monit/settings/get"]["monit"]["test"]["5d0a2e4c-0000-4000-8000-000000000001"]
+        for o in test["type"].values():
+            o["selected"] = int(o["value"] == "Custom")
+        problems = state.live_problems("monit", norm("monit", fx), example("monit"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("ExampleCPU is a Custom test", problems[0])
+        self.assertEqual(state.live_problems("monit", norm("monit"), example("monit")), [])
+
+    def test_a_wireguard_key_must_have_no_surrounding_space(self):
+        for section, field in (("peers", "psk"), ("peers", "public_key"), ("servers", "private_key"),
+                               ("servers", "public_key")):
+            for bad in (" ", "\t\n", " EXAMPLE-KEY-NOT-REAL=", "EXAMPLE-KEY-NOT-REAL=\n"):
+                with self.subTest(f"{section} {field} {bad!r}"):
+                    doc = example("wireguard")
+                    doc[section][0][field] = bad
+                    errors = state.validate("wireguard", doc, ENV)
+                    self.assertTrue(any(f"malformed {field}" in e for e in errors), errors)
+                    self.assertNotIn("NOT-REAL", "\n".join(errors))
+        for path, keys, field in (("/api/wireguard/client/get", ("client", "clients", "client"), "psk"),
+                                  ("/api/wireguard/client/get", ("client", "clients", "client"), "pubkey"),
+                                  ("/api/wireguard/server/get", ("server", "servers", "server"), "privkey")):
+            with self.subTest(f"live {field}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                node = fx[path]
+                for k in keys:
+                    node = node[k]
+                next(iter(node.values()))[field] = " "
+                code, out, err = quiet(state.normalize, "wireguard", fx)
+                self.assertNotEqual(code, 0)
+                self.assertIn("malformed field", err)
+
+    def test_services_come_after_what_they_depend_on(self):
+        doc = example("monit")
+        doc["services"][0]["depends"] = ["example_disk_check", "router_only_service"]
+        self.assertEqual(state.validate("monit", doc, ENV), [])
+        self.assertEqual([s["name"] for s in state.dependency_order(doc["services"])],
+                         ["example_disk_check", "ExampleHost"])
+
+    def test_shell_syntax_ansible_leaves_alone_is_fine(self):
+        doc = example("monit")
+        doc["services"][1]["path"] = "/bin/sh -c 'x=$(date +%s); echo ${x:-0} $x $$ | cat'"
+        self.assertEqual(state.validate("monit", doc, ENV), [])
+
+    def test_a_router_only_instance_keeps_its_managed_peer(self):
+        live, want = norm("wireguard"), example("wireguard")
+        want["servers"] = []
+        for peer in want["peers"]:
+            peer["servers"], peer["keepalive"] = [], 30
+        self.assertEqual(state.validate("wireguard", want, ENV), [])
+        problems = state.live_problems("wireguard", live, want)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("unlink_servers" in p for p in problems))
+        for peer in want["peers"]:
+            peer["unlink_servers"] = ["ExampleWG"]
+        self.assertEqual(state.live_problems("wireguard", live, want), [])
+        want = example("wireguard")
+        want["servers"] = []
+        self.assertEqual(state.live_problems("wireguard", live, want), [], "a peer may list a router-only instance")
+
+    def test_references_must_exist_and_new_ones_defer_the_check(self):
+        live, want = norm("wireguard"), example("wireguard")
+        new_peer = dict(want["peers"][0], name="example-peer-c", public_key="EXAMPLE-PEER-C-NOT-REAL=")
+        new_peer.pop("psk")
+        want["peers"].append(new_peer)
+        want["servers"][0]["peers"].append("example-peer-c")
+        self.assertEqual(state.references("wireguard", live, want), ([], {"peers": [], "servers": ["ExampleWG"]}))
+        want["servers"][0]["peers"].append("nobody")
+        self.assertIn("nobody", state.references("wireguard", live, want)[0][0])
+        live, want = norm("monit"), example("monit")
+        want["tests"].append(dict(want["tests"][0], name="example_new_test"))
+        want["services"][0]["tests"].append("example_new_test")
+        self.assertEqual(state.references("monit", live, want)[1]["services"], [want["services"][0]["name"]])
+
+    def test_an_unmanaged_alias_cannot_be_overwritten(self):
+        live = norm("aliases")
+        unmanaged = state.unmanaged_aliases(FIXTURE, live)
+        self.assertLessEqual({"EXAMPLE_FEED", "crowdsec_example", "bogons", "__lan_network"}, unmanaged)
+        want = example("aliases")
+        want["aliases"].append(dict(want["aliases"][0], name="EXAMPLE_FEED"))
+        names = state.module_alias_names(FIXTURE, live, want["aliases"])
+        problems = state.live_problems("aliases", live, want, unmanaged, names)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("EXAMPLE_FEED", problems[0])
+
+    def test_alias_content_must_fit_its_type_for_the_collection(self):
+        good = {"host": ["192.0.2.1", "app.example.com", "192.0.2.1-192.0.2.9", "!192.0.2.3"],
+                "network": ["198.51.100.0/24", "2001:db8::/32", "!192.0.2.0/25", "192.0.2.1-192.0.2.9"],
+                "port": ["443", "8000:8080", "https", "any"], "url": ["https://feed.example.com/list.txt"],
+                "urltable": ["http://203.0.113.5/list.txt"], "mac": ["00:00:5e:00:53"], "asn": ["64496"],
+                "geoip": ["NL"], "networkgroup": ["EXAMPLE_NETS"]}
+        bad = {"url": ["198.51.100.0/24"], "urltable": ["feed.example.com/list.txt"], "host": ["198.51.100.0/24"],
+               "network": ["app.example.com"], "port": ["70000"], "mac": ["00:00:5e:00:53:zz"], "asn": ["0"],
+               "networkgroup": ["198.51.100.0/24"]}
+        for kind, values in good.items():
+            with self.subTest(f"good {kind}"):
+                doc = example("aliases")
+                doc["aliases"][0].update(type=kind, content=values, **(
+                    {"updatefreq_days": "1"} if kind == "urltable" else {}))
+                self.assertEqual(state.validate("aliases", doc, ENV), [])
+        for kind, values in bad.items():
+            with self.subTest(f"bad {kind}"):
+                doc = example("aliases")
+                doc["aliases"][0].update(type=kind, content=values, **(
+                    {"updatefreq_days": "1"} if kind == "urltable" else {}))
+                errors = state.validate("aliases", doc, ENV)
+                self.assertEqual(errors, [f"aliases: EXAMPLE_NETS: content doesn't fit type {kind} for the "
+                                          "collection; fix the type or content in the UI, then export again"])
+        fx = json.loads(json.dumps(FIXTURE))
+        entry = next(v for v in fx["/api/firewall/alias/get"]["alias"]["aliases"]["alias"].values()
+                     if v.get("name") == "EXAMPLE_NETS")
+        for o in entry["type"].values():
+            o["selected"] = int(o["value"] == "url")
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            code, out, err = quiet(state.export, "aliases")
+        self.assertIn("EXAMPLE_NETS: content doesn't fit type url", err)
+        self.assertNotIn("198.51.100", out + err)
+        live, want = norm("aliases"), example("aliases")
+        want["aliases"][3]["content"].append("ROUTER_ONLY")
+        self.assertEqual(state.validate("aliases", want, ENV), [], "a word may name an alias only the router has")
+        names = state.module_alias_names(FIXTURE, live, want["aliases"])
+        self.assertEqual(len(state.live_problems("aliases", live, want, set(), names)), 1)
+        want["aliases"][3]["content"][-1] = "__lan_network"
+        self.assertIn("__lan_network", state.unmanaged_aliases(FIXTURE, live))
+        self.assertEqual(len(state.live_problems("aliases", live, want, set(), names)), 1,
+                         "the collection doesn't count its built-in aliases as content")
+        want["aliases"][3]["content"][-1] = "EXAMPLE_PORTS"
+        self.assertEqual(state.live_problems("aliases", live, want, set(), names), [])
+
+    def test_what_applying_would_break(self):
+        live, want = norm("wireguard"), example("wireguard")
+        self.assertEqual(state.live_problems("wireguard", live, want), [])
+        want["peers"][0].pop("psk")
+        want["servers"][0]["peers"].remove("example-peer-b")
+        problems = state.live_problems("wireguard", live, want)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertNotIn("NOT-REAL", "\n".join(problems))
+        want["servers"][0]["unlink_peers"] = ["example-peer-b"]
+        self.assertEqual(len(state.live_problems("wireguard", live, want)), 1)
+
+
+class Export(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.key = self.tmp / "apikey.txt"
+        self.key.write_text("key=FAKE-API-KEY-VALUE\nsecret=FAKE-API-SECRET-VALUE\n")
+        self.key.chmod(0o600)
+        self.calls = []
+
+    def opener(self, context):
+        def open_(req, timeout=None):
+            self.calls.append((req.get_method(), req.full_url, context))
+            return io.BytesIO(json.dumps(FIXTURE[req.full_url.split(":443", 1)[1]]).encode())
+        return mock.Mock(open=open_)
+
+    def run_tool(self, *argv, env=None):
+        env = {"OPNSENSE_API_KEY_FILE": str(self.key), "OPNSENSE_HOST": "fw.example.lan", **(env or {})}
+        with mock.patch.dict(os.environ, env), mock.patch.object(state, "opener", self.opener):
+            return quiet(state.main, list(argv))
+
+    def test_reads_with_get_only_and_never_prints_the_api_key(self):
+        sealed = {}
+        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
+                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+            for area in ("aliases", "unbound_hosts", "monit"):
+                code, out, err = self.run_tool("export", area)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(sealed[f"{area}.sops.yaml"]), example(area))
+                self.assertNotIn("FAKE-API", out + err)
+        code, out, err = self.run_tool("export", "unbound_hosts", "--stdout")
+        self.assertEqual(json.loads(out), example("unbound_hosts"))
+        self.assertEqual({m for m, _, _ in self.calls}, {"GET"})
+        self.assertEqual({u for _, u, _ in self.calls}, {
+            "https://fw.example.lan:443/api/firewall/alias/get", "https://fw.example.lan:443/api/unbound/settings/get",
+            "https://fw.example.lan:443/api/monit/settings/get"})
+
+    def test_scripts_and_url_lists_never_reach_stdout(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        svc = next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))
+        svc["start"] = "/bin/sh -c 'curl -H \"X-Api: FAKE-TOKEN-111\" https://example.com'"
+        entries = fx["/api/firewall/alias/get"]["alias"]["aliases"]["alias"]
+        url = "https://feed.example.com/FAKE-TOKEN-222/list.txt"
+        alias = next(v for v in entries.values() if v["name"] == "EXAMPLE_NETS")
+        alias["content"] = {url: {"value": url, "selected": 1}}
+        alias["type"] = {k: dict(o, selected=int(k == "url")) for k, o in alias["type"].items()}
+        with mock.patch.dict(FIXTURE, fx):
+            for area in ("monit", "aliases"):
+                code, out, err = self.run_tool("export", area, "--stdout")
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("FAKE-TOKEN", out + err)
+        self.assertEqual(self.calls, [])
+
+    def test_wireguard_keys_never_reach_stdout(self):
+        for argv in (("export", "wireguard", "--stdout"), ("export", "wireguard", "--with-keys", "--stdout")):
+            code, out, err = self.run_tool(*argv)
+            self.assertNotEqual(code, 0)
+            self.assertNotIn("NOT-REAL", out + err)
+
+    def test_tls_is_verified_unless_explicitly_turned_off(self):
+        self.run_tool("export", "unbound_hosts", "--stdout")
+        ctx = self.calls[-1][2]
+        self.assertEqual((ctx.verify_mode, ctx.check_hostname), (ssl.CERT_REQUIRED, True))
+        _, _, err = self.run_tool("export", "unbound_hosts", "--stdout", "--insecure")
+        self.assertEqual(self.calls[-1][2].verify_mode, ssl.CERT_NONE)
+        self.assertIn("TLS verification is off", err)
+
+    def test_key_file_must_be_owner_only(self):
+        for mode in (0o644, 0o400, 0o700):
+            self.key.chmod(mode)
+            self.assertIn("mode 0600", self.run_tool("export", "unbound_hosts", "--stdout")[2])
+        self.assertNotEqual(self.run_tool("export", "unbound_hosts", "--stdout", env={"OPNSENSE_API_KEY_FILE": ""})[0], 0)
+        self.key.chmod(0o600)
+        link = self.tmp / "link.txt"
+        link.symlink_to(self.tmp)
+        self.assertIn("regular file", self.run_tool("export", "unbound_hosts", "--stdout",
+                                                    env={"OPNSENSE_API_KEY_FILE": str(link)})[2])
+        self.assertIn("OPNSENSE_HOST", self.run_tool("export", "unbound_hosts", "--stdout", env={"OPNSENSE_HOST": ""})[2])
+        with mock.patch.object(state, "REPO", self.tmp):
+            self.assertIn("inside the repo", self.run_tool("export", "unbound_hosts", "--stdout")[2])
+        self.assertEqual(self.calls, [])
+
+    def test_diff_hides_secrets(self):
+        want = example("wireguard")
+        want["peers"][0]["psk"] = "OTHER-FAKE-PSK="
+        want["servers"][0]["mtu"] = 1400
+        lines = state.diff("wireguard", norm("wireguard"), want)
+        self.assertIn("peers: example-peer-a: psk: (secret differs)", lines)
+        self.assertIn("servers: ExampleWG: mtu: 1420 -> 1400", lines)
+        self.assertNotIn("NOT-REAL", "\n".join(lines))
+        self.assertNotIn("OTHER-FAKE", "\n".join(lines))
+        self.assertEqual(state.diff("monit", norm("monit"), example("monit")), [])
+
+    def test_diff_ignores_unlink_lists_and_list_order(self):
+        want = example("wireguard")
+        want["servers"][0]["unlink_peers"] = ["example-peer-gone"]
+        want["peers"][1]["unlink_servers"] = ["ExampleWG-gone"]
+        for item in want["peers"] + want["servers"]:
+            item["allowed_ips"].reverse()
+            item.get("peers", item.get("servers")).reverse()
+        self.assertGreater(len(want["servers"][0]["peers"]), 1)
+        self.assertEqual(state.diff("wireguard", norm("wireguard"), want), [])
+        want = example("aliases")
+        want["aliases"][0]["content"].reverse()
+        self.assertEqual(state.diff("aliases", norm("aliases"), want), [])
+        want["aliases"][0]["content"].append("198.51.100.0/25")
+        self.assertEqual(len(state.diff("aliases", norm("aliases"), want)), 1)
+
+    def test_diff_names_changed_scripts_and_url_lists_without_values(self):
+        want = example("monit")
+        want["services"][1]["start"] = "/bin/sh -c 'curl -H \"X-Api: FAKE-TOKEN-456\" https://example.com'"
+        lines = state.diff("monit", norm("monit"), want)
+        self.assertEqual(lines, ["services: example_disk_check: start: (changed; value not shown)"])
+        want = example("monit")
+        want["services"][1]["match"] = "example-daemon --token FAKE-TOKEN-654"
+        lines = state.diff("monit", norm("monit"), want)
+        self.assertEqual(lines, ["services: example_disk_check: match: (changed; value not shown)"])
+        want = example("monit")
+        want["tests"][0]["condition"] = 'failed port 443 protocol https request "/x?token=FAKE-TOKEN-321"'
+        lines = state.diff("monit", norm("monit"), want)
+        self.assertEqual(lines, [f"tests: {want['tests'][0]['name']}: condition: (changed; value not shown)"])
+        live = example("aliases")
+        live["aliases"][0].update(type="url", content=["https://feed.example.com/a.txt"])
+        want = json.loads(json.dumps(live))
+        want["aliases"][0]["content"] = ["https://feed.example.com/b.txt?FAKE-TOKEN-789"]
+        self.assertNotIn("FAKE-TOKEN", "\n".join(state.diff("aliases", live, want)))
+
+    def test_a_redirect_is_never_followed(self):
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append((self.server.server_port, self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{other.server_port}/x")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        first, other = (http.server.HTTPServer(("127.0.0.1", 0), Handler) for _ in range(2))
+        for srv in (first, other):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+        req = state.urllib.request.Request(f"http://127.0.0.1:{first.server_port}/api", headers={"Authorization": "x"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            state.opener(None).open(req, timeout=5)
+        self.assertEqual(e.exception.code, 302)
+        self.assertEqual([p for p, _ in hits], [first.server_port])
+
+
+@unittest.skipUnless(shutil.which("sops") and shutil.which("age-keygen"), "sops and age-keygen are needed")
+class Blobs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        key = self.tmp / "key.txt"
+        subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, check=True)
+        self.pub = re.search(r"age1\w+", key.read_text()).group(0)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("OPNSENSE_")}
+        self.env["SOPS_AGE_KEY_FILE"] = str(key)
+
+    def seal(self, area, doc):
+        out = subprocess.run(["sops", "-e", "--age", self.pub, "--input-type", "binary", "--output-type", "yaml",
+                              "/dev/stdin"], input=json.dumps(doc, indent=2).encode(), capture_output=True, check=True)
+        (self.tmp / f"{area}.sops.yaml").write_bytes(out.stdout)
+
+    def feed(self, area, redirect="3>&1 >/dev/null"):
+        env = {**self.env, "OPNSENSE_STATE_DIR": str(self.tmp), "OPNSENSE_STATE_RECIPIENT": self.pub}
+        return subprocess.run(["/bin/sh", "-c", f'"$0" "$1" feed {area} {redirect}', sys.executable, str(TOOL)],
+                              capture_output=True, text=True, env=env)
+
+    def test_feed_round_trips_every_example(self):
+        for area in state.AREAS:
+            with self.subTest(area):
+                self.seal(area, example(area))
+                out = self.feed(area)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                fed = json.loads(out.stdout)
+                self.assertEqual(fed["desired"], example(area))
+                self.assertEqual(fed["plan"]["problems"], ["set OPNSENSE_API_KEY_FILE to the API key file OPNsense "
+                                                           "gave you"], "a failed plan is a problem, not a crash")
+
+    def test_the_plan_checks_the_state_feed_returns(self):
+        """One decrypt per run: replacing the blob while the plan reads the router changes nothing fed."""
+        self.seal("wireguard", example("wireguard"))
+        script = ("import sys, state\n"
+                  "real, calls = state.decrypt, []\n"
+                  "state.decrypt = lambda p: calls.append(p) or real(p)\n"
+                  "def plan(area, want):\n"
+                  "    open(sys.argv[1], 'w').write('x')\n"
+                  "    return {'changes': [], 'problems': [], 'servers': [], 'deferred': {}, 'saw': want}\n"
+                  "state.plan = plan\n"
+                  "state.main(['feed', 'wireguard'])\n"
+                  "print('decrypts', len(calls), file=sys.stderr)\n")
+        env = {**self.env, "OPNSENSE_STATE_DIR": str(self.tmp), "OPNSENSE_STATE_RECIPIENT": self.pub,
+               "PYTHONPATH": str(OPN / "tools")}
+        out = subprocess.run(["/bin/sh", "-c", '"$0" -c "$1" "$2" 3>&1 >/dev/null', sys.executable, script,
+                              str(self.tmp / "wireguard.sops.yaml")], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("decrypts 1", out.stderr)
+        fed = json.loads(out.stdout)
+        self.assertEqual(fed["desired"], example("wireguard"))
+        self.assertEqual(fed["plan"]["saw"], fed["desired"])
+
+    def test_feed_never_prints_to_a_terminal_or_a_file(self):
+        self.seal("wireguard", example("wireguard"))
+        tty, other = os.openpty()
+        self.addCleanup(os.close, tty)
+        self.addCleanup(os.close, other)
+        for redirect in ("", f"3>{os.ttyname(other)}", f"3>{self.tmp}/leak.json"):
+            with self.subTest(redirect):
+                out = self.feed("wireguard", redirect)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertNotIn("NOT-REAL", out.stdout + out.stderr)
+        self.assertEqual((self.tmp / "leak.json").read_text(), "")
+        self.assertIn("{export,diff}", subprocess.run([sys.executable, str(TOOL), "-h"], capture_output=True,
+                                                      text=True).stdout)
+
+    def test_inline_scripts_survive_byte_for_byte(self):
+        script = ("/bin/sh -c 'n=$(pgrep -c example-daemon | awk \"{print \\$1}\"); [ \"${n:-0}\" -gt 0 ] || exit 1"
+                  "\n# it's | fine'\t\\n")
+        doc = example("monit")
+        doc["services"][1]["path"] = doc["services"][1]["start"] = script
+        self.seal("monit", doc)
+        out = json.loads(self.feed("monit").stdout)["desired"]
+        self.assertEqual(out["services"][1]["path"].encode(), script.encode())
+        self.assertEqual(out["services"][1]["start"], script)
+
+    def test_a_blob_another_key_can_open_is_refused(self):
+        self.seal("aliases", example("aliases"))
+        blob = self.tmp / "aliases.sops.yaml"
+        good = blob.read_text()
+        self.assertTrue(state.sealed_for(good, self.pub))
+        self.assertFalse(state.sealed_for(good, "age1other"))
+        two = good.replace("    age:\n", "    age:\n        - recipient: age1extra\n          enc: x\n", 1)
+        enc_first = good.replace("    age:\n", "    age:\n        - enc: x\n          recipient: age1extra\n", 1)
+        flow = good.replace("    age:\n", "    age:\n        - {enc: x, recipient: age1extra}\n", 1)
+        pgp = good.replace("    age:\n", "    pgp:\n        - fp: ABCDEF\n    age:\n", 1)
+        vault = good.replace("    age:\n", "    hc_vault:\n        - vault_address: https://vault.example.com\n    age:\n", 1)
+        for text in (two, enc_first, flow, pgp, vault, "sops: [x]\n", "not: sops\n", "{"):
+            self.assertFalse(state.sealed_for(text, self.pub), text[-300:])
+        for text in (two, enc_first, pgp):
+            self.assertFalse(state.sealed_for(text, self.pub))
+            blob.write_text(text)
+            fed = json.loads(self.feed("aliases").stdout)
+            self.assertIsNone(fed["desired"])
+            self.assertIn("not encrypted to exactly", fed["plan"]["problems"][0])
+
+    def test_a_tampered_or_invalid_blob_fails_closed(self):
+        self.seal("aliases", example("aliases"))
+        blob = self.tmp / "aliases.sops.yaml"
+        blob.write_text(blob.read_text().replace("data: ENC[", "data: ENC[x", 1))
+        out = self.feed("aliases")
+        problem = f"{self.tmp}/aliases.sops.yaml: sops could not decrypt it"
+        self.assertEqual(json.loads(out.stdout), {"desired": None, "plan": {
+            "changes": [], "problems": [problem], "servers": [], "deferred": {}}})
+        self.assertNotIn("EXAMPLE_", out.stdout + out.stderr)
+        bad = example("aliases")
+        bad["aliases"][0]["name"] = "crowdsec_example"
+        self.seal("aliases", bad)
+        fed = json.loads(self.feed("aliases").stdout)
+        self.assertIsNone(fed["desired"])
+        self.assertIn("built in or owned by a plugin", fed["plan"]["problems"][0])
+
+    def test_export_encrypts_to_exactly_the_admin_key_and_leaves_no_plaintext(self):
+        target = self.tmp / "out" / "wireguard.sops.yaml"
+        state.encrypt(target, json.dumps(example("wireguard")))
+        blob = target.read_text()
+        self.assertIn("ENC[", blob)
+        self.assertEqual(re.findall(r"recipient: (age1\w+)", blob), [state.admin_recipient()])
+        self.assertTrue(state.admin_recipient().startswith("age1wk8x"))
+        self.assertNotIn("NOT-REAL", blob)
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["wireguard.sops.yaml"])
+        with mock.patch.object(state, "admin_recipient", lambda: "age1other"):
+            self.assertNotEqual(quiet(state.encrypt, target, "{}")[0], 0)
+        self.assertEqual(target.read_text(), blob, "a wrongly encrypted blob is rolled back")
+
+    def test_edit_state_checks_the_blob_before_and_after(self):
+        here = self.tmp / "opnsense"
+        (here / "state").mkdir(parents=True)
+        self.tmp, saved = here / "state", self.tmp
+        self.seal("aliases", example("aliases"))
+        self.tmp = saved
+        blob = here / "state/aliases.sops.yaml"
+        good = blob.read_text()
+        with mock.patch.object(state, "HERE", here), mock.patch.object(state, "admin_recipient", lambda: self.pub):
+            self.assertEqual(quiet(state.main, ["sealed", "aliases"])[0], 0)
+            blob.write_text(good.replace("    age:\n", "    age:\n        - enc: x\n          recipient: age1extra\n", 1))
+            self.assertIn("not encrypted to exactly", quiet(state.main, ["sealed", "aliases"])[2])
+            blob.write_text(good)
+            with mock.patch("sys.stdin", io.StringIO("not json")):
+                self.assertIn("not JSON", quiet(state.main, ["reseal", "aliases"])[2])
+            bad = example("aliases")
+            bad["aliases"][0].pop("type")
+            for text in ("{}", "[]", json.dumps(example("monit")), json.dumps(bad)):
+                with self.subTest(text[:40]), mock.patch("sys.stdin", io.StringIO(text)):
+                    self.assertNotEqual(quiet(state.main, ["reseal", "aliases"])[0], 0)
+            self.assertEqual(blob.read_text(), good)
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(example("aliases")))), \
+                    mock.patch.object(state, "encrypt") as enc:
+                self.assertEqual(quiet(state.main, ["reseal", "aliases"])[0], 0)
+            enc.assert_called_once_with(here / "state/aliases.sops.yaml", json.dumps(example("aliases")))
+
+    def test_export_goes_only_into_opnsense_state(self):
+        here = self.tmp / "opnsense"
+        (here / "elsewhere").mkdir(parents=True)
+        (here / "state").symlink_to(here / "elsewhere")
+        with mock.patch.object(state, "HERE", here):
+            self.assertIn("plain files", quiet(state.export_target, "aliases")[2])
+        (here / "state").unlink()
+        (here / "state").mkdir()
+        with mock.patch.object(state, "HERE", here):
+            self.assertEqual(state.export_target("aliases"), here / "state/aliases.sops.yaml")
+
+    def test_an_empty_router_does_not_wipe_the_state(self):
+        here = self.tmp / "opnsense"
+        (here / "state").mkdir(parents=True)
+        self.tmp, saved = here / "state", self.tmp
+        self.seal("aliases", example("aliases"))
+        self.tmp = saved
+        empty = {"area": "aliases", "aliases": []}
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(state, "HERE", here), \
+                mock.patch.object(state, "admin_recipient", lambda: self.pub), \
+                mock.patch.object(state, "export", lambda *a: empty), mock.patch.object(state, "encrypt") as enc:
+            self.assertIn("--allow-empty", quiet(state.main, ["export", "aliases"])[2])
+            enc.assert_not_called()
+            quiet(state.main, ["export", "aliases", "--allow-empty"])
+            enc.assert_called_once()
+
+
+class Encrypt(unittest.TestCase):
+    def test_a_failed_encryption_keeps_the_old_state(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        target = tmp / "aliases.sops.yaml"
+        target.write_text("old")
+        failed = subprocess.CompletedProcess([], 1, b"partial", b"")
+        with mock.patch.object(state.subprocess, "run", return_value=failed):
+            code, out, err = quiet(state.encrypt, target, '{"area": "aliases", "aliases": []}')
+        self.assertNotEqual(code, 0)
+        self.assertIn("could not encrypt", err)
+        self.assertEqual(target.read_text(), "old")
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), ["aliases.sops.yaml"])
+
+
+class Invariants(unittest.TestCase):
+    def test_edit_state_takes_only_the_canonical_path(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        here = tmp / "opnsense"
+        (here / "tools").mkdir(parents=True)
+        (here / "state/sub").mkdir(parents=True)
+        shutil.copy(OPN / "tools/edit-state", here / "tools/edit-state")
+        for f in ("state/wireguard.sops.yaml", "state/sub/wireguard.sops.yaml", "state/Wireguard.sops.yaml"):
+            (here / f).write_text("x")
+        (here / "state/aliases.sops.yaml").symlink_to(here / "state/wireguard.sops.yaml")
+        for cwd, args in ((here, ["state/sub/wireguard.sops.yaml"]), (here, ["./state/wireguard.sops.yaml"]),
+                          (here, ["state/sub/../wireguard.sops.yaml"]), (here, [str(here / "state/wireguard.sops.yaml")]),
+                          (here, ["state/Wireguard.sops.yaml"]), (here, ["state/aliases.sops.yaml"]),
+                          (here, ["state/wireguard.sops.yaml", "state/wireguard.sops.yaml"]),
+                          (tmp, ["opnsense/state/wireguard.sops.yaml"]), (here / "state", ["sub/wireguard.sops.yaml"])):
+            with self.subTest(f"{cwd.name}: {args}"):
+                out = subprocess.run(["bash", str(here / "tools/edit-state"), *args], cwd=cwd, capture_output=True,
+                                     text=True)
+                self.assertEqual(out.returncode, 2, out.stderr)
+        out = subprocess.run(["bash", str(here / "tools/edit-state"), "state/wireguard.sops.yaml"], cwd=here,
+                             capture_output=True, text=True)
+        self.assertIn("needs opnsense/.venv", out.stderr, "the canonical path gets past the path check")
+
+    def test_area_files_match_the_tool(self):
+        self.assertEqual({p.stem for p in (OPN / "tasks/areas").glob("*.yml")}, set(state.AREAS))
+        self.assertEqual({p.stem for p in (OPN / "examples").glob("*.json")}, set(state.AREAS))
+
+    def test_only_allowlisted_modules_and_nothing_deletes(self):
+        for f in PLAYBOOK_FILES:
+            text = f.read_text()
+            with self.subTest(f.name):
+                self.assertLessEqual(set(re.findall(r"oxlorg\.opnsense\.(\w+)", text)), ALLOWED_MODULES)
+                for banned in ("purge", "absent", "api_key:", "api_secret:", "ssl_verify: false", "check_mode: false",
+                               "webgui", "lockout", "interface_", "ansible.builtin.raw", "ansible.builtin.uri"):
+                    self.assertNotIn(banned, text)
+
+    def test_apply_needs_an_area_and_a_wireguard_confirmation(self):
+        text = (OPN / "apply.yml").read_text()
+        self.assertIn("opnsense_area in opnsense_areas", text)
+        self.assertIn("opnsense_area not in ['wireguard', 'monit'] or opnsense_wireguard_confirmed", text)
+
+    @unittest.skipIf(yaml is None, "needs PyYAML")
+    def test_playbook_structure(self):
+        inv = yaml.safe_load((OPN / "inventory.yml").read_text())
+        self.assertEqual(inv["all"]["vars"]["opnsense_areas"], list(state.AREAS))
+        self.assertIs(inv["all"]["hosts"]["localhost"]["ansible_pipelining"], True)
+        for play in yaml.safe_load((OPN / "check.yml").read_text()):
+            self.assertIs(play["check_mode"], True)
+        for name in ("check.yml", "apply.yml"):
+            for play in yaml.safe_load((OPN / name).read_text()):
+                self.assertIs(play["module_defaults"]["group/oxlorg.opnsense.all"]["ssl_verify"], True)
+        text = "".join(f.read_text() for f in PLAYBOOK_FILES)
+        self.assertEqual(len(re.findall(r"opnsense_tool\b", text)), 2, "one state.py run (feed) reads the state")
+        self.assertEqual(re.findall(r"opnsense_tool ~ ' (\w+)", text), ["feed"])
+        for f in sorted((OPN / "tasks").glob("**/*.yml")):
+            tasks = yaml.safe_load(f.read_text())
+            for task, after in zip(tasks, tasks[1:] + [{}]):
+                if any(k.startswith("oxlorg.opnsense.") for k in task):
+                    self.assertIs(task.get("failed_when"), False, "Ansible prints a failed task's message despite no_log")
+                    self.assertIn("ansible.builtin.assert", after, f"{task['name']}: its failure must stop the run")
+                    if "oxlorg.opnsense.raw" in task:
+                        key, other = ("result", "status") if f.stem == "wireguard" else ("status", "result")
+                        self.assertIn(f"response.{key} ", after["ansible.builtin.assert"]["that"])
+                        self.assertNotIn(f"response.{other}", after["ansible.builtin.assert"]["that"])
+            for task in tasks:
+                with self.subTest(f"{f.name}: {task.get('name')}"):
+                    self.assertTrue(task.get("name"))
+                    module = next(k for k in task if "." in k)
+                    self.assertTrue(module.startswith(("ansible.builtin.", "oxlorg.opnsense.")))
+                    if module.startswith("oxlorg.opnsense.") or re.search(r"opnsense_(desired|read)", json.dumps(task)):
+                        self.assertIs(task.get("no_log"), True)
+                    if module.startswith("oxlorg.opnsense.") and "loop" in task:
+                        self.assertEqual(task["loop_control"]["break_when"],
+                                         f"{task['register']}.failed_when_suppressed_exception is defined",
+                                         "a failed write must stop the loop before the next item is written")
+                    if module == "oxlorg.opnsense.raw":
+                        self.assertEqual((task[module]["command"], task[module]["action"]), ("reconfigure", "post"))
+                        self.assertIn("not opnsense_dry_run", task["when"])
+                    elif module.startswith("oxlorg.opnsense."):
+                        self.assertIs(task[module].get("reload"), False)
+                        self.assertIn("not opnsense_reload_only", task.get("when", ""))
+
+    def test_nothing_in_opnsense_is_a_gate_file(self):
+        files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "opnsense"], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.split()
+        self.assertTrue(files)
+        self.assertEqual([f for f in files if gate.is_gate_file(f)], [])
+        self.assertEqual([f for f in files if f.startswith("opnsense/state/") and not f.endswith(".sops.yaml")], [])
+
+    def test_gitignore_keeps_collections_and_plaintext_out(self):
+        def ignored(path):
+            return subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT).returncode == 0
+        self.assertTrue(ignored("opnsense/collections/ansible_collections/oxlorg/opnsense/plugins/module_utils/a.py"))
+        self.assertTrue(ignored("opnsense/state/aliases.json"))
+        self.assertFalse(ignored("opnsense/state/aliases.sops.yaml"))
+
+    def test_example_data_is_documentation_only(self):
+        docs = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
+        text = json.dumps(FIXTURE) + "".join(p.read_text() for p in (OPN / "examples").glob("*.json"))
+        addrs = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?\b|\b[0-9a-f]{1,4}:[0-9a-f:]*::?[0-9a-f]*\b", text)
+        self.assertTrue(addrs)
+        for a in addrs:
+            net = ipaddress.ip_network(a, strict=False)
+            self.assertTrue(any(net.subnet_of(d) for d in docs if d.version == net.version), a)
+        for host in re.findall(r"\b[\w-]+\.(?:[\w-]+\.)*(?:com|lan|net|org)\b", text):
+            self.assertRegex(host, r"(^|\.)example\.(com|lan)$")
+
+
+if __name__ == "__main__":
+    unittest.main()

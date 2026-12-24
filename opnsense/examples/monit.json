@@ -1,0 +1,73 @@
+{
+  "alerts": [
+    {
+      "description": "",
+      "enabled": true,
+      "events": [
+        "status",
+        "timeout"
+      ],
+      "format": "",
+      "not_on": false,
+      "recipient": "alerts@example.com",
+      "reminder": 10
+    }
+  ],
+  "area": "monit",
+  "services": [
+    {
+      "address": "",
+      "depends": [],
+      "description": "",
+      "enabled": true,
+      "interface": "",
+      "match": "",
+      "name": "ExampleHost",
+      "path": "",
+      "pidfile": "",
+      "polltime": "",
+      "service_timeout": 300,
+      "start": "",
+      "stop": "",
+      "tests": [
+        "ExampleCPU"
+      ],
+      "type": "system"
+    },
+    {
+      "address": "",
+      "depends": [],
+      "description": "Fake disk check: | $() ${} quotes newlines",
+      "enabled": true,
+      "interface": "",
+      "match": "",
+      "name": "example_disk_check",
+      "path": "/bin/sh -c 'u=$(df -P / | awk \"NR==2 {print \\$5}\" | tr -d %); [ \"${u:-0}\" -lt 90 ] || { echo \"disk at \\\"${u}%\\\"\"; exit 1; }\necho \"disk $u%\" | logger -t example'",
+      "pidfile": "",
+      "polltime": "",
+      "service_timeout": 300,
+      "start": "/bin/sh -c 'd=/tmp/example-check; mkdir -p \"$d\"; date +%s > \"$d/run-$(id -u).txt\"\nls \"$d\" | head -n 3 | xargs echo'",
+      "stop": "",
+      "tests": [
+        "example_disk_test"
+      ],
+      "type": "custom"
+    }
+  ],
+  "tests": [
+    {
+      "action": "alert",
+      "condition": "cpu usage is greater than 75%",
+      "name": "ExampleCPU",
+      "path": "",
+      "type": "SystemResource"
+    },
+    {
+      "action": "restart",
+      "condition": "status != 0",
+      "name": "example_disk_test",
+      "path": "",
+      "type": "ProgramStatus"
+    }
+  ]
+}

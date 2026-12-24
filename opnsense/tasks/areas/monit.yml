@@ -1,0 +1,138 @@
+---
+- name: Monit | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: monit
+
+- name: Monit | tests
+  oxlorg.opnsense.monit_test:
+    firewall: "{{ opnsense_firewall }}"
+    name: "{{ item.name }}"
+    type: "{{ item.type }}"
+    condition: "{{ item.condition }}"
+    action: "{{ item.action }}"
+    path: "{{ item.path }}"
+    reload: false
+  loop: "{{ opnsense_desired.tests }}"
+  register: opnsense_monit_tests
+  loop_control:
+    break_when: opnsense_monit_tests.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: Monit | tests went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_monit_tests.results | default([opnsense_monit_tests])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      tests failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Monit | services
+  oxlorg.opnsense.monit_service:
+    firewall: "{{ opnsense_firewall }}"
+    name: "{{ item.name }}"
+    enabled: "{{ item.enabled }}"
+    type: "{{ item.type }}"
+    pidfile: "{{ item.pidfile }}"
+    match: "{{ item.match }}"
+    path: "{{ item.path }}"
+    service_timeout: "{{ item.service_timeout }}"
+    address: "{{ item.address }}"
+    interface: "{{ item.interface }}"
+    start: "{{ item.start }}"
+    stop: "{{ item.stop }}"
+    tests: "{{ item.tests }}"
+    depends: "{{ item.depends }}"
+    polltime: "{{ item.polltime }}"
+    description: "{{ item.description }}"
+    reload: false
+  loop: "{{ opnsense_desired.services }}"
+  register: opnsense_monit_services
+  loop_control:
+    break_when: opnsense_monit_services.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only and not (opnsense_dry_run and item.name in opnsense_plan.deferred.services)
+  no_log: true
+  failed_when: false
+
+- name: Monit | services went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_monit_services.results | default([opnsense_monit_services])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      services failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Monit | alert recipients
+  oxlorg.opnsense.monit_alert:
+    firewall: "{{ opnsense_firewall }}"
+    recipient: "{{ item.recipient }}"
+    enabled: "{{ item.enabled }}"
+    not_on: "{{ item.not_on }}"
+    events: "{{ item.events }}"
+    format: "{{ item.format }}"
+    reminder: "{{ item.reminder }}"
+    description: "{{ item.description }}"
+    match_fields: [recipient]
+    reload: false
+  loop: "{{ opnsense_desired.alerts }}"
+  register: opnsense_monit_alerts
+  loop_control:
+    break_when: opnsense_monit_alerts.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: Monit | alert recipients went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_monit_alerts.results | default([opnsense_monit_alerts])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      alert recipients failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Monit | reload once
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: monit
+    controller: service
+    command: reconfigure
+    action: post
+  when: >-
+    (opnsense_monit_tests is changed
+    or opnsense_monit_services is changed
+    or opnsense_monit_alerts is changed
+    or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: Monit | reload once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: Monit | names that changed
+  ansible.builtin.set_fact:
+    opnsense_changed: >-
+      {{ (((opnsense_monit_tests.results | default([])) | selectattr('changed') | map(attribute='item.name') | list))
+      + (((opnsense_monit_services.results | default([])) | selectattr('changed') | map(attribute='item.name') | list))
+      + (((opnsense_monit_alerts.results | default([])) | selectattr('changed') | map(attribute='item.recipient') | list)) }}
+  no_log: true
+
+- name: Monit | what changed (names only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"
