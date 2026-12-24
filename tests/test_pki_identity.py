@@ -61,6 +61,7 @@ class Script(unittest.TestCase):
         self.script = self.lab / "pki-identity"
         self.script.write_text((ROLE / "files/pki-identity").read_text().replace("base=/etc/pki-identity", f"base={self.base}"))
         item = {**readme_identity(), "owner": str(os.getuid()), "group": str(os.getgid()),
+                "check": f'[ ! -e "{self.lab}/consumer-off" ]',
                 "reload": f'[ ! -e "{self.lab}/consumer-down" ] && echo "it\'s reloaded" >> "{self.lab}/reloads"'}
         (self.base / "gateway.conf").write_text(render_conf(item, "https://ca.invalid"))
 
@@ -144,6 +145,19 @@ class Script(unittest.TestCase):
         self.assertNotEqual(run.wait(10), 0)
         self.assertEqual([p.name for p in self.base.iterdir() if p.name.startswith(".")], [])
 
+    def test_a_consumer_that_is_off_is_reloaded_though_nothing_is_due(self):
+        self.have("fresh")
+        (self.lab / "consumer-off").touch()
+        (self.lab / "consumer-down").touch()
+        self.assertNotEqual(self.run_it(), 0)
+        self.assertNotEqual(self.run_it(), 0)
+        (self.lab / "consumer-down").unlink()
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.reloads(), 1)
+        (self.lab / "consumer-off").unlink()
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.reloads(), 1)
+
     def test_failed_reload_is_retried(self):
         self.have("due")
         (self.lab / "consumer-down").touch()
@@ -169,6 +183,7 @@ class Role(unittest.TestCase):
         item = readme_identity()
         self.assertEqual((item["name"], item["cn"]), ("gateway", "gateway.mtls.home.arpa"))
         script = item["reload"].split()[3]
+        self.assertEqual(item["check"], item["reload"].replace(" reload", " check"))
         self.assertIn(f"/40-mtls.sh:{script}:ro", (STACK / "compose.yaml").read_text())
         self.assertTrue(os.access(STACK / "readonly-proxy/40-mtls.sh", os.X_OK))
 

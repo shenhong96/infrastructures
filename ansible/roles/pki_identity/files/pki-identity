@@ -30,7 +30,7 @@ if [ -s "$dir/tls.key" ] && valid "$dir/tls.crt" 2>/dev/null && matches; then
   rc=0
   step certificate needs-renewal "$dir/tls.crt" --expires-in 34% || rc=$? # percent of its life used
   if [ "$rc" = 1 ]; then # not due
-    [ ! -e "$pending" ] || reload
+    if [ -e "$pending" ] || ! sh -c "$CHECK"; then reload; fi
     exit 0
   fi
   [ "$rc" = 0 ] || exit "$rc"

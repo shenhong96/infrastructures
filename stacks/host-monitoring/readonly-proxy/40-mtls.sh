@@ -1,12 +1,17 @@
 #!/bin/sh
 # Turns port 9443 on only while nginx can use its certificate files: they must never stop 9091.
 # Runs at container start, and as `40-mtls.sh reload` from the host after the files change.
+# `40-mtls.sh check` fails while the port should be open and is not.
 set -eu
+exec 9>/run/40-mtls.lock
+flock 9
 on=/etc/nginx/conf.d/mtls.conf
 # `nginx -t` does not notice a taken port, and nginx started on one exits. 24E3 = 9443, 0A = listening.
 taken() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -qE ':24E3 [0-9A-F]+:0000 0A'; }
 
-if [ "${1:-}" != reload ]; then
+if [ "${1:-}" = check ]; then
+  [ ! -e /etc/nginx/pki/tls.crt ] || [ -e "$on" ]
+elif [ "${1:-}" != reload ]; then
   rm -f "$on"
   [ -e /etc/nginx/pki/tls.crt ] || exit 0
   if taken; then echo "9443 stays off: the port is taken" >&2; exit 0; fi
