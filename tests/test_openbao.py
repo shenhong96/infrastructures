@@ -56,6 +56,16 @@ class Files(unittest.TestCase):
         ])
         self.assertLess(rules.index("OUT DROP -dest 192.168.9.0/24"), rules.index("OUT ACCEPT -p tcp -dport 80,443"))
 
+    def test_machine_logins_only_read_and_are_bound_to_an_address(self):
+        files = ROOT / "ansible/roles/openbao/files"
+        roles = dict(re.findall(r"^role (\S+) (\S+)$", (files / "configure.sh").read_text(), re.M))
+        self.assertEqual({p.stem for p in (files / "policies").glob("*.hcl")} - {"owner"}, set(roles))
+        for name, address in roles.items():
+            self.assertRegex(address, r"^192\.168\.9\.\d+/32$")
+            policy = (files / f"policies/{name}.hcl").read_text()
+            self.assertEqual(set(re.findall(r"capabilities = (.*)", policy)), {'["read"]'})
+            self.assertNotRegex(policy, r"[*+]")
+
 
 if __name__ == "__main__":
     unittest.main()

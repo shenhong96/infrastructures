@@ -1,0 +1,20 @@
+#!/bin/bash
+# openbao-fetch <kv path> <destination> <field>...: all fields present and filled, or the old file stays.
+set -euo pipefail
+umask 077
+bao=https://192.168.9.164:8200 etc=${OPENBAO_CLIENT:-/etc/openbao-client}
+path=$1 dest=$2
+shift 2
+api() { curl -fsS --cacert "$etc/ca.crt" --connect-timeout 5 --max-time 20 "$@"; }
+
+tmp=$(mktemp -d "$(dirname "$dest")/.openbao.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+jq -n --rawfile r "$etc/role_id" --rawfile s "$etc/secret_id" \
+  '{role_id: ($r | rtrimstr("\n")), secret_id: ($s | rtrimstr("\n"))}' |
+  api -d @- "$bao/v1/auth/approle/login" |
+  jq -er '"X-Vault-Token: " + .auth.client_token' > "$tmp/token"
+api -H @"$tmp/token" "$bao/v1/kv/data/$path" |
+  jq -e '.data.data as $d | [$ARGS.positional[] | {key: ., value: $d[.]}]
+    | if all(.value | type == "string" and length > 0) then from_entries else error("empty or missing field") end' \
+    --args "$@" > "$tmp/new"
+mv "$tmp/new" "$dest"
