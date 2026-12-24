@@ -62,6 +62,8 @@ Two age keys, set in `.sops.yaml` (the first matching rule wins):
 
 **Env secrets in stacks:** before every deploy `komodo-decrypt-env` writes `secrets.env` next to the compose file, and a failed decrypt stops the deploy. The encrypted file is tracked, so a secret-only change redeploys the stack.
 
+**Env secrets from OpenBao:** a stack can name them in `secrets.bao` instead: the KV path and version on the first line, then one variable name per line. Before a deploy `komodo-fetch-env` writes `secrets.env` from exactly that version. If it can't, the deploy stops and the running service keeps its old values. A new value needs a PR with the new version number.
+
 **Where the secrets came from:** moved from ansible-vault on 2026-09-29, with values unchanged: 58 keys, the disk key (`cryptkey_b64`, base64), AdGuard's config (encrypted) and `crypttab` (plaintext: device paths and a key-file path only). 33 keys weren't carried over: Oracle-Arm, the workstation, thanos and kubernetes groups, `mysql_db`, and values nothing uses or that belong to guests that no longer exist. App values are provisional until Phase 3 compares them with what's running.
 
 **If a key leaks:**

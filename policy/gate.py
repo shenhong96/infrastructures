@@ -51,7 +51,7 @@ STACK_KEYS = {
 KOMODO_FILES = {"komodo/servers.toml": {"server"}, "komodo/procedures.toml": {"procedure"}}
 REPO = {"repo": "shenhong96/infrastructures", "branch": "main", "git_provider": "github.com"}
 # pre_deploy runs on the machine as root: only the decrypt helpers, with plain arguments.
-HELPER = re.compile(r"/usr/local/sbin/komodo-decrypt-(env|files)( [\w.-][\w./-]*)+")
+HELPER = re.compile(r"/usr/local/sbin/(komodo-decrypt-(env|files)( [\w.-][\w./-]*)+|komodo-fetch-env [\w-]+\.bao)")
 # compose_cmd_wrapper: only the redaction pipe, over plain env file names.
 WRAPPER = re.compile(r"set -o pipefail; \[\[COMPOSE_COMMAND\]\] \| /usr/local/sbin/komodo-redact-config( [\w.-]+)+")
 
