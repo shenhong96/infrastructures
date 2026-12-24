@@ -1,30 +1,36 @@
 #!/bin/sh
-# Turns each mTLS part on only while nginx accepts its certificate files: bad ones must never stop 9091.
+# Turns each mTLS part on only while nginx can use its certificate files: they must never stop 9091.
 # Runs at container start, and as `40-mtls.sh reload` from the host after the files change.
 set -eu
 src=/etc/nginx/gateway
+conf=/etc/nginx/conf.d/mtls.conf
 mkdir -p /etc/nginx/upstream
 
-listener() { # port 9443
-  if [ "$1" = mtls ]; then cp $src/mtls.conf /etc/nginx/conf.d/mtls.conf; else rm -f /etc/nginx/conf.d/mtls.conf; fi
-}
+listener() { if [ "$1" = mtls ]; then cp "$src/mtls.conf" "$conf"; else rm -f "$conf"; fi; } # port 9443
 coverage() { cp "$src/coverage-$1.conf" /etc/nginx/upstream/coverage.conf; }
+# `nginx -t` does not notice a taken port, and nginx started on one exits. 24E3 = 9443, 0A = listening.
+taken() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -qE ':24E3 [0-9A-F]+:0000 0A'; }
 
-on=
-[ ! -e /etc/nginx/pki/tls.crt ] || on=listener
+reload=false; [ "${1:-}" != reload ] || reload=true
+ours=false; if $reload && [ -e "$conf" ]; then ours=true; fi # nginx itself holds 9443
+on= status=0
+if [ -e /etc/nginx/pki/tls.crt ]; then
+  if ! $ours && taken; then echo "9443 stays off: the port is taken" >&2; status=1; else on=listener; fi
+fi
 if [ "${COVERAGE_MTLS:-off}" = on ]; then
   if [ -e /etc/nginx/pki-client/tls.crt ]; then on="$on coverage"; else echo "coverage stays plain: no certificate" >&2; fi
 fi
 
 listener plain
 coverage plain
-if [ "${1:-}" = reload ]; then
+if $reload; then
   for part in $on; do $part mtls; done
-  nginx -t -q
+  # Refused: nginx keeps running as it is.
+  nginx -t -q || { $ours || listener plain; exit 1; }
   nginx -s reload
-else
-  for part in $on; do
-    $part mtls
-    nginx -t -q || { echo "$part stays off mTLS: nginx refuses its certificate files" >&2; $part plain; }
-  done
+  exit "$status"
 fi
+for part in $on; do
+  $part mtls
+  nginx -t -q || { echo "$part stays plain: nginx refuses its certificate files" >&2; $part plain; }
+done

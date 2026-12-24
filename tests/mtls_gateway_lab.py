@@ -13,7 +13,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_pki_identity import ROLE, ROOT, STACK, readme_identity, render_conf  # noqa: E402
 
-STEP = "smallstep/step-ca:0.30.2"
+STEP_CA = "smallstep/step-ca:0.30.2"
+STEP_CLI = "smallstep/step-cli:" + re.search(r"/v([\d.]+)/step-cli_", (ROLE / "defaults/main.yml").read_text()).group(1)
 POD, HOST, NGINX, CA, COVERAGE = "mtlsgw-pod", "mtlsgw-host", "mtlsgw-nginx", "mtlsgw-ca", "mtlsgw-coverage"  # all share the pod's network
 VOLUMES = {"pki": "mtlsgw-pki", "lab": "mtlsgw-lab", "wake": "mtlsgw-wake", "log": "mtlsgw-log"}
 SERVER, CALLER, CANARY = "gateway.mtls.home.arpa", "hermes.client.home.arpa", "s3cretcanary"
@@ -151,13 +152,13 @@ def up9091():
 def logged():
     """The access log, without what differs between any two requests."""
     lines = docker("exec", HOST, "cat", "/log/access.json").stdout.splitlines()
-    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time")} for line in lines]
+    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time", "port")} for line in lines]
 
 
 def setup():
     docker("build", "-q", "-t", "mtlsgw-img", "-", stdin=f"""FROM debian:13
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli openssl curl ca-certificates >/dev/null
-COPY --from={STEP} /usr/local/bin/step /usr/local/bin/step
+COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
 """)
     docker("run", "-d", "--name", POD, "--cap-add", "NET_ADMIN", "-v", f"{VOLUMES['wake']}:/wake", "python:3.13-alpine", "sh", "-c",
            "for a in 192.168.9.162 192.168.9.156 192.168.9.151; do ip addr add $a/32 dev lo; done; exec python3 -c \"$0\"", UPSTREAM)
@@ -179,7 +180,7 @@ COPY --from={STEP} /usr/local/bin/step /usr/local/bin/step
                                        provisioner("gateway-client", "gateway.client.home.arpa", "clientAuth"),
                                        provisioner("coverage", "coverage.mtls.home.arpa", 'serverAuth", "clientAuth')]}}))
     docker("run", "-d", "--name", CA, "-u", "0", "--network", f"container:{POD}", "-v", f"{VOLUMES['lab']}:/lab",
-           "--entrypoint", "step-ca", STEP, "/lab/ca.json")
+           "--entrypoint", "step-ca", STEP_CA, "/lab/ca.json")
     until("step-ca", lambda: host("step ca health --ca-url https://127.0.0.1:9000 --root /lab/root.crt", check=False).returncode == 0)
 
     write("/lab/config.json", json.dumps({"bind": "192.168.9.156", "port": 8795, "mtls_port": 8796, "allow": ["192.168.9.156"]}))
@@ -216,6 +217,23 @@ def lab():
         host("cd /etc/pki-identity/gateway; rm -f tls.*; [ ! -e ../root ] || mv ../root root_ca.crt")
     docker("restart", NGINX)
     up9091()
+
+    print("-- 9443 is taken")
+    squat = ["docker", "exec", HOST, "openssl", "s_server", "-accept", "9443", "-cert", "/lab/hermes.crt", "-key", "/lab/hermes.key"]
+    squatter = subprocess.Popen(squat, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    time.sleep(1)
+    say("first certificate: the run fails", True, run().returncode != 0)
+    say("  and is not forgotten", "/etc/pki-identity/gateway.reload-pending\n", host("ls /etc/pki-identity/*pending", check=False).stdout)
+    docker("restart", NGINX)
+    time.sleep(3)
+    say("at start: 9091 up", re.compile("^200 "), plain("/api/v1/query"))
+    say("  and nginx is not restarting", "true 0\n", docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", NGINX).stdout)
+    host("kill $(pidof openssl)")
+    squatter.wait(10)
+    say("freed: the next run opens it", (0, 0), (run().returncode, int(mtls(cert=None)[:3] != "400")))
+    host("rm /etc/pki-identity/gateway/tls.*")
+    host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
+    time.sleep(1)
 
     print("-- first certificate")
     started = docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout
@@ -266,11 +284,13 @@ def lab():
     b = logged()[n + len(a):]
     say("a log line each", len(requests), len(a))
     say("same log lines", a, b)
+    ports = [json.loads(x)["port"] for x in docker("exec", HOST, "cat", "/log/access.json").stdout.splitlines()[-len(a + b):]]
+    say("but for the port", ["9091"] * len(a) + ["9443"] * len(b), ports)
     n = len(logged())
     mtls(f"/{CANARY}?k={CANARY}", cert=None)
     mtls(f"/{CANARY}?k={CANARY}", cert="alien")
     mtls(f"/{CANARY}?k={CANARY}", cert="wrong0")
-    say("refused callers are logged without their path", [("[withheld]", 400), ("[withheld]", 400), ("[withheld]", 403)],
+    say("refused callers' unknown paths are withheld too", [("[withheld]", 400), ("[withheld]", 400), ("[withheld]", 403)],
         [(x["uri"], x["status"]) for x in logged()[n:]])
     everything = docker("logs", NGINX)
     say("no canary in any log", 0, (everything.stdout + everything.stderr + docker("exec", HOST, "cat", "/log/access.json").stdout).count(CANARY))
@@ -314,6 +334,15 @@ def lab():
     up9091()
     new = on_disk()
     say("next run reloads, exit 0", (0, new, False), (run().returncode, on_disk(), "pending" in host("ls /etc/pki-identity").stdout))
+
+    aged()
+    docker("stop", NGINX)
+    host("touch /etc/pki-identity/gateway.reload-pending")
+    old = serial()
+    say("and still renews what is due", (True, True), (run().returncode != 0, serial() != old))
+    docker("start", NGINX)
+    up9091()
+    say("then catches up", (0, serial()), (run().returncode, served()))
 
     print("-- the CA is down")
     aged()
