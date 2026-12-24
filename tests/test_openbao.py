@@ -58,8 +58,6 @@ class Files(unittest.TestCase):
         rules = [r.removesuffix(" -log nolog") for r in text.split("[RULES]")[1].split("\n") if r.strip()]
         self.assertEqual([r for r in rules if not r.startswith("OUT ")], [
             "IN ACCEPT -source 192.168.9.152 -p tcp -dport 8200",
-            "IN ACCEPT -source 192.168.9.161 -p tcp -dport 8200",
-            "IN ACCEPT -source 192.168.9.2 -p tcp -dport 8200",
             "IN ACCEPT -source 192.168.9.162 -p tcp -dport 8202",
         ])
         self.assertLess(rules.index("OUT DROP -dest 192.168.9.0/24"), rules.index("OUT ACCEPT -p tcp -dport 80,443"))
