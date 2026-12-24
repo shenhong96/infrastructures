@@ -30,19 +30,36 @@ URL_TYPES = {"url", "urltable", "urljson"}
 SECRET_FIELDS = {"private_key", "psk"}
 KEYS = {"private_key", "public_key", "psk"}
 LOCAL_FIELDS = {"unlink_peers", "unlink_servers"}
-HIDDEN_VALUES = {("monit", "services"): {"path", "match", "start", "stop"}, ("monit", "tests"): {"path", "condition"}}
+HIDDEN_VALUES = {("monit", "services"): {"path", "match", "start", "stop"}, ("monit", "tests"): {"path", "condition"},
+                 ("dnsmasq", "options"): {"value"}}
 CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
 SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
-BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on", "forward_tcp"}
-NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder"}
+DNSMASQ_FLAGS = ("regdhcp", "regdhcpstatic", "dhcpfirst", "strict_order", "domain_needed", "log_queries", "strictbind",
+                 "dnssec", "add_subnet")
+DNSMASQ_DHCP_FLAGS = ("fqdn", "local", "authoritative", "default_fw_rules", "enable_ra")
+# One-choice selections: the collection reads only the first selected option, so more than one is refused.
+DNSMASQ_SCALARS = {"ranges": ("interface", "set_tag", "constructor", "domain_type", "ra_priority"),
+                   "options": ("type", "option", "option6", "interface", "set_tag"), "general": ("add_mac",)}
+DNSMASQ_MODES = {"mode": {"static"},
+                 "ra_mode": {"ra-only", "slaac", "ra-names", "ra-stateless", "ra-advrouter", "off-link"}}
+DNSMASQ_GENERAL_NUMBERS = ("port", "dns_forward_max", "cache_size", "local_ttl", "dhcp_lease_max", "dhcp_reply_delay")
+# The general module's on/off fields that the API holds inverted: module field -> API field.
+DNSMASQ_INVERTED = {"resolve_etc_hosts": "no_hosts", "ident": "no_ident", "resolv_system": "no_resolv",
+                    "forward_private_reverse": "no_private_reverse", "dhcp_hasync": "dhcp.nosync"}
+BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on", "forward_tcp", "sync", "force",
+         *DNSMASQ_FLAGS, *DNSMASQ_INVERTED, *(f"dhcp_{f}" for f in DNSMASQ_DHCP_FLAGS)}
+NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder", "prefix_len", "lease_time", "ra_mtu",
+           "ra_interval", "ra_router_lifetime", "option", "option6", "dns_forward_max", "cache_size", "local_ttl",
+           "dhcp_lease_max", "dhcp_reply_delay"}
 LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
-         "unlink_peers", "unlink_servers"}
+         "unlink_peers", "unlink_servers", "mode", "ra_mode", "tag", "interfaces", "dhcp_disable_interfaces"}
 NAMED = {"servers", "peers", "tests", "depends", "categories", "host"}
 AUTOMATIC = ("0", "1", "", 0, 1)
 PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): ("path",)}
 DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
                      ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",),
-                     ("unbound_forwards", "forwards"): ("port",), ("unbound_forwards", "dots"): ("port",)}
+                     ("unbound_forwards", "forwards"): ("port",), ("unbound_forwards", "dots"): ("port",),
+                     ("dnsmasq", "ranges"): ("lease_time",), ("dnsmasq", "general"): ("port",)}
 FEED_FD = 3
 # The pinned collection's alias content checks (helper/alias.py validate_values and helper/validate.py), verbatim.
 COLLECTION_BUILTIN = re.compile(r"^(bogons|bogonsv6|sshlockout|virusprot|__wazuh_agent_drop|crowdsec_blocklists|"
@@ -306,13 +323,233 @@ def monit_alert(raw):
             "description": raw.get("description", "")}
 
 
-def section(path, entries, normalize, key, required, optional=(), strings="", maps="", bools="", numbers=""):
+def dnsmasq_range(raw):
+    """set_tag stays the selected tag's UUID until dnsmasq_tag_names names it."""
+    out = {"description": raw.get("description", ""), "sync": not flag(raw.get("nosync")),
+           "mode": selected_keys(raw.get("mode")), "ra_mode": selected_keys(raw.get("ra_mode"))}
+    for field in ("interface", "set_tag", "constructor", "domain_type", "ra_priority"):
+        out[field] = selected(raw.get(field))
+    for field in ("start_addr", "end_addr", "subnet_mask", "domain"):
+        out[field] = raw.get(field, "")
+    for field in ("prefix_len", "lease_time", "ra_mtu", "ra_interval", "ra_router_lifetime"):
+        out[field] = number(raw.get(field))
+    return out
+
+
+def dnsmasq_option(raw):
+    """tag and set_tag stay the selected tags' UUIDs until dnsmasq_tag_names names them."""
+    return {"description": raw.get("description", ""), "type": selected(raw.get("type")),
+            "option": number(selected(raw.get("option"))), "option6": number(selected(raw.get("option6"))),
+            "interface": selected(raw.get("interface")), "tag": selected_keys(raw.get("tag")),
+            "set_tag": selected(raw.get("set_tag")), "value": raw.get("value", ""), "force": flag(raw.get("force"))}
+
+
+def dnsmasq_general(raw):
+    """Every field the general module sends, named as its arguments; the dhcp.* ones are flattened by live_entries."""
+    out = {"enabled": flag(raw.get("enable")), "interfaces": selected_keys(raw.get("interface")),
+           "dhcp_disable_interfaces": selected_keys(raw.get("dhcp.no_interface")),
+           "add_mac": selected(raw.get("add_mac")), "regdhcpdomain": raw.get("regdhcpdomain", ""),
+           "dhcp_domain": raw.get("dhcp.domain", "")}
+    out.update({f: flag(raw.get(f)) for f in DNSMASQ_FLAGS})
+    out.update({f: not flag(raw.get(api)) for f, api in DNSMASQ_INVERTED.items()})
+    out.update({f"dhcp_{f}": flag(raw.get(f"dhcp.{f}")) for f in DNSMASQ_DHCP_FLAGS})
+    out.update({f: number(raw.get(f)) for f in ("port", "dns_forward_max", "cache_size", "local_ttl")})
+    out.update({f"dhcp_{f}": number(raw.get(f"dhcp.{f}")) for f in ("lease_max", "reply_delay")})
+    return out
+
+
+def module_ip6(value):
+    """The collection's is_ip6, which picks the range's IPv4 or IPv6 handling."""
+    try:
+        ipaddress.IPv6Address(value[1:-1] if value.startswith("[") else value)
+    except ValueError:
+        return False
+    return True
+
+
+def dnsmasq_errors(name, item):
+    """The collection's own checks of one range, option or the general settings, which stop a module run, check mode
+    included, and the values it would rewrite or replace. Values are never echoed."""
+    errors = []
+    if any(isinstance(v, str) and collection_text(v) != v for v in item.values()):
+        errors.append("the collection would read a number in a text field as another number (leading zeros or "
+                      "other digits)")
+    if name != "general" and not item["description"].strip():
+        errors.append("blank description, and the collection finds an entry only by its description")
+    if name != "general" and any(not t.strip() for t in [item["set_tag"]] * bool(item["set_tag"]) + item.get("tag", [])):
+        errors.append("a tag name is blank, and the collection would read it as no tag")
+    for field, choices in DNSMASQ_MODES.items() if name == "ranges" else ():
+        if not set(item[field]) <= choices or len(set(item[field])) != len(item[field]):
+            errors.append(f"{field} has a choice the module doesn't know, or one twice (the module joins them with "
+                          "commas)")
+    numbers = {"ranges": ("lease_time", "ra_mtu", "ra_interval", "ra_router_lifetime"),
+               "options": ("option", "option6")}.get(name, ())
+    if any(item[f] is not None and item[f] < 0 for f in numbers):
+        errors.append(f"{', '.join(numbers)} must each be 0 or more")
+    if name == "options" and len(set(item["tag"])) != len(item["tag"]):
+        errors.append("tag names a tag twice, and the module would stop")
+    if name == "ranges" and not module_ip6(item["start_addr"]) and item["prefix_len"] is not None:
+        errors.append("prefix_len is set on an IPv4 range, and the module would blank it")
+    if name == "ranges" and module_ip6(item["start_addr"]) and item["prefix_len"] is None:
+        errors.append("blank prefix_len on an IPv6 range, and the module would send 64 instead")
+    if name == "ranges" and item["prefix_len"] is not None and not 1 <= item["prefix_len"] <= 64:
+        errors.append("prefix_len must be 1 to 64")
+    ra = ("ra_interval", "ra_router_lifetime")
+    if name == "ranges" and not item["ra_mode"] and any(item[f] is not None for f in ra):
+        errors.append("ra_interval or ra_router_lifetime is set with no ra_mode, and the module would blank it")
+    if name == "ranges" and item["ra_mode"] and any(item[f] is None for f in ra):
+        errors.append("blank ra_interval or ra_router_lifetime with an ra_mode, and the module would send its own "
+                      "default instead")
+    if name == "options" and item["option"] is None and item["option6"] is None:
+        errors.append("neither option nor option6 is set, and the module needs one")
+    if name == "options" and item["type"] not in ("set", "match"):
+        errors.append("type must be set or match")
+    if name == "options" and item["type"] == "match" and (not item["set_tag"] or item["interface"] or item["tag"]):
+        errors.append("a match option needs a set_tag and no interface or tag, or the module stops")
+    if name == "general" and item["dhcp_reply_delay"] is not None and item["dhcp_reply_delay"] > 60:
+        errors.append("dhcp_reply_delay must be 0 to 60")
+    if name == "general" and item["port"] is not None and item["port"] > 65535:
+        errors.append("port must be 0 to 65535")
+    if name == "general" and any(item[f] is not None and item[f] < 0 for f in DNSMASQ_GENERAL_NUMBERS):
+        errors.append(f"{', '.join(DNSMASQ_GENERAL_NUMBERS)} must each be 0 or more")
+    for field in ("interfaces", "dhcp_disable_interfaces") if name == "general" else ():
+        if any(not k.strip() for k in item[field]) or len(set(item[field])) != len(item[field]):
+            errors.append(f"{field} has a blank or repeated interface")
+    return errors
+
+
+def dnsmasq_names(responses):
+    """({interface id: its description}, {tag UUID: tag name}, {section: automatic entries' descriptions}): what the
+    collection looks links up in, and the automatic entries it searches too."""
+    where = f"GET {AREAS['dnsmasq']['general']['path']}"
+    live_entries("dnsmasq", "general", responses)
+    root = responses[AREAS["dnsmasq"]["general"]["path"]]["dnsmasq"]
+    tags = root.get("dhcp_tags")
+    tags = {} if tags == [] else tags
+    if not isinstance(tags, dict) or any(not UUID.fullmatch(str(u)) or not isinstance(t, dict)
+                                         or not isinstance(t.get("tag"), str) for u, t in tags.items()):
+        sys.exit(f"{where}: unexpected answer (dnsmasq.dhcp_tags is not a list of named tags); nothing written")
+    interfaces = root["interface"] or {}
+    automatic = {}
+    for name in ("ranges", "options"):
+        entries = live_entries("dnsmasq", name, responses, automatic=True)
+        dnsmasq_live_checks(name, entries)
+        automatic[name] = {collection_text(e["description"]) for e in entries.values() if flag(e.get("is_automatic"))}
+    return ({k: o["value"] for k, o in interfaces.items()}, {u: t["tag"] for u, t in tags.items()}, automatic)
+
+
+def dnsmasq_tag_names(name, entries, items, tags):
+    """The collection finds a tag by its name: each selected tag must be one on the router, named, and the only one of
+    its name."""
+    names = list(tags.values())
+    for uuid, i in zip(entries, items):
+        fields = ("set_tag", "tag") if name == "options" else ("set_tag",)
+        for field in fields:
+            chosen = i[field] if isinstance(i[field], list) else [i[field]] if i[field] else []
+            if any(t not in tags or not tags[t].strip() or names.count(tags[t]) != 1 or tags[t] in tags
+                   for t in chosen):
+                sys.exit(f"GET {AREAS['dnsmasq'][name]['path']}: {name} entry {uuid}: a tag it selects is not on the "
+                         "router, has no name, or shares its name with another tag; fix it in the UI, then export "
+                         "again; nothing written")
+            names_of = sorted(tags[t] for t in chosen)
+            i[field] = names_of if isinstance(i[field], list) else (names_of or [""])[0]
+
+
+def dnsmasq_link_errors(doc, interfaces, tags, automatic):
+    """What the collection would fail to find, or find wrongly: an interface by its id (or another one's description),
+    a tag by its name, an entry by its description (automatic entries count)."""
+    errors, names = [], list(tags.values())
+    used = [*doc["general"]["interfaces"], *doc["general"]["dhcp_disable_interfaces"]]
+    for field in ("interfaces", "dhcp_disable_interfaces"):
+        if any(k not in interfaces for k in doc["general"][field]):
+            errors.append(f"general: {field} names an interface that is not on the router")
+    for name in ("ranges", "options"):
+        for i in doc[name]:
+            if i["description"] in automatic[name]:
+                errors.append(f"{name}: {i['description']}: an automatic entry on the router has this description, "
+                              "and the collection could change that one; the state must not name it")
+            for field in ("interface", "constructor") if name == "ranges" else ("interface",):
+                used.append(i[field])
+                if i[field] and i[field] not in interfaces:
+                    errors.append(f"{name}: {i['description']}: its {field} is not an interface the collection can "
+                                  "find on the router")
+            chosen = [i["set_tag"]] * bool(i["set_tag"]) + i.get("tag", [])
+            if any(names.count(t) != 1 for t in chosen):
+                errors.append(f"{name}: {i['description']}: a tag it names is not on the router exactly once")
+            if any(t in tags for t in chosen):
+                errors.append(f"{name}: {i['description']}: a tag it names is another tag's UUID, and the collection "
+                              "matches either; rename the tag in the UI")
+    errors += [f"interface {k}: another interface's description is {k}, and the collection would pick that one; "
+               "rename it in the UI" for k in sorted({k for k in used if k and any(
+                   v == k and o != k for o, v in interfaces.items())})]
+    return errors
+
+
+def automatic_ranges(responses):
+    """Automatic ranges, never managed, but they serve DHCP."""
+    return [dnsmasq_range(e) for e in live_entries("dnsmasq", "ranges", responses, automatic=True).values()
+            if flag(e.get("is_automatic"))]
+
+
+def dhcp_served(general, ranges):
+    """(interface, address family) pairs a range hands out addresses on (static, RA-only and stateless ranges don't),
+    as far as the general settings let it."""
+    if not general["enabled"]:
+        return set()
+    return {(r["interface"], "IPv6" if module_ip6(r["start_addr"]) else "IPv4") for r in ranges
+            if "static" not in r["mode"] and not {"ra-only", "ra-stateless"} & set(r["ra_mode"])
+            and r["interface"] not in general["dhcp_disable_interfaces"]
+            and (not general["interfaces"] or r["interface"] in general["interfaces"])}
+
+
+def dhcp_stops(live, want, automatic=()):
+    """Applying never deletes a range, so the router's other ranges keep serving; automatic ranges serve too."""
+    kept = [*want["ranges"], *(r for r in live["ranges"]
+                               if r["description"] not in {w["description"] for w in want["ranges"]}), *automatic]
+    problems = [f"general: the state turns {what}; do that in the UI"
+                for field, what in (("enabled", "dnsmasq off (DNS and DHCP)"),
+                                    ("dhcp_default_fw_rules", "the automatic DHCP firewall rules off"))
+                if live["general"][field] and not want["general"][field]]
+    problems += [f"general: would stop dynamic {family} DHCP on interface {k or '(blank)'} (dnsmasq off, the "
+                 "interface left out or DHCP disabled on it, or its last such range moved or made static); do that "
+                 "in the UI if you mean it"
+                 for k, family in sorted(dhcp_served(live["general"], [*live["ranges"], *automatic])
+                                         - dhcp_served(want["general"], kept))]
+    return problems
+
+
+def dnsmasq_live_checks(name, entries):
+    """The collection runs int() on every numeric text it reads (all ranges, all options, the general settings), reads
+    an option's code as a number, takes the first of several selected options, and finds an entry by its description,
+    stripped of blanks and read as a number where it is one."""
+    where = f"GET {AREAS['dnsmasq'][name]['path']}"
+    for uuid, raw in entries.items():
+        if any(isinstance(v, str) and collection_text(v) is None for v in raw.values()):
+            sys.exit(f"{where}: {name} entry {uuid} has digits the collection can't read as a number; fix it in the "
+                     "UI; nothing written")
+        if bad := [f for f in DNSMASQ_SCALARS[name] if isinstance(raw[f], dict)
+                   and sum(flag(o["selected"]) for o in raw[f].values()) > 1]:
+            sys.exit(f"{where}: {name} entry {uuid} selects more than one {', '.join(bad)}; nothing written")
+        if bad := [f for f in DNSMASQ_SCALARS[name] if raw[f] == []]:
+            sys.exit(f"{where}: {name} entry {uuid} has an empty list for {', '.join(bad)}, which the collection "
+                     "would never match; nothing written")
+        if name != "general" and not flag(raw.get("is_automatic")) and (not raw["description"].strip()
+                                  or collection_text(raw["description"]) != raw["description"]):
+            sys.exit(f"{where}: {name} entry {uuid} has a blank description, or one the collection would read as "
+                     "another number; fix it in the UI, then export again; nothing written")
+        if name == "options" and any(not re.fullmatch(r"[0-9]*", selected(raw[f])) for f in ("option", "option6")):
+            sys.exit(f"{where}: options entry {uuid} has an option code that is not a number; nothing written")
+
+
+def section(path, entries, normalize, key, required, optional=(), strings="", maps="", bools="", numbers="",
+            single=False):
     """The API's fields every live entry must have, since a missing or null one reads as off, blank or unlinked:
     strings are strings, maps option maps (each option a value and a selected 0 or 1), bools "0" or "1", numbers
-    digits or blank."""
+    digits or blank. single: one settings object, not a list."""
     return {"path": path, "entries": entries, "normalize": normalize, "key": key,
             "required": set(required.split()), "optional": set(optional), "strings": tuple(strings.split()),
-            "maps": tuple(maps.split()), "bools": tuple(bools.split()), "numbers": tuple(numbers.split())}
+            "maps": tuple(maps.split()), "bools": tuple(bools.split()), "numbers": tuple(numbers.split()),
+            "single": single}
 
 
 # Sections in apply order: what a later one references must exist first.
@@ -363,6 +600,28 @@ AREAS = {
                           "recipient enabled not_on events format reminder description", (),
                           "recipient format description", "events", "enabled noton", "reminder"),
     },
+    "dnsmasq": {
+        "ranges": section(
+            "/api/dnsmasq/settings/get", ("dnsmasq", "dhcp_ranges"), dnsmasq_range, ("description",),
+            "description interface set_tag start_addr end_addr subnet_mask constructor mode prefix_len lease_time "
+            "domain_type domain sync ra_mode ra_priority ra_mtu ra_interval ra_router_lifetime", (),
+            "description start_addr end_addr subnet_mask domain",
+            "interface set_tag constructor mode domain_type ra_mode ra_priority", "nosync",
+            "prefix_len lease_time ra_mtu ra_interval ra_router_lifetime"),
+        "options": section(
+            "/api/dnsmasq/settings/get", ("dnsmasq", "dhcp_options"), dnsmasq_option, ("description",),
+            "description type option option6 interface tag set_tag value force", (), "description value",
+            "type option option6 interface tag set_tag", "force"),
+        "general": section(
+            "/api/dnsmasq/settings/get", ("dnsmasq",), dnsmasq_general, (),
+            "enabled interfaces dhcp_disable_interfaces add_mac regdhcpdomain dhcp_domain " + " ".join(
+                [*DNSMASQ_FLAGS, *DNSMASQ_INVERTED, *(f"dhcp_{f}" for f in DNSMASQ_DHCP_FLAGS), "port",
+                 "dns_forward_max", "cache_size", "local_ttl", "dhcp_lease_max", "dhcp_reply_delay"]), (),
+            "regdhcpdomain dhcp.domain", "interface add_mac dhcp.no_interface",
+            "enable " + " ".join([*DNSMASQ_FLAGS, *(a for a in DNSMASQ_INVERTED.values()),
+                                  *(f"dhcp.{f}" for f in DNSMASQ_DHCP_FLAGS)]),
+            "port dns_forward_max cache_size local_ttl dhcp.lease_max dhcp.reply_delay", single=True),
+    },
 }
 
 
@@ -388,6 +647,12 @@ def live_entries(area, name, responses, automatic=False):
         if not isinstance(entries, dict) or k not in entries:
             sys.exit(f"{where}: unexpected answer (no {'.'.join(spec['entries'])}); nothing written")
         entries = entries[k]
+    if spec["single"]:
+        if (not isinstance(entries, dict) or not isinstance(entries.get("dhcp"), dict)
+                or any("." in str(k) for k in entries)):
+            sys.exit(f"{where}: unexpected answer ({'.'.join(spec['entries'])} is not one settings object); "
+                     "nothing written")
+        entries = {"settings": {**entries, **{f"dhcp.{k}": v for k, v in entries["dhcp"].items()}}}
     if entries == []:
         entries = {}
     if not isinstance(entries, dict):
@@ -396,7 +661,7 @@ def live_entries(area, name, responses, automatic=False):
     for uuid, raw in entries.items():
         if not isinstance(raw, dict):
             sys.exit(f"{where}: entry {uuid} is not an object")
-        if not UUID.fullmatch(str(uuid)):
+        if not spec["single"] and not UUID.fullmatch(str(uuid)):
             if area == "aliases" and raw.get("name") == uuid:
                 continue
             sys.exit(f"{where}: an entry's key is not a UUID")
@@ -498,6 +763,10 @@ def normalize(area, responses):
             host_alias_targets(responses, items)
         if area == "unbound_forwards":
             forward_live_checks(name, responses, entries, items)
+        if area == "dnsmasq":
+            dnsmasq_live_checks(name, entries)
+            if name != "general":
+                dnsmasq_tag_names(name, entries, items, dnsmasq_names(responses)[1])
         if any(malformed(i) for i in items):
             sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
         seen = set()
@@ -507,7 +776,10 @@ def normalize(area, responses):
                 sys.exit(f"GET {spec['path']}: two {name} entries are both {key}, and the collection would change "
                          "only the first; rename or remove one in the UI; nothing written")
             seen.add(key)
-        doc[name] = sorted(items, key=sort_key(area, name, spec))
+        doc[name] = items[0] if spec["single"] else sorted(items, key=sort_key(area, name, spec))
+    if area == "dnsmasq" and (errors := dnsmasq_link_errors(doc, *dnsmasq_names(responses))):
+        sys.exit(f"GET {AREAS[area]['general']['path']}: {'; '.join(errors)}; fix it in the UI, then export again; "
+                 "nothing written")
     return doc
 
 
@@ -641,11 +913,11 @@ def validate(area, doc, env=None):
     env = os.environ if env is None else env
     errors = []
     for name, spec in sections.items():
-        if not isinstance(doc[name], list):
-            return [f"{name}: not a list"]
+        if not isinstance(doc[name], dict if spec["single"] else list):
+            return [f"{name}: not {'a mapping' if spec['single'] else 'a list'}"]
         seen = {}
-        for n, item in enumerate(doc[name]):
-            where = f"{name}[{n}]"
+        for n, item in enumerate([doc[name]] if spec["single"] else doc[name]):
+            where = name if spec["single"] else f"{name}[{n}]"
             if not isinstance(item, dict):
                 return [f"{where}: not a mapping"]
             if missing := spec["required"] - item.keys():
@@ -658,6 +930,8 @@ def validate(area, doc, env=None):
             key = tuple(str(item.get(k)) for k in spec["key"])
             if key in seen and area == "unbound_forwards":
                 errors.append(f"{where}: same domain and target as {name}[{seen[key]}]")
+            elif key in seen and area == "dnsmasq":
+                errors.append(f"{where}: same description as {name}[{seen[key]}]")
             elif key in seen:
                 errors.append(f"{where}: duplicate {'/'.join(spec['key'])} {'/'.join(key)}")
             seen.setdefault(key, n)
@@ -690,6 +964,8 @@ def validate(area, doc, env=None):
                               "another number (leading zeros or other digits)")
             if area == "unbound_forwards" and not missing:
                 errors += [f"{where}: {e}" for e in forward_errors(name, item)]
+            if area == "dnsmasq" and not missing:
+                errors += [f"{where}: {e}" for e in dnsmasq_errors(name, item)]
             for field in DEFAULTED_NUMBERS.get((area, name), ()):
                 if field in item and item[field] is None:
                     errors.append(f"{where}: {field} is blank on the router, and the module would send its own "
@@ -715,6 +991,8 @@ def validate(area, doc, env=None):
 
 
 def keyed(area, name, items):
+    if AREAS[area][name]["single"]:
+        return {"settings": items}
     return {"/".join(str(i[k]) for k in AREAS[area][name]["key"]): i for i in items}
 
 
@@ -787,6 +1065,8 @@ def live_problems(area, live, want, unmanaged=(), names=()):
                      "its target alone, so it would change the wrong one, or the next export would stop"
                      for t in catch_all_clashes([*live["dots"], *want["dots"], *unmanaged["dots"]],
                                                 {d["target"] for d in want["dots"]})]
+    if area == "dnsmasq":
+        problems += dnsmasq_link_errors(want, *names[:3]) + dhcp_stops(live, want, names[3])
     custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
     problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
                  for t in want.get("tests", []) if t["name"] in custom]
@@ -976,6 +1256,11 @@ def plan(area, want, ca_file=None, insecure=False):
         unmanaged, names = automatic_aliases(responses), first_hosts(responses)
     if area == "unbound_forwards":
         unmanaged = automatic_dots(responses)
+    if area == "dnsmasq":
+        if errors := validate(area, live):
+            sys.exit(f"GET {AREAS[area]['general']['path']}: the router fails the export's checks: "
+                     f"{'; '.join(errors)}; fix it in the UI, then export again")
+        names = (*dnsmasq_names(responses), automatic_ranges(responses))
     problems, deferred = references(area, live, want)
     return {"changes": diff(area, live, want),
             "problems": problems + live_problems(area, live, want, unmanaged, names),

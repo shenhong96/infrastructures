@@ -32,10 +32,13 @@ CHANGES = {
     "unbound_forwards": lambda d: (d["forwards"][0].update(description="changed"), d["dots"][2].update(port=443)),
     "wireguard": lambda d: d["peers"][0].update(keepalive=30),
     "monit": lambda d: d["services"][1].update(start=d["services"][1]["start"] + "\necho ${HOSTNAME:-x} | cat"),
+    "dnsmasq": lambda d: (d["ranges"][1].update(lease_time=7200), d["options"][0].update(value="192.0.2.2"),
+                          d["general"].update(cache_size=1000)),
 }
 RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/api/unbound/service/reconfigure",
              "unbound_aliases": "/api/unbound/service/reconfigure", "unbound_forwards": "/api/unbound/service/reconfigure",
-             "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure"}
+             "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure",
+             "dnsmasq": "/api/dnsmasq/service/reconfigure"}
 
 
 @unittest.skipUnless(READY, "needs opnsense/.venv, opnsense/collections, sops, age-keygen and openssl")
@@ -71,7 +74,7 @@ class Modules(unittest.TestCase):
         self.api.fail_writes, self.api.redirect = 0, False
         self.api.reload_reply = self.api.on_get = None
         self.api.errors.clear()
-        for area in ("aliases", "unbound_hosts", "unbound_aliases", "unbound_forwards", "wireguard", "monit"):
+        for area in ("aliases", "unbound_hosts", "unbound_aliases", "unbound_forwards", "wireguard", "monit", "dnsmasq"):
             self.seal(area, example(area))
 
     def seal(self, area, doc):
@@ -463,6 +466,181 @@ class Modules(unittest.TestCase):
         import state
         self.assertEqual(state.normalize("unbound_forwards", self.api.fixture), example("unbound_forwards"))
 
+    def test_check_sees_each_dnsmasq_change_before_apply(self):
+        changes = {
+            "range end": lambda d: d["ranges"][1].update(end_addr="192.0.2.150"),
+            "range one-label domain": lambda d: d["ranges"][1].update(domain="lan"),
+            "range tag": lambda d: d["ranges"][1].update(set_tag="example-tag"),
+            "range tag cleared": lambda d: d["ranges"][0].update(set_tag=""),
+            "range sync": lambda d: d["ranges"][1].update(sync=False),
+            "range lease": lambda d: d["ranges"][1].update(lease_time=7200),
+            "v6 router advertisements": lambda d: d["ranges"][2].update(ra_mode=["ra-names", "slaac"], ra_interval=30),
+            "v6 prefix": lambda d: d["ranges"][2].update(prefix_len=56),
+            "option value": lambda d: d["options"][0].update(value="192.0.2.2"),
+            "option code": lambda d: d["options"][0].update(option=15, value="example.lan"),
+            "option force": lambda d: d["options"][0].update(force=True),
+            "option tags": lambda d: d["options"][1].update(tag=["example-guest", "example-tag"]),
+            "option interface": lambda d: d["options"][1].update(interface="lan"),
+            "inverted flag": lambda d: d["general"].update(resolve_etc_hosts=False),
+            "inverted dhcp flag": lambda d: d["general"].update(dhcp_hasync=False),
+            "dhcp flag": lambda d: d["general"].update(dhcp_authoritative=False),
+            "one-label dhcp domain": lambda d: d["general"].update(dhcp_domain="lan"),
+            "add_mac": lambda d: d["general"].update(add_mac="standard"),
+            "blank number set": lambda d: d["general"].update(dhcp_reply_delay=5),
+            "port": lambda d: d["general"].update(port=53054),
+            "listen interfaces": lambda d: d["general"].update(interfaces=["lan", "opt1", "wan"]),
+            "no DHCP list cleared": lambda d: d["general"].update(dhcp_disable_interfaces=[]),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.setUp()
+                doc = example("dnsmasq")
+                change(doc)
+                self.seal("dnsmasq", doc)
+                code, text = self.play("check.yml", "-e", "opnsense_area=dnsmasq")
+                self.assertEqual(code, 0, text[-2500:])
+                self.assertEqual(self.recap(text)["changed"], "1", "check mode must see the change, and only it")
+                self.assertEqual(self.api.writes(), [])
+
+    def dnsmasq_converges(self, doc):
+        self.seal("dnsmasq", doc)
+        writes = self.converge("dnsmasq", "-e", "confirm_wireguard=yes")
+        sys.path.insert(0, str(OPN / "tools"))
+        import state
+        self.assertEqual(state.normalize("dnsmasq", self.api.fixture),
+                         {**doc, **{k: sorted(doc[k], key=lambda i: i["description"]) for k in ("ranges", "options")}})
+        return writes
+
+    def test_dnsmasq_changes_converge_and_leave_unmanaged_fields_alone(self):
+        root = self.api.fixture["/api/dnsmasq/settings/get"]["dnsmasq"]
+        doc = example("dnsmasq")
+        doc["ranges"][1].update(end_addr="192.0.2.150", domain="lan", set_tag="example-tag", mode=["static"])
+        doc["ranges"][2].update(ra_mode=[], ra_interval=None, ra_router_lifetime=None)
+        doc["ranges"].append(dict(doc["ranges"][1], description="Spare pool", start_addr="198.51.100.60",
+                                  end_addr="198.51.100.70", set_tag="", mode=[]))
+        doc["options"][0].update(option=15, value="example.lan", force=True, tag=["example-guest"])
+        doc["options"][1].update(type="match", set_tag="example-guest", tag=[])
+        doc["options"].append(dict(doc["options"][0], description="Domain", tag=[]))
+        doc["general"].update(resolve_etc_hosts=False, dhcp_hasync=False, dhcp_domain="lan", add_mac="standard",
+                              cache_size=1000, interfaces=["lan", "opt1", "wan"], dhcp_disable_interfaces=[])
+        writes = self.dnsmasq_converges(doc)
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/dnsmasq/service/reconfigure", "/api/dnsmasq/settings/add_option",
+                          "/api/dnsmasq/settings/add_range", "/api/dnsmasq/settings/set",
+                          "/api/dnsmasq/settings/set_option", "/api/dnsmasq/settings/set_option",
+                          "/api/dnsmasq/settings/set_range", "/api/dnsmasq/settings/set_range"])
+        self.assertEqual((root["strip_subnet"], root["dhcp"]["log_dhcp"]), ("1", "1"), "fields the module never sends")
+        self.assertEqual(root["dhcp_ranges"]["6c2f0a1e-0000-4000-8000-000000000003"]["nosync"], "1")
+        self.assertEqual(root["dhcp_ranges"]["6c2f0a1e-0000-4000-8000-000000000001"]["prefix_len"], "")
+
+    def test_a_state_that_would_stop_dhcp_stops_before_any_write(self):
+        for change, message in ((lambda d: d["general"].update(enabled=False), "turns dnsmasq off"),
+                                (lambda d: d["general"].update(interfaces=["lan"]), "IPv4 DHCP on interface opt1"),
+                                (lambda d: [r.update(interface="opt1") for r in d["ranges"]],
+                                 "IPv4 DHCP on interface lan")):
+            with self.subTest(message):
+                doc = example("dnsmasq")
+                doc["options"][0]["value"] = "192.0.2.2"
+                change(doc)
+                self.seal("dnsmasq", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=dnsmasq", "-e", "confirm_wireguard=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(message, text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_a_dhcp_option_value_never_reaches_the_output(self):
+        option = self.api.fixture["/api/dnsmasq/settings/get"]["dnsmasq"]["dhcp_options"][
+            "6c2f0a1e-0000-4000-8000-000000000101"]
+        option["value"] = "https://boot.example.com/cfg?token=FAKE-COND-TOKEN-OLD"
+        doc = example("dnsmasq")
+        doc["options"][0]["value"] = "https://boot.example.com/cfg?token=FAKE-COND-TOKEN-NEW"
+        self.seal("dnsmasq", doc)
+        code, text = self.play("check.yml", "-e", "opnsense_area=dnsmasq")
+        self.assertEqual(code, 0, text[-1500:])
+        self.assertIn("options: LAN DNS: value: (changed; value not shown)", text)
+        self.dnsmasq_converges(doc)
+        self.assertEqual(option["value"], doc["options"][0]["value"])
+
+    def test_router_values_the_exporter_refuses_stop_before_any_write(self):
+        root = self.api.fixture["/api/dnsmasq/settings/get"]["dnsmasq"]
+        cases = {"numeric option value": (lambda: root["dhcp_options"]["6c2f0a1e-0000-4000-8000-000000000101"].update(
+                     value="007"), "the router fails the export's checks"),
+                 "empty one-choice list": (lambda: root["dhcp_ranges"]["6c2f0a1e-0000-4000-8000-000000000001"].update(
+                     set_tag=[]), "empty list for set_tag")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                root = self.api.fixture["/api/dnsmasq/settings/get"]["dnsmasq"]
+                change()
+                doc = example("dnsmasq")
+                doc["options"][0]["value"] = "7"
+                self.seal("dnsmasq", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=dnsmasq", "-e", "confirm_wireguard=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(message, text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_a_mode_list_the_module_would_join_writes_nothing(self):
+        doc = example("dnsmasq")
+        doc["ranges"][1]["lease_time"] = 7200
+        doc["ranges"][2]["ra_mode"] = ["ra-only,ra-names"]
+        doc["ranges"][0]["lease_time"] = -1
+        self.seal("dnsmasq", doc)
+        code, text = self.play("apply.yml", "-e", "opnsense_area=dnsmasq", "-e", "confirm_wireguard=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("ra_mode has a choice the module doesn't know", text)
+        self.assertIn("must each be 0 or more", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_the_first_range_and_option_are_created_into_an_empty_list(self):
+        root = self.api.fixture["/api/dnsmasq/settings/get"]["dnsmasq"]
+        root["dhcp_ranges"] = root["dhcp_options"] = []
+        code, text = self.play("check.yml", "-e", "opnsense_area=dnsmasq")
+        self.assertEqual(code, 0, text[-2500:])
+        self.assertIn("ranges: to create: LAN pool", text)
+        self.assertEqual(self.api.writes(), [])
+        writes = self.dnsmasq_converges(example("dnsmasq"))
+        self.assertEqual(sorted(p for _, p in writes), ["/api/dnsmasq/service/reconfigure"]
+                         + ["/api/dnsmasq/settings/add_option"] * 2 + ["/api/dnsmasq/settings/add_range"] * 3)
+
+    def test_an_option_listing_a_tag_twice_writes_nothing(self):
+        doc = example("dnsmasq")
+        doc["ranges"][1]["lease_time"] = 7200
+        doc["options"][1]["tag"] = ["example-tag", "example-tag"]
+        self.seal("dnsmasq", doc)
+        code, text = self.play("apply.yml", "-e", "opnsense_area=dnsmasq", "-e", "confirm_wireguard=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("tag names a tag twice", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_a_failed_general_write_stops_before_the_reload(self):
+        doc = example("dnsmasq")
+        doc["general"]["cache_size"] = 1000
+        self.seal("dnsmasq", doc)
+        self.api.fail_writes = 1
+        code, text = self.play("apply.yml", "-e", "opnsense_area=dnsmasq", "-e", "confirm_wireguard=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("general failed on the router", text)
+        self.assertIn("withheld", text)
+        self.assertEqual((self.api.writes(), self.api.reloads()), ([("POST", "/api/dnsmasq/settings/set")], []))
+
+    def test_a_dnsmasq_link_the_collection_would_miss_stops_before_any_write(self):
+        cases = {"interface": (lambda d: d["ranges"][1].update(interface="opt9"), "not an interface the collection"),
+                 "tag": (lambda d: d["options"][0].update(set_tag="example-gone"), "not on the router exactly once"),
+                 "prefix": (lambda d: d["ranges"][1].update(prefix_len=64), "prefix_len is set on an IPv4 range")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                doc = example("dnsmasq")
+                doc["options"][0]["value"] = "192.0.2.2"
+                change(doc)
+                self.seal("dnsmasq", doc)
+                code, text = self.play("apply.yml", "-e", "opnsense_area=dnsmasq", "-e", "confirm_wireguard=yes")
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, text)
+                self.assertEqual(self.api.writes(), [])
+
     def test_an_empty_alias_list_writes_nothing(self):
         self.seal("aliases", {"area": "aliases", "aliases": []})
         code, text = self.play("check.yml", "-e", "opnsense_area=aliases")
@@ -486,7 +664,9 @@ class Modules(unittest.TestCase):
                    ("unbound_forwards", "forwards", lambda i: i.update(description="changed")),
                    ("unbound_forwards", "dots", lambda i: i.update(port=443)),
                    ("wireguard", "peers", lambda i: i.update(keepalive=30)),
-                   ("monit", "tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles")))
+                   ("monit", "tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles")),
+                   ("dnsmasq", "ranges", lambda i: i.update(lease_time=7200)),
+                   ("dnsmasq", "options", lambda i: i.update(force=not i["force"])))
         for area, name, change in changes:
             with self.subTest(f"{area}: {name}"):
                 self.setUp()
@@ -608,7 +788,7 @@ class Modules(unittest.TestCase):
         self.assertEqual(self.api.writes(), [])
 
     def test_monit_and_wireguard_need_the_confirmation(self):
-        for area in ("monit", "wireguard"):
+        for area in ("monit", "wireguard", "dnsmasq"):
             code, text = self.play("apply.yml", "-e", f"opnsense_area={area}")
             self.assertNotEqual(code, 0)
             self.assertIn("confirm_wireguard=yes", text)

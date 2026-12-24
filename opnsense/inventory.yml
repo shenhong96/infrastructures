@@ -21,3 +21,4 @@ all:
       - unbound_forwards
       - wireguard
       - monit
+      - dnsmasq

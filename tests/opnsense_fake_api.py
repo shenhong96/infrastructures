@@ -41,10 +41,15 @@ SECTIONS = {
     "test": ("/api/monit/settings/get", ("monit", "test"), "test"),
     "service": ("/api/monit/settings/get", ("monit", "service"), "service"),
     "alert": ("/api/monit/settings/get", ("monit", "alert"), "alert"),
+    "range": ("/api/dnsmasq/settings/get", ("dnsmasq", "dhcp_ranges"), "range"),
+    "option": ("/api/dnsmasq/settings/get", ("dnsmasq", "dhcp_options"), "option"),
 }
+# The one settings object the general module writes in place: route -> (fixture path, the body's one key).
+SETTINGS = {"/api/dnsmasq/settings/set": ("/api/dnsmasq/settings/get", "dnsmasq")}
 # Each reconfigure's success key in OPNsense 26.7.11: WireGuard's controller answers result, the others status.
 RELOADS = {"/api/firewall/alias/reconfigure": "status", "/api/unbound/service/reconfigure": "status",
-           "/api/wireguard/service/reconfigure": "result", "/api/monit/service/reconfigure": "status"}
+           "/api/wireguard/service/reconfigure": "result", "/api/monit/service/reconfigure": "status",
+           "/api/dnsmasq/service/reconfigure": "status"}
 TOGGLES = {"/api/firewall/alias/toggleItem": "item", "/api/unbound/settings/toggle_host_override": "host_override",
            "/api/unbound/settings/toggle_host_alias": "host_alias", "/api/unbound/settings/toggleForward": "Forward",
            "/api/unbound/settings/toggleDot": "Dot",
@@ -60,6 +65,21 @@ NEW = dict.fromkeys(KIND_OF, {
     "enabled": "1",
     "type": {"dot": {"value": "DNS over TLS", "selected": 0}, "forward": {"value": "Forward", "selected": 0}},
     "domain": "", "server": "", "port": "", "verify": "", "forward_tcp_upstream": "0", "description": ""})
+
+
+def blank():
+    return {"": {"value": "None", "selected": 1}}
+
+
+# A new dnsmasq range or option as the model creates it; a write adds the options it selects.
+NEW["range"] = {
+    "interface": blank(), "set_tag": blank(), "start_addr": "", "end_addr": "", "subnet_mask": "",
+    "constructor": blank(),
+    "mode": {}, "prefix_len": "", "lease_time": "", "domain_type": {"range": {"value": "Range", "selected": 1}},
+    "domain": "", "nosync": "0", "ra_mode": {}, "ra_priority": {"": {"value": "Normal", "selected": 1}}, "ra_mtu": "",
+    "ra_interval": "", "ra_router_lifetime": "", "description": ""}
+NEW["option"] = {"type": {"set": {"value": "Set", "selected": 1}}, "option": blank(), "option6": blank(),
+                 "interface": blank(), "tag": {}, "set_tag": blank(), "value": "", "force": "0", "description": ""}
 
 
 def kind_of(entry):
@@ -123,6 +143,12 @@ class FakeApi:
                 if api.fail_writes:
                     api.fail_writes -= 1
                     return self.reply(500, {"echo": body, "smtp": "FAKE-SMTP-PASSWORD"})
+                if self.path in SETTINGS:
+                    error = api.write_settings(self.path, body)
+                    if error:
+                        api.errors.append(f"POST {self.path}: {error}")
+                        return self.reply(400, {"result": "failed", "validations": {"fake": error}})
+                    return self.reply(200, {"result": "saved"})
                 route, _, uuid = self.path.rpartition("/")
                 if route in TOGGLES:
                     entry = api.entries(TOGGLES[route]).get(uuid)
@@ -193,8 +219,33 @@ class FakeApi:
             entries[uuid] = copy.deepcopy(template)
             if kind in KIND_OF:
                 entries[uuid]["type"][KIND_OF[kind]]["selected"] = 1
-        entry = entries[uuid]
+        self.apply(kind, entries[uuid], fields)
+        self.link(kind, uuid, entries[uuid])
+        return None, uuid
+
+    def write_settings(self, route, body):
+        path, key = SETTINGS[route]
+        try:
+            fields = json.loads(body)[key]
+        except (ValueError, KeyError, TypeError):
+            return f"the body is not {{{key!r}: {{...}}}}"
+        settings = self.fixture[path][key]
+
+        def unknown(entry, given):
+            return [f for f, v in given.items() if f not in entry
+                    or isinstance(v, dict) and (not isinstance(entry[f], dict) or unknown(entry[f], v))]
+        if bad := unknown(settings, fields):
+            return f"unknown fields {sorted(bad)}"
+        self.apply(key, settings, fields)
+        return None
+
+    def apply(self, kind, entry, fields):
         for f, v in fields.items():
+            if isinstance(v, dict):
+                self.apply(kind, entry[f], v)
+                continue
+            if type(v) is int:
+                v = str(v)
             values = re.split(r"[\n,]", v) if isinstance(v, str) else v
             if (kind, f) == ("item", "content"):
                 entry[f] = {x: {"value": x, "selected": 1} for x in values if x}
@@ -206,8 +257,6 @@ class FakeApi:
                     entry[f].setdefault(x, {"value": self.name_of(x), "selected": 1})
             else:
                 entry[f] = ("1" if v else "0") if isinstance(v, bool) else str(v)
-        self.link(kind, uuid, entry)
-        return None, uuid
 
     def link(self, kind, uuid, entry):
         """OPNsense keeps peer/instance links on the instance; a client's list is a view of it."""

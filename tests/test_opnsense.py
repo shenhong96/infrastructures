@@ -33,7 +33,7 @@ import state  # noqa: E402
 
 ENV = {"HOME": "/home/x", "PATH": "/bin"}
 ALLOWED_MODULES = {"alias_multi", "unbound_host", "unbound_host_alias", "unbound_forward", "unbound_dot", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
-                   "monit_alert", "raw", "all"}
+                   "monit_alert", "dnsmasq_range", "dnsmasq_option", "dnsmasq_general", "raw", "all"}
 PLAYBOOK_FILES = sorted(OPN.glob("*.yml")) + sorted(OPN.glob("tasks/**/*.yml"))
 
 
@@ -798,6 +798,353 @@ class Validate(unittest.TestCase):
         self.assertEqual(len(state.live_problems("wireguard", live, want)), 1)
 
 
+DNSMASQ = "/api/dnsmasq/settings/get"
+LAN_POOL, V6_POOL, IOT_POOL = (f"6c2f0a1e-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+LAN_DNS, TAGGED_DNS = "6c2f0a1e-0000-4000-8000-000000000101", "6c2f0a1e-0000-4000-8000-000000000102"
+GUEST_TAG = "6c2f0a1e-0000-4000-8000-0000000000f2"
+
+
+class Dnsmasq(unittest.TestCase):
+    def raw(self, change):
+        fx = json.loads(json.dumps(FIXTURE))
+        change(fx[DNSMASQ]["dnsmasq"])
+        return fx
+
+    def refused(self, change):
+        code, out, err = quiet(state.normalize, "dnsmasq", self.raw(change))
+        self.assertNotEqual(code, 0)
+        return out + err
+
+    def plan(self, change, fx=FIXTURE):
+        doc = example("dnsmasq")
+        change(doc)
+        self.assertEqual(state.validate("dnsmasq", doc, ENV), [])
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            return state.plan("dnsmasq", doc)
+
+    def test_ranges_options_and_general_come_from_one_read(self):
+        doc = norm("dnsmasq")
+        self.assertEqual(sorted(doc), ["area", "general", "options", "ranges"])
+        self.assertIsInstance(doc["general"], dict)
+        g = doc["general"]
+        self.assertEqual((g["port"], g["interfaces"], g["dhcp_disable_interfaces"], g["dhcp_domain"]),
+                         (53053, ["lan", "opt1"], ["wan"], "example.lan"))
+        self.assertEqual((g["forward_private_reverse"], g["resolve_etc_hosts"], g["ident"], g["dhcp_hasync"]),
+                         (False, True, False, True), "the API holds these inverted")
+        self.assertIsNone(g["cache_size"])
+        ranges = {r["description"]: r for r in doc["ranges"]}
+        self.assertEqual((ranges["IoT pool"]["set_tag"], ranges["IoT pool"]["sync"]), ("example-guest", False))
+        self.assertEqual((ranges["LAN v6"]["prefix_len"], ranges["LAN v6"]["ra_mode"]), (64, ["slaac"]))
+        self.assertEqual([(o["option"], o["option6"], o["tag"]) for o in doc["options"]],
+                         [(6, None, []), (None, 23, ["example-tag"])])
+        self.assertNotIn("strip_subnet", g, "a field the module never sends stays in the UI")
+
+    def test_the_general_settings_are_one_object(self):
+        doc = example("dnsmasq")
+        doc["general"] = [doc["general"]]
+        self.assertEqual(state.validate("dnsmasq", doc, ENV), ["general: not a mapping"])
+        for change, error in ((lambda g: g.pop("dhcp_hasync"), "general: missing dhcp_hasync"),
+                              (lambda g: g.update(strip_subnet=True), "general: unmanaged fields strip_subnet"),
+                              (lambda g: g.update(port=None), "general: port is blank on the router"),
+                              (lambda g: g.update(enabled="1"), "general: malformed enabled"),
+                              (lambda g: g.update(interfaces="lan"), "general: malformed interfaces")):
+            with self.subTest(error):
+                doc = example("dnsmasq")
+                change(doc["general"])
+                self.assertTrue(any(e.startswith(error) for e in state.validate("dnsmasq", doc, ENV)),
+                                state.validate("dnsmasq", doc, ENV))
+        want = example("dnsmasq")
+        self.assertEqual(state.diff("dnsmasq", norm("dnsmasq"), want), [])
+        want["general"]["port"] = 53
+        want["options"][0]["value"] = "https://boot.example.com/cfg?token=FAKE-TOKEN-NEW"
+        live = norm("dnsmasq", self.raw(lambda d: d["dhcp_options"][LAN_DNS].update(
+            value="https://boot.example.com/cfg?token=FAKE-TOKEN-OLD")))
+        lines = state.diff("dnsmasq", live, want)
+        self.assertEqual(lines, ["options: LAN DNS: value: (changed; value not shown)",
+                                 "general: settings: port: 53053 -> 53"])
+        with mock.patch.object(state, "fetch_area", return_value=self.raw(
+                lambda d: d["dhcp_options"][LAN_DNS].update(value="https://boot.example.com/cfg?token=FAKE-TOKEN-OLD"))):
+            result = state.plan("dnsmasq", want)
+        self.assertNotIn("FAKE-TOKEN", json.dumps(result))
+
+    def test_a_truncated_or_malformed_answer_is_refused(self):
+        for change, message in ((lambda d: d.pop("dhcp"), "is not one settings object"),
+                                (lambda d: d.pop("no_hosts"), "has no no_hosts"),
+                                (lambda d: d["dhcp"].pop("nosync"), "has no dhcp.nosync"),
+                                (lambda d: d.update(port="x"), "malformed port"),
+                                (lambda d: d["dhcp_ranges"][LAN_POOL].pop("nosync"), "has no nosync"),
+                                (lambda d: d["dhcp_ranges"][LAN_POOL].update(interface=None), "malformed interface"),
+                                (lambda d: d["dhcp_options"][LAN_DNS].update(force="yes"), "malformed force"),
+                                (lambda d: d["dhcp_options"][LAN_DNS].pop("tag"), "has no tag"),
+                                (lambda d: d.update(dhcp_tags={GUEST_TAG: {}}), "not a list of named tags")):
+            with self.subTest(message):
+                self.assertIn(message, self.refused(change))
+
+    def test_values_the_collection_would_refuse_or_rewrite_are_refused(self):
+        cases = (
+            ("ranges", 1, dict(description=""), "blank description"),
+            ("ranges", 1, dict(description="007"), "would read a number"),
+            ("ranges", 1, dict(prefix_len=64), "prefix_len is set on an IPv4 range"),
+            ("ranges", 2, dict(prefix_len=None), "would send 64 instead"),
+            ("ranges", 2, dict(prefix_len=65), "prefix_len must be 1 to 64"),
+            ("ranges", 1, dict(ra_interval=60), "with no ra_mode, and the module would blank it"),
+            ("ranges", 2, dict(ra_router_lifetime=None), "with an ra_mode, and the module would send its own"),
+            ("ranges", 1, dict(lease_time=None), "lease_time is blank on the router"),
+            ("options", 0, dict(option=None), "neither option nor option6"),
+            ("options", 0, dict(type="other"), "type must be set or match"),
+            ("options", 0, dict(type="match", set_tag="example-tag"), "a match option needs a set_tag and no "),
+            ("options", 1, dict(type="match", set_tag="example-tag"), "a match option needs a set_tag and no "),
+            ("options", 0, dict(value="0192"), "would read a number"),
+            ("general", None, dict(dhcp_reply_delay=61), "dhcp_reply_delay must be 0 to 60"),
+            ("general", None, dict(dhcp_domain="00"), "would read a number"),
+        )
+        for name, n, change, message in cases:
+            with self.subTest(f"{name}: {change}"):
+                doc = example("dnsmasq")
+                (doc[name] if n is None else doc[name][n]).update(change)
+                errors = state.validate("dnsmasq", doc, ENV)
+                self.assertTrue(any(message in e for e in errors), errors)
+                self.assertNotIn("0192", "".join(errors))
+        doc = example("dnsmasq")
+        doc["options"][0].update(type="match", set_tag="example-tag", interface="", option=None, option6=23)
+        self.assertEqual(state.validate("dnsmasq", doc, ENV), [], "a match option with only a set_tag is fine")
+        doc = example("dnsmasq")
+        doc["ranges"].append(dict(doc["ranges"][0]))
+        self.assertIn("ranges[3]: same description as ranges[0]", state.validate("dnsmasq", doc, ENV))
+        fx = self.raw(lambda d: d["dhcp_ranges"][LAN_POOL].update(prefix_len="64"))
+        code, _, err = quiet(state.check, "dnsmasq", norm("dnsmasq", fx))
+        self.assertIn("prefix_len is set on an IPv4 range", err, "the exporter refuses it too")
+        self.assertIn("two ranges entries are both LAN pool", self.refused(
+            lambda d: d["dhcp_ranges"].update({"6c2f0a1e-0000-4000-8000-0000000000fe": d["dhcp_ranges"][LAN_POOL]})))
+
+    def test_digits_the_collection_cannot_read_are_refused(self):
+        for change, message in (
+                (lambda d: d["dhcp_ranges"][IOT_POOL].update(domain="\u00b2"), f"ranges entry {IOT_POOL} has digits"),
+                (lambda d: d["dhcp_options"][LAN_DNS].update(value="\u00b2"), f"options entry {LAN_DNS} has digits"),
+                (lambda d: d.update(regdhcpdomain="\u00b2"), "general entry settings has digits"),
+                (lambda d: d["dhcp"].update(domain="\u00b2"), "general entry settings has digits"),
+                (lambda d: d["dhcp_options"][LAN_DNS]["option"].update(x={"value": "x", "selected": 1}) or
+                 d["dhcp_options"][LAN_DNS]["option"]["6"].update(selected=0), "option code that is not a number")):
+            with self.subTest(message):
+                self.assertIn(message, self.refused(change))
+
+    def test_tags_are_named_once_on_the_router(self):
+        self.assertIn("shares its name with another tag", self.refused(
+            lambda d: d["dhcp_tags"][GUEST_TAG].update(tag="example-tag")))
+        self.assertIn(f"ranges entry {IOT_POOL}: a tag it selects is not on the router", self.refused(
+            lambda d: d["dhcp_tags"].pop(GUEST_TAG)))
+        self.assertIn(f"options entry {TAGGED_DNS}: a tag it selects", self.refused(
+            lambda d: d["dhcp_tags"]["6c2f0a1e-0000-4000-8000-0000000000f1"].update(tag="")))
+        problems = self.plan(lambda d: d["options"][1].update(tag=["example-gone"]))["problems"]
+        self.assertEqual(problems, ["options: Tagged v6 DNS: a tag it names is not on the router exactly once"])
+        fx = self.raw(lambda d: d["dhcp_tags"].update({f"6c2f0a1e-0000-4000-8000-0000000000f{n}": {"tag": "example-x"}
+                                                      for n in (3, 4)}))
+        self.assertEqual(self.plan(lambda d: d["options"][0].update(set_tag="example-guest"), fx)["problems"], [],
+                         "two tags of one name don't matter until one is named")
+        self.assertEqual(self.plan(lambda d: d["options"][0].update(set_tag="example-x"), fx)["problems"],
+                         ["options: LAN DNS: a tag it names is not on the router exactly once"])
+
+    def test_interfaces_the_collection_cannot_find_or_would_mistake(self):
+        def opt9(d):
+            d["dhcp_ranges"][LAN_POOL]["interface"] = {"opt9": {"value": "Gone", "selected": 1}}
+        self.assertIn("ranges: LAN pool: its interface is not an interface the collection can find", self.refused(opt9))
+        self.assertIn("interface lan: another interface's description is lan", self.refused(
+            lambda d: d["interface"]["wan"].update(value="lan")))
+        problems = self.plan(lambda d: d["ranges"][1].update(constructor="opt9"))["problems"]
+        self.assertEqual(problems, ["ranges: LAN pool: its constructor is not an interface the collection can find on "
+                                    "the router"])
+        problems = self.plan(lambda d: d["options"][1].update(interface="lan"))["problems"]
+        self.assertEqual(problems, [])
+
+    def test_the_plan_stops_a_state_that_would_stop_dhcp(self):
+        result = self.plan(lambda d: None)
+        self.assertEqual((result["changes"], result["problems"]), ([], []))
+        lan4, lan6, opt1 = ("IPv4 DHCP on interface lan", "IPv6 DHCP on interface lan", "IPv4 DHCP on interface opt1")
+        for change, problems in (
+                (lambda d: d["general"].update(enabled=False), ["turns dnsmasq off", lan4, lan6, opt1]),
+                (lambda d: d["general"].update(interfaces=["lan"]), [opt1]),
+                (lambda d: d["general"]["dhcp_disable_interfaces"].append("lan"), [lan4, lan6]),
+                (lambda d: d["general"].update(dhcp_default_fw_rules=False), ["automatic DHCP firewall rules off"]),
+                (lambda d: d["ranges"][0].update(interface="lan"), [opt1]),
+                (lambda d: d["ranges"][1].update(interface="opt1"), [lan4]),
+                (lambda d: d["ranges"][1].update(mode=["static"]), [lan4]),
+                (lambda d: d["ranges"][2].update(mode=["static"]), [lan6])):
+            with self.subTest(problems):
+                found = self.plan(change)["problems"]
+                self.assertEqual(len(found), len(problems), found)
+                for p, want in zip(found, problems):
+                    self.assertIn(want, p)
+        for change in (lambda d: d["ranges"].pop(0), lambda d: d["general"].update(interfaces=[]),
+                       lambda d: d["ranges"][1].update(end_addr="192.0.2.150"),
+                       lambda d: d["ranges"].append(dict(d["ranges"][1], description="LAN pool 2"))
+                       or d["ranges"][1].update(mode=["static"])):
+            self.assertEqual(self.plan(change)["problems"], [], "a range the state drops is never deleted")
+
+    def test_ranges_that_hand_out_no_addresses_do_not_count(self):
+        for mode in (["ra-only"], ["ra-stateless"], ["ra-names", "ra-only"]):
+            with self.subTest(mode):
+                problems = self.plan(lambda d: d["ranges"][2].update(ra_mode=mode))["problems"]
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("IPv6 DHCP on interface lan", problems[0])
+        self.assertEqual(self.plan(lambda d: d["ranges"][2].update(ra_mode=["ra-names", "slaac"]))["problems"], [])
+
+    def test_automatic_ranges_count_as_serving(self):
+        fx = self.raw(lambda d: d["dhcp_ranges"].update({"6c2f0a1e-0000-4000-8000-0000000000a1": dict(
+            d["dhcp_ranges"][V6_POOL], description="Automatic", interface={"opt1": {"value": "IoT", "selected": 1}},
+            is_automatic="1")}))
+        self.assertEqual(norm("dnsmasq", fx), example("dnsmasq"), "never exported")
+        problems = self.plan(lambda d: d["general"].update(interfaces=["lan"]), fx)["problems"]
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("IPv4 DHCP on interface opt1", problems[0])
+        self.assertIn("IPv6 DHCP on interface opt1", problems[1])
+
+    def test_the_plan_runs_the_export_checks_on_the_router(self):
+        for change, message in (
+                (lambda d: d["dhcp_options"][LAN_DNS].update(value="007"), "options[0]: the collection would read a "
+                                                                            "number"),
+                (lambda d: d["dhcp_ranges"][LAN_POOL].update(prefix_len="64"), "prefix_len is set on an IPv4 range"),
+                (lambda d: d["dhcp_ranges"][LAN_POOL].update(lease_time=""), "lease_time is blank on the router")):
+            with self.subTest(message):
+                doc = example("dnsmasq")
+                doc["options"][0]["value"] = "7"
+                with mock.patch.object(state, "fetch_area", return_value=self.raw(change)):
+                    code, _, err = quiet(state.plan, "dnsmasq", doc)
+                self.assertNotEqual(code, 0)
+                self.assertIn("the router fails the export's checks", err)
+                self.assertIn(message, err)
+                self.assertNotIn("007", err)
+
+    def test_a_tag_named_after_another_tags_uuid_is_refused(self):
+        tag = "6c2f0a1e-0000-4000-8000-0000000000f1"
+        for order in (lambda t: t, lambda t: dict(reversed(list(t.items())))):
+            with self.subTest(order):
+                def rename(d):
+                    d["dhcp_tags"][tag]["tag"] = GUEST_TAG
+                    d["dhcp_tags"] = order(d["dhcp_tags"])
+                self.assertIn(f"options entry {TAGGED_DNS}: a tag it selects", self.refused(rename))
+        problems = self.plan(lambda d: d["options"][0].update(set_tag=GUEST_TAG))["problems"]
+        self.assertIn("options: LAN DNS: a tag it names is another tag's UUID, and the collection matches either; "
+                      "rename the tag in the UI", problems)
+        self.assertIn("not a list of named tags", self.refused(
+            lambda d: d["dhcp_tags"].update({"example-tag": {"tag": "x"}})))
+
+    def test_empty_lists_for_one_choice_selections_are_refused(self):
+        for change, message in ((lambda d: d["dhcp_ranges"][LAN_POOL].update(set_tag=[]), "empty list for set_tag"),
+                                (lambda d: d["dhcp_options"][LAN_DNS].update(type=[]), "empty list for type"),
+                                (lambda d: d.update(add_mac=[]), "empty list for add_mac")):
+            with self.subTest(message):
+                self.assertIn(message, self.refused(change))
+        self.assertEqual(norm("dnsmasq", self.raw(lambda d: d["dhcp_ranges"][LAN_POOL].update(mode=[])))["ranges"][1]
+                         ["mode"], [], "a list field may be empty")
+
+    def test_mode_lists_hold_only_known_choices_once(self):
+        for field, bad in (("ra_mode", ["ra-only,ra-names"]), ("ra_mode", ["slaac", "slaac"]), ("ra_mode", [""]),
+                           ("ra_mode", ["ra-only\nslaac"]), ("mode", ["static,x"]), ("mode", ["other"])):
+            with self.subTest(bad):
+                doc = example("dnsmasq")
+                doc["ranges"][2][field] = bad
+                self.assertTrue(any(f"{field} has a choice the module doesn't know" in e
+                                    for e in state.validate("dnsmasq", doc, ENV)), bad)
+        fx = self.raw(lambda d: d["dhcp_ranges"][V6_POOL]["ra_mode"].update(
+            {"ra-only,ra-names": {"value": "x", "selected": 1}}))
+        self.assertIn("ra_mode has a choice", quiet(state.check, "dnsmasq", norm("dnsmasq", fx))[2])
+
+    def test_numbers_below_zero_are_refused(self):
+        for name, n, field in (("ranges", 1, "lease_time"), ("ranges", 1, "ra_mtu"), ("ranges", 2, "ra_interval"),
+                               ("ranges", 2, "ra_router_lifetime"), ("options", 0, "option"),
+                               ("options", 1, "option6")):
+            with self.subTest(field):
+                doc = example("dnsmasq")
+                doc[name][n][field] = -1
+                self.assertTrue(any("must each be 0 or more" in e for e in state.validate("dnsmasq", doc, ENV)))
+
+    def test_a_dotted_key_cannot_stand_in_for_a_nested_dhcp_field(self):
+        self.assertIn("is not one settings object", self.refused(
+            lambda d: d.update({"dhcp.domain": d["dhcp"].pop("domain")})))
+        self.assertIn("is not one settings object", self.refused(lambda d: d.update({"dhcp.domain": "x"})))
+
+    def test_an_option_may_not_list_a_tag_twice(self):
+        doc = example("dnsmasq")
+        doc["options"][1]["tag"] = ["example-tag", "example-tag"]
+        self.assertIn("options[1]: tag names a tag twice, and the module would stop", state.validate("dnsmasq", doc, ENV))
+
+    def test_one_choice_selections_with_several_chosen_are_refused(self):
+        def both(field, keys):
+            return lambda m: [m[field][k].update(selected=1) for k in keys]
+        for change, message in (
+                (lambda d: both("interface", ("lan", "opt1"))(d["dhcp_ranges"][LAN_POOL]),
+                 f"ranges entry {LAN_POOL} selects more than one interface"),
+                (lambda d: both("domain_type", ("interface", "range"))(d["dhcp_ranges"][LAN_POOL]),
+                 "selects more than one domain_type"),
+                (lambda d: both("option", ("6", "15"))(d["dhcp_options"][LAN_DNS]),
+                 f"options entry {LAN_DNS} selects more than one option"),
+                (lambda d: both("set_tag", ("", GUEST_TAG))(d["dhcp_options"][LAN_DNS]), "more than one set_tag"),
+                (lambda d: both("add_mac", ("", "text"))(d), "general entry settings selects more than one add_mac")):
+            with self.subTest(message):
+                self.assertIn(message, self.refused(change))
+        tags = self.raw(lambda d: d["dhcp_options"][LAN_DNS]["tag"][GUEST_TAG].update(selected=1)
+                        or d["dhcp_options"][LAN_DNS]["tag"]["6c2f0a1e-0000-4000-8000-0000000000f1"].update(selected=1))
+        self.assertEqual(norm("dnsmasq", tags)["options"][0]["tag"], ["example-guest", "example-tag"],
+                         "tags are a list: several are fine")
+
+    def test_listed_interfaces_must_be_on_the_router(self):
+        for field in ("interfaces", "dhcp_disable_interfaces"):
+            with self.subTest(field):
+                problems = self.plan(lambda d: d["general"][field].append("opt9"))["problems"]
+                self.assertIn(f"general: {field} names an interface that is not on the router", problems)
+                for bad in ([""], [" "], ["wan", "wan"]):
+                    doc = example("dnsmasq")
+                    doc["general"][field] = bad
+                    self.assertIn(f"general: {field} has a blank or repeated interface",
+                                  state.validate("dnsmasq", doc, ENV))
+        self.assertIn("interfaces names an interface that is not on the router", self.refused(
+            lambda d: d["dhcp"]["no_interface"].update(opt9={"value": "Gone", "selected": 1})))
+
+    def test_general_numbers_below_the_collection_minimum_are_refused(self):
+        for field in state.DNSMASQ_GENERAL_NUMBERS:
+            with self.subTest(field):
+                doc = example("dnsmasq")
+                doc["general"][field] = -1
+                self.assertTrue(any("must each be 0 or more" in e for e in state.validate("dnsmasq", doc, ENV)))
+        doc = example("dnsmasq")
+        doc["general"].update(port=0, cache_size=0, dhcp_reply_delay=0)
+        self.assertEqual(state.validate("dnsmasq", doc, ENV), [])
+
+    def test_live_descriptions_the_collection_would_read_otherwise_are_refused(self):
+        for value in ("007", " ", "", "\t"):
+            with self.subTest(repr(value)):
+                err = self.refused(lambda d: d["dhcp_options"][LAN_DNS].update(description=value))
+                self.assertIn(f"options entry {LAN_DNS} has a blank description, or one the collection", err)
+                fx = self.raw(lambda d: d["dhcp_ranges"][IOT_POOL].update(description=value))
+                with mock.patch.object(state, "fetch_area", return_value=fx):
+                    code, _, err = quiet(state.plan, "dnsmasq", example("dnsmasq"))
+                self.assertNotEqual(code, 0, "the plan stops too")
+                self.assertIn(f"ranges entry {IOT_POOL} has a blank description", err)
+        doc = example("dnsmasq")
+        doc["ranges"][0]["description"] = "  "
+        self.assertTrue(any("blank description" in e for e in state.validate("dnsmasq", doc, ENV)))
+        for bad in (dict(set_tag=" "), dict(tag=[" "])):
+            doc = example("dnsmasq")
+            doc["options"][1].update(bad)
+            self.assertTrue(any("a tag name is blank" in e for e in state.validate("dnsmasq", doc, ENV)), bad)
+        self.assertIn("a tag it selects is not on the router, has no name", self.refused(
+            lambda d: d["dhcp_tags"][GUEST_TAG].update(tag="  ")))
+
+    def test_automatic_entries_are_searched_too(self):
+        auto = lambda desc: lambda d: d["dhcp_ranges"].update({"6c2f0a1e-0000-4000-8000-0000000000a1": dict(
+            d["dhcp_ranges"][LAN_POOL], description=desc, is_automatic="1")})
+        self.assertEqual(norm("dnsmasq", self.raw(auto("Automatic"))), example("dnsmasq"), "never exported")
+        self.assertIn("ranges: LAN pool: an automatic entry on the router has this description",
+                      self.refused(auto("LAN pool")))
+        problems = self.plan(lambda d: d["ranges"].append(dict(d["ranges"][1], description="7")),
+                             self.raw(auto("007")))["problems"]
+        self.assertEqual(problems, ["ranges: 7: an automatic entry on the router has this description, and the "
+                                    "collection could change that one; the state must not name it"])
+        self.assertIn("has digits the collection can't read", self.refused(auto("\u00b2")))
+        self.assertIn("has no nosync", self.refused(lambda d: auto("Automatic")(d) or d["dhcp_ranges"][
+            "6c2f0a1e-0000-4000-8000-0000000000a1"].pop("nosync")))
+
+
 class Export(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -850,6 +1197,17 @@ class Export(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertNotIn("FAKE-TOKEN", out + err)
         self.assertEqual(self.calls, [])
+
+    def test_dnsmasq_exports_into_the_encrypted_file_only(self):
+        sealed = {}
+        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
+                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+            code, out, err = self.run_tool("export", "dnsmasq")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(sealed["dnsmasq.sops.yaml"]), example("dnsmasq"))
+        self.assertIn("3 ranges, 2 options", err)
+        self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "dnsmasq", "--stdout")[2])
+        self.assertEqual({(m, u) for m, u, _ in self.calls}, {("GET", "https://fw.example.lan:443/api/dnsmasq/settings/get")})
 
     def test_wireguard_keys_never_reach_stdout(self):
         for argv in (("export", "wireguard", "--stdout"), ("export", "wireguard", "--with-keys", "--stdout")):
@@ -1185,7 +1543,7 @@ class Invariants(unittest.TestCase):
     def test_apply_needs_an_area_and_a_wireguard_confirmation(self):
         text = (OPN / "apply.yml").read_text()
         self.assertIn("opnsense_area in opnsense_areas", text)
-        self.assertIn("opnsense_area not in ['wireguard', 'monit'] or opnsense_wireguard_confirmed", text)
+        self.assertIn("opnsense_area not in ['wireguard', 'monit', 'dnsmasq'] or opnsense_wireguard_confirmed", text)
 
     @unittest.skipIf(yaml is None, "needs PyYAML")
     def test_playbook_structure(self):
