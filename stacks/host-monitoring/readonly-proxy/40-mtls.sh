@@ -1,7 +1,10 @@
 #!/bin/sh
 # Turns each mTLS part on only while nginx can use its certificate files: they must never stop 9091.
 # Runs at container start, and as `40-mtls.sh reload` from the host after the files change.
+# `40-mtls.sh check` fails while a part should be on and is not.
 set -eu
+exec 9>/run/40-mtls.lock
+flock 9
 src=/etc/nginx/gateway
 conf=/etc/nginx/conf.d/mtls.conf
 mkdir -p /etc/nginx/upstream
@@ -10,6 +13,8 @@ listener() { if [ "$1" = mtls ]; then cp "$src/mtls.conf" "$conf"; else rm -f "$
 coverage() { cp "$src/coverage-$1.conf" /etc/nginx/upstream/coverage.conf; }
 # `nginx -t` does not notice a taken port, and nginx started on one exits. 24E3 = 9443, 0A = listening.
 taken() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -qE ':24E3 [0-9A-F]+:0000 0A'; }
+
+if [ "${1:-}" = check ]; then [ ! -e /etc/nginx/pki/tls.crt ] || [ -e "$conf" ]; exit; fi
 
 reload=false; [ "${1:-}" != reload ] || reload=true
 ours=false; if $reload && [ -e "$conf" ]; then ours=true; fi # nginx itself holds 9443
