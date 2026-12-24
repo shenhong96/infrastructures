@@ -50,14 +50,19 @@ services:
     restart: unless-stopped
     environment:
       HOMEPAGE_ROUTE: "off" # "on" opens /homepage/* (troubleshooting only), then back to "off"
+      COVERAGE_MTLS: "off" # "on" only after the steps in ansible/roles/pki_identity/README.md
     volumes:
       - ./readonly-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./readonly-proxy/05-diag-wake-group.sh:/docker-entrypoint.d/05-diag-wake-group.sh:ro
       - ./readonly-proxy/gateway.conf:/etc/nginx/gateway/gateway.conf:ro
       - ./readonly-proxy/mtls.conf:/etc/nginx/gateway/mtls.conf:ro
+      - ./readonly-proxy/upstream-mtls.conf:/etc/nginx/gateway/upstream-mtls.conf:ro
+      - ./readonly-proxy/coverage-plain.conf:/etc/nginx/gateway/coverage-plain.conf:ro
+      - ./readonly-proxy/coverage-mtls.conf:/etc/nginx/gateway/coverage-mtls.conf:ro
       - ./readonly-proxy/40-mtls.sh:/docker-entrypoint.d/40-mtls.sh:ro
-      # The folder, not its files: a renewal replaces them. Empty until roles/pki_identity is on.
+      # The folders, not their files: a renewal replaces them. Empty until roles/pki_identity is on.
       - /etc/pki-identity/gateway:/etc/nginx/pki:ro
+      - /etc/pki-identity/gateway-client:/etc/nginx/pki-client:ro
       - proxylog:/var/log/proxy
       # Read-only: connecting to the wake socket works, replacing it does not.
       - /run/diag-wake:/run/diag-wake:ro

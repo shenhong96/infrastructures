@@ -34,9 +34,10 @@ scrutiny-collector = [
   "network_mode is not allowed", "network_mode: host",
 ]
 # AppArmor 4 blocks nginx's worker socketpair; /run/diag-wake is the read-only socket to diag;
-# /etc/pki-identity/gateway holds only its own certificate and key, read-only.
+# the two /etc/pki-identity folders hold only its own certificates and keys, read-only.
 hermes-homelab-gateway = [
   "security_opt: apparmor=unconfined", "mount: /run/diag-wake", "mount: /etc/pki-identity/gateway",
+  "mount: /etc/pki-identity/gateway-client",
   "network_mode is not allowed", "network_mode: host",
 ]
 node-exporter = ["mount: /proc", "mount: /sys", "mount: /", "network_mode is not allowed", "network_mode: host"]

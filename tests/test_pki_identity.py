@@ -32,10 +32,10 @@ esac
 """
 
 
-def readme_identity():
-    """The gateway's entry, from the README the owner follows."""
-    block = re.search(r"^( *)pki_identity_list:\n(?:\1 .*\n)+", (ROLE / "README.md").read_text(), re.M).group(0)
-    return yaml.safe_load(block)["pki_identity_list"][0]
+def readme_identity(name="gateway"):
+    """An identity's entry, from the README the owner follows."""
+    entry = re.search(rf"^( *)- name: {name}\n(?:\1  .*\n)+", (ROLE / "README.md").read_text(), re.M).group(0)
+    return yaml.safe_load(entry)[0]
 
 
 def render_conf(item, ca_url):
@@ -136,11 +136,13 @@ class Role(unittest.TestCase):
             for f in (ROOT / "ansible").glob("*_vars/*/main.yml"):
                 self.assertNotIn("pki_identity_list", f.read_text(), f)
 
-    def test_the_gateway_identity_matches_the_stack(self):
-        item = readme_identity()
-        self.assertEqual((item["name"], item["cn"]), ("gateway", "gateway.mtls.home.arpa"))
-        script = item["reload"].split()[3]
-        self.assertIn(f"/40-mtls.sh:{script}:ro", (STACK / "compose.yaml").read_text())
+    def test_the_gateway_identities_match_the_stack(self):
+        compose = (STACK / "compose.yaml").read_text()
+        for name, cn in (("gateway", "gateway.mtls.home.arpa"), ("gateway-client", "gateway.client.home.arpa")):
+            item = readme_identity(name)
+            self.assertEqual(item["cn"], cn)
+            self.assertIn(f"- /etc/pki-identity/{name}:/etc/nginx/", compose)
+            self.assertIn(f"/40-mtls.sh:{item['reload'].split()[3]}:ro", compose)
         self.assertTrue(os.access(STACK / "readonly-proxy/40-mtls.sh", os.X_OK))
 
     def test_step_cli_is_the_ca_roles_package(self):

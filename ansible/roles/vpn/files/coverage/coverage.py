@@ -25,6 +25,8 @@ FILES_PER_RUN = 6            # .torrent fetches per run, all sites together
 FILES_SITE_DAY = 2           # .torrent fetches per site per 24 h
 FILE_RETRY = 7 * 86400
 CONFIG = "/root/coverage/config.json"   # private values, written by Ansible: never put them in the repo
+MTLS = Path("/etc/pki-identity/coverage")   # roles/pki_identity renews these files
+MTLS_CLIENT = "gateway.client.home.arpa"
 
 def config():
     try:
@@ -1516,6 +1518,34 @@ def api_write(path, body):
         c.commit()
         return out
 
+def mtls_server(address, handler, allow):
+    """The same API over TLS, for a caller holding a certificate of the private CA (docs/pki.md)."""
+    import ssl
+    from http.server import ThreadingHTTPServer
+
+    class S(ThreadingHTTPServer):
+        def verify_request(self, request, client_address):
+            return client_address[0] in allow
+
+        def finish_request(self, request, client_address):   # in the connection's own thread
+            request.settimeout(10)
+            # A new context each time: a renewed certificate needs no reload, and no session is resumed.
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            tls.verify_mode = ssl.CERT_REQUIRED
+            tls.load_verify_locations(MTLS / "root_ca.crt")
+            tls.load_cert_chain(MTLS / "tls.crt", MTLS / "tls.key")
+            with tls.wrap_socket(request, server_side=True) as conn:
+                # The CA also signs other machines.
+                if conn.getpeercert()["subject"] != ((("commonName", MTLS_CLIENT),),):
+                    raise PermissionError("client certificate of another machine")
+                handler(conn, client_address, self)
+
+        def handle_error(self, request, client_address):
+            print("mtls", client_address[0], repr(sys.exc_info()[1]), file=sys.stderr, flush=True)
+
+    return S(address, handler)
+
 def cmd_serve(a, _c):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     allow = set(a.allow)
@@ -1572,6 +1602,11 @@ def cmd_serve(a, _c):
         def log_message(self, fmt, *args):
             pass
 
+    if a.mtls_port:
+        try:
+            threading.Thread(target=mtls_server((a.bind, a.mtls_port), H, allow).serve_forever, daemon=True).start()
+        except OSError as e:   # never at the cost of the plain port
+            print("mtls port not opened:", e, file=sys.stderr, flush=True)
     ThreadingHTTPServer((a.bind, a.port), H).serve_forever()
 
 def _selftest_limits():
@@ -2253,6 +2288,7 @@ def main():
         cf = config()
         a.bind, a.port = a.bind or cf.get("bind"), a.port or cf.get("port")
         a.allow = a.allow or cf.get("allow", [])
+        a.mtls_port = cf.get("mtls_port")
         if not (a.bind and a.port and a.allow):   # fail closed: never listen open by accident
             p.error(f"serve needs bind, port and allow (flags or {CONFIG})")
         db().close()            # make sure the schema exists before read-only opens

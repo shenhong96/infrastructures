@@ -612,7 +612,7 @@ class ManualImportWorkflow(unittest.TestCase):
             pass
         with patch("http.server.ThreadingHTTPServer", side_effect=server_factory), patch.object(coverage, "import_collect", slow):
             thread = threading.Thread(target=coverage.cmd_serve, args=(SimpleNamespace(
-                bind="127.0.0.1", port=0, allow=["127.0.0.1"]), None), daemon=True)
+                bind="127.0.0.1", port=0, mtls_port=0, allow=["127.0.0.1"]), None), daemon=True)
             thread.start()
             try:
                 deadline = time.monotonic() + 3

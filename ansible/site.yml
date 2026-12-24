@@ -95,7 +95,7 @@
 
 # Laptop only (gate LAPTOP_TAGS). Does nothing on a host with an empty pki_identity_list.
 - name: Certificates for mTLS
-  hosts: proxmox
+  hosts: proxmox:vpn
   tags: pki_identity
   gather_facts: false
   roles:

@@ -44,7 +44,37 @@ Needs: the root ceremony done, step-ca running, and the `host-monitoring` stack 
 
 On 9443 only the certificate says who is calling: the router rewrites Hermes' source address.
 
-## Roll back
+## Switch on: the gateway to coverage
+
+Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795; port 8796 is the same API for the certificate `gateway.client.home.arpa` only, from the same allowed addresses.
+
+1. Key pairs for the provisioners `coverage` (in `pki_server_provisioners`, name `coverage.mtls.home.arpa`) and `gateway-client` (in `pki_client_provisioners`, name `gateway.client.home.arpa`). Private halves: `pki_identity_jwks.coverage` in `ansible/host_vars/vpn/secrets.sops.yml`, `pki_identity_jwks.gateway-client` in `ansible/host_vars/proxmox/secrets.sops.yml`.
+2. A new file `ansible/host_vars/vpn/main.yml`. Coverage reads its certificate for every connection, so there is nothing to reload:
+
+   ```yaml
+   vpn_coverage_mtls_port: 8796
+   pki_identity_list:
+     - name: coverage
+       cn: coverage.mtls.home.arpa
+       reload: "true"
+   ```
+
+3. Add to the list in `ansible/host_vars/proxmox/main.yml`:
+
+   ```yaml
+     - name: gateway-client
+       cn: gateway.client.home.arpa
+       reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
+   ```
+
+4. Run `--tags pki_identity`, then `--tags vpn`.
+5. Set `COVERAGE_MTLS: "on"` in `stacks/host-monitoring/compose.yaml` and merge. Check: `docker exec hermes-homelab-gateway cat /etc/nginx/upstream/coverage.conf` names port 8796, and `/coverage/` paths answer.
+
+The gateway falls back to 8795 only when it starts or reloads with no usable certificate of its own; its log says so. If coverage's certificate is wrong or expired, `/coverage/` answers 502 and nothing else is affected. `journalctl -u episode-coverage-api` names the reason for a refused caller.
+
+Back: `COVERAGE_MTLS: "off"`, merge. Then `vpn_coverage_mtls_port: 0` and `--tags vpn` close 8796.
+
+## Roll back the Hermes port
 
 Point the caller back at 9091 first. Then, on the host:
 
@@ -58,4 +88,4 @@ Empty `pki_identity_list` too, or the next run turns it on again.
 
 ## Tests
 
-`tests/test_pki_identity.py` runs everywhere. `tests/mtls_gateway_lab.py` runs the script against a real step-ca and the real nginx config in Docker: run it after a change to either, and before a step-cli upgrade.
+`tests/test_pki_identity.py` and `tests/test_coverage_mtls.py` run everywhere. `tests/mtls_gateway_lab.py` runs the script, the real nginx config and the real coverage API against a real step-ca in Docker: run it after a change to any of them, and before a step-cli upgrade.

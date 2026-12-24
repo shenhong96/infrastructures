@@ -1,5 +1,5 @@
 """The gateway's two listeners and roles/pki_identity's script, for real: nginx with the stack's own files
-and mounts, a throwaway step-ca, and a Debian "host" that issues, renews and reloads.
+and mounts, the real coverage API behind it, a throwaway step-ca, and a Debian "host" that issues, renews and reloads.
 Needs Docker and PyYAML: python3 tests/mtls_gateway_lab.py"""
 import json
 import re
@@ -11,14 +11,14 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_pki_identity import ROLE, STACK, readme_identity, render_conf  # noqa: E402
+from test_pki_identity import ROLE, ROOT, STACK, readme_identity, render_conf  # noqa: E402
 
 STEP = "smallstep/step-ca:0.30.2"
-POD, HOST, NGINX, CA = "mtlsgw-pod", "mtlsgw-host", "mtlsgw-nginx", "mtlsgw-ca"  # all share the pod's network
+POD, HOST, NGINX, CA, COVERAGE = "mtlsgw-pod", "mtlsgw-host", "mtlsgw-nginx", "mtlsgw-ca", "mtlsgw-coverage"  # all share the pod's network
 VOLUMES = {"pki": "mtlsgw-pki", "lab": "mtlsgw-lab", "wake": "mtlsgw-wake", "log": "mtlsgw-log"}
 SERVER, CALLER, CANARY = "gateway.mtls.home.arpa", "hermes.client.home.arpa", "s3cretcanary"
 
-# Every address nginx proxies to, answering with the path it was asked for.
+# Every address nginx proxies to except coverage, answering with the path it was asked for.
 UPSTREAM = """
 import os, socket, socketserver, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,7 +30,7 @@ class H(BaseHTTPRequestHandler):
     def address_string(self): return "-"
     def log_message(self, *a): pass
 class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
-for port in (9090, 3110, 8795, 7777):
+for port in (9090, 3110, 7777):
     threading.Thread(target=ThreadingHTTPServer(("", port), H).serve_forever).start()
 if os.path.exists("/wake/diag.sock"): os.unlink("/wake/diag.sock")
 u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever()
@@ -39,11 +39,12 @@ u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever
 LEAF = """{"subject": {"commonName": "%s"}, "dnsNames": ["%s"], "keyUsage": ["digitalSignature"], "extKeyUsage": ["%s"]}"""
 
 SETUP = r"""
-mkdir -p /etc/pki-identity/gateway /etc/pki-identity/alertmanager; cd /lab
+ids="gateway alertmanager gateway-client coverage"; cd /lab
 step certificate create Root root.crt root.key --profile root-ca --no-password --insecure
 step certificate create Int int.crt int.key --profile intermediate-ca --ca root.crt --ca-key root.key --no-password --insecure
 step certificate create Other other.crt other.key --profile root-ca --no-password --insecure
-for n in gateway alertmanager; do
+for n in $ids; do
+  mkdir -p /etc/pki-identity/$n
   step crypto jwk create $n.pub $n.jwk --kty EC --crv P-256 --use sig --no-password --insecure
   cp $n.jwk /etc/pki-identity/; cp root.crt /etc/pki-identity/$n/root_ca.crt
 done
@@ -128,18 +129,18 @@ def until(what, probe):
     sys.exit(f"{what} never came up")
 
 
-def start_nginx():
+def start_nginx(**env):
     svc = yaml.safe_load((STACK / "compose.yaml").read_text())["services"]["hermes-homelab-gateway"]
     named = {"/run/diag-wake": VOLUMES["wake"], "proxylog": VOLUMES["log"]}
     mounts = []
     for v in svc["volumes"]:
         src, dst, *ro = v.split(":")
-        if src == "/etc/pki-identity/gateway":
-            mounts += ["--mount", f"type=volume,src={VOLUMES['pki']},dst={dst},volume-subpath=gateway,readonly"]
+        if src.startswith("/etc/pki-identity/"):
+            mounts += ["--mount", f"type=volume,src={VOLUMES['pki']},dst={dst},volume-subpath={src.split('/')[3]},readonly"]
         else:
             src = str(STACK / src) if src.startswith("./") else named[src]
             mounts += ["-v", ":".join([src, dst, *ro])]
-    env = [a for k, v in svc["environment"].items() for a in ("-e", f"{k}={v}")]
+    env = [a for k, v in {**svc["environment"], **env}.items() for a in ("-e", f"{k}={v}")]
     docker("run", "-d", "--name", NGINX, "--network", f"container:{POD}", *mounts, *env, svc["image"])
 
 
@@ -174,16 +175,23 @@ COPY --from={STEP} /usr/local/bin/step /usr/local/bin/step
         "root": "/lab/root.crt", "crt": "/lab/int.crt", "key": "/lab/int.key", "address": ":9000", "dnsNames": ["127.0.0.1"],
         "db": {"type": "badgerv2", "dataSource": "/tmp/db"},
         "authority": {"provisioners": [provisioner("gateway", SERVER, 'serverAuth", "clientAuth'),
-                                       provisioner("alertmanager", "alertmanager.client.home.arpa", "clientAuth")]}}))
+                                       provisioner("alertmanager", "alertmanager.client.home.arpa", "clientAuth"),
+                                       provisioner("gateway-client", "gateway.client.home.arpa", "clientAuth"),
+                                       provisioner("coverage", "coverage.mtls.home.arpa", 'serverAuth", "clientAuth')]}}))
     docker("run", "-d", "--name", CA, "-u", "0", "--network", f"container:{POD}", "-v", f"{VOLUMES['lab']}:/lab",
            "--entrypoint", "step-ca", STEP, "/lab/ca.json")
     until("step-ca", lambda: host("step ca health --ca-url https://127.0.0.1:9000 --root /lab/root.crt", check=False).returncode == 0)
 
-    gateway = readme_identity()
-    gateway["reload"] = gateway["reload"].replace("hermes-homelab-gateway", NGINX)
+    write("/lab/config.json", json.dumps({"bind": "192.168.9.156", "port": 8795, "mtls_port": 8796, "allow": ["192.168.9.156"]}))
+    docker("run", "-d", "--name", COVERAGE, "--network", f"container:{POD}", "-v", f"{VOLUMES['pki']}:/etc/pki-identity:ro",
+           "-v", f"{VOLUMES['lab']}:/lab:ro", "-v", f"{ROOT / 'ansible/roles/vpn/files/coverage'}:/src:ro", "python:3.13-alpine", "sh", "-c",
+           "mkdir /root/coverage; cp /src/*.py /lab/config.json /root/coverage; exec python3 /root/coverage/coverage.py serve")
+    readme = [readme_identity(n) for n in ("gateway", "gateway-client", "coverage")]
+    for identity in readme:
+        identity["reload"] = identity["reload"].replace("hermes-homelab-gateway", NGINX)
     client = {"name": "alertmanager", "cn": "alertmanager.client.home.arpa", "owner": "nobody", "group": "nogroup", "mode": "0400",
               "reload": "echo reloaded >> /lab/reloads"}
-    for identity in (gateway, client):
+    for identity in (*readme, client):
         write(f"/etc/pki-identity/{identity['name']}.conf", render_conf(identity, "https://127.0.0.1:9000"))
 
 
@@ -333,6 +341,50 @@ def lab():
         (run("alertmanager").returncode != 0, host("ls /etc/pki-identity/alertmanager").stdout))
     say("no leftovers", "", host("ls -A /etc/pki-identity | grep '^\\.' || true").stdout)
 
+    print("-- the gateway to coverage")
+    plain_answer = plain("/coverage/shows")
+    say("plain, by default", re.compile("^200 .*ok.*true"), plain_answer)
+
+    def upstream():
+        return host(f"docker exec {NGINX} cat /etc/nginx/upstream/coverage.conf").stdout.strip().split("proxy_pass ")[-1]
+
+    def answers(path="/coverage/shows"):
+        return plain(path)[:3], mtls(path)[:3]
+
+    def switch(**env):
+        docker("rm", "-f", NGINX)
+        start_nginx(**env)
+        up9091()
+
+    switch(COVERAGE_MTLS="on")
+    say("on, no certificate: starts, stays plain", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
+    say("  and says so", True, "coverage stays plain" in docker("logs", NGINX).stderr)
+    started = docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout
+    say("certificate minted: goes TLS without a restart", (0, "https://192.168.9.156:8796;", started),
+        (run("gateway-client").returncode, upstream(), docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout))
+    say("coverage has none yet: 502, the rest works", (("502", "502"), ("200", "200")), (answers(), answers("/api/v1/query")))
+    say("coverage's minted: answers at once", (0, plain_answer, ("200", "200")), (run("coverage").returncode, plain("/coverage/shows"), answers()))
+    say("a write gets through too", re.compile("^400 .*ok.*false"), plain("/coverage/watch", "-d", "{}"))
+
+    def impostor(cn="coverage.mtls.home.arpa", **kw):
+        leaf("impostor", cn, usage='serverAuth", "clientAuth', **kw)
+        host("cp /lab/impostor.crt /etc/pki-identity/coverage/tls.crt; cp /lab/impostor.key /etc/pki-identity/coverage/tls.key")
+        return answers()
+
+    # nginx logs no reason, so each refusal below differs from this one in a single thing.
+    say("same CA and name by hand: accepted", ("200", "200"), impostor())
+    say("server with another name", ("502", "502"), impostor("gateway.mtls.home.arpa"))
+    say("server from another CA", ("502", "502"), impostor(ca="other"))
+    say("server expired", ("502", "502"), impostor(life="--not-before -48h --not-after -24h"))
+    say("script repairs it, no restart", (0, ("200", "200")), (run("coverage").returncode, answers()))
+    host("cp /etc/pki-identity/gateway-client/tls.key /lab/keep; cp /lab/hermes.key /etc/pki-identity/gateway-client/tls.key")
+    docker("restart", NGINX)
+    up9091()
+    say("bad client files at start: plain, 9443 up", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
+    host("cp /lab/keep /etc/pki-identity/gateway-client/tls.key")
+    switch()
+    say("switched off: plain", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
+
     print("-- roll back")
     host("rm /etc/pki-identity/gateway/tls.* /etc/pki-identity/gateway.*")
     host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
@@ -342,7 +394,7 @@ def lab():
 
 
 def cleanup():
-    docker("rm", "-f", NGINX, CA, HOST, POD, check=False)
+    docker("rm", "-f", NGINX, CA, COVERAGE, HOST, POD, check=False)
     docker("volume", "rm", "-f", *VOLUMES.values(), check=False)
     docker("rmi", "-f", "mtlsgw-img", check=False)
 
