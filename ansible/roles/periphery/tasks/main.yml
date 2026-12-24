@@ -68,6 +68,46 @@
     - komodo-decrypt-files
     - komodo-redact-config
 
+- name: Login at OpenBao for the stacks' secrets (the owner places secret_id)
+  when: periphery_openbao_login is defined
+  block:
+    - name: The tools the fetch helper needs
+      ansible.builtin.apt:
+        name: [curl, jq]
+        state: present
+
+    - name: OpenBao client folder
+      ansible.builtin.file:
+        path: /etc/openbao-client
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: OpenBao CA
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../openbao/files/ca.crt"
+        dest: /etc/openbao-client/ca.crt
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: OpenBao login name
+      ansible.builtin.copy:
+        content: "{{ periphery_openbao_login }}\n"
+        dest: /etc/openbao-client/role_id
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Fetch helper
+      ansible.builtin.copy:
+        src: komodo-fetch-env
+        dest: /usr/local/sbin/komodo-fetch-env
+        owner: root
+        group: root
+        mode: "0755"
+
 - name: Config
   ansible.builtin.template:
     src: periphery.config.toml.j2

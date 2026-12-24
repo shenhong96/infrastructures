@@ -16,3 +16,5 @@ role() { # name, address
   bao write "auth/approle/role/$1/role-id" role_id="$1"
 }
 role snapshot 192.168.9.152/32
+role stacks-apps 192.168.9.151/32
+role stacks-nextcloud 192.168.9.157/32
