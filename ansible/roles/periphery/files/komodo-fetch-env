@@ -1,0 +1,52 @@
+#!/bin/bash
+# komodo-fetch-env NAME.bao: writes NAME.env from OpenBao, or fails and leaves the old one.
+# NAME.bao: "<kv path> <version>", then one variable name per line. Never prints a value: Komodo logs this output.
+set -euo pipefail
+umask 077
+export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C
+bao=https://192.168.9.164:8200 etc=/etc/openbao-client
+fail() { echo "komodo-fetch-env: $*" >&2; exit 1; }
+
+[ "$#" = 1 ] && [[ "$1" =~ ^[A-Za-z0-9_-]+\.bao$ ]] || fail "name one .bao file of this folder"
+src=$1 dst=${1%.bao}.env stamp=.${1%.bao}.stamp
+[ -f "$src" ] && [ ! -L "$src" ] || fail "$src is missing"
+machine=$(sed -n '1s/^stacks-//p' "$etc/role_id")
+[ -n "$machine" ] || fail "this machine has no login"
+
+read -r path version extra < "$src" || fail "$src is empty"
+[[ "$path" =~ ^home/stacks/"$machine"/[a-z0-9-]+$ ]] || fail "the path is not one of this machine's"
+[[ "$version" =~ ^[1-9][0-9]*$ ]] && [ -z "$extra" ] || fail "no version number"
+names=()
+while read -r name; do
+  [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "bad variable name in $src"
+  names+=("$name")
+done < <(tail -n +2 "$src")
+[ "${#names[@]}" -gt 0 ] || fail "$src names no variable"
+
+if [ -f "$dst" ] && [ -f "$stamp" ] && [ "$(cat "$src" "$dst" | sha256sum)" = "$(cat "$stamp")" ]; then
+  echo "$dst already holds version $version"
+  exit 0
+fi
+
+work=$(mktemp -d ./.fetch.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+api() { curl -fsS --cacert "$etc/ca.crt" --connect-timeout 5 --max-time 20 "$@"; }
+jq -n --rawfile r "$etc/role_id" --rawfile s "$etc/secret_id" \
+  '{role_id: ($r | rtrimstr("\n")), secret_id: ($s | rtrimstr("\n"))}' |
+  api -d @- "$bao/v1/auth/approle/login" |
+  jq -er '"X-Vault-Token: " + .auth.client_token' > "$work/token" || fail "cannot log in to OpenBao"
+api -H @"$work/token" "$bao/v1/kv/data/$path?version=$version" > "$work/answer" || fail "cannot read version $version"
+# Single quotes keep Compose from expanding a value, so one that could end them early is refused.
+jq -er --argjson v "$version" '
+  .data | select(.metadata.version == $v) | .data
+  | select((keys_unsorted | sort) == ($ARGS.positional | sort))
+  | select(all(.[]; type == "string" and test("^[^\u0000-\u001f\u007f\u0027]+$") and (endswith("\\") | not)))
+  | . as $d | $ARGS.positional[] | "\(.)=\u0027\($d[.])\u0027"' \
+  --args "${names[@]}" < "$work/answer" > "$work/env" 2>/dev/null ||
+  fail "version $version lacks a variable, has one too many, or holds a value that is empty or cannot go into an env file"
+cat "$src" "$work/env" | sha256sum > "$work/stamp"
+rm -f "$stamp"
+mv "$work/env" "$dst"
+mv "$work/stamp" "$stamp"
+echo "$dst now holds version $version"
