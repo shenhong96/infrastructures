@@ -43,23 +43,28 @@ SECTIONS = {
     "alert": ("/api/monit/settings/get", ("monit", "alert"), "alert"),
     "range": ("/api/dnsmasq/settings/get", ("dnsmasq", "dhcp_ranges"), "range"),
     "option": ("/api/dnsmasq/settings/get", ("dnsmasq", "dhcp_options"), "option"),
+    "rule": ("/api/firewall/filter/get", ("filter", "rules", "rule"), "rule"),
 }
 # The one settings object the general module writes in place: route -> (fixture path, the body's one key).
 SETTINGS = {"/api/dnsmasq/settings/set": ("/api/dnsmasq/settings/get", "dnsmasq")}
 # Each reconfigure's success key in OPNsense 26.7.11: WireGuard's controller answers result, the others status.
 RELOADS = {"/api/firewall/alias/reconfigure": "status", "/api/unbound/service/reconfigure": "status",
            "/api/wireguard/service/reconfigure": "result", "/api/monit/service/reconfigure": "status",
-           "/api/dnsmasq/service/reconfigure": "status", "/api/firewall/d_nat/apply": "status"}
+           "/api/dnsmasq/service/reconfigure": "status", "/api/firewall/d_nat/apply": "status",
+           "/api/firewall/filter/apply": "status"}
 TOGGLES = {"/api/firewall/alias/toggleItem": "item", "/api/unbound/settings/toggle_host_override": "host_override",
            "/api/unbound/settings/toggle_host_alias": "host_alias", "/api/unbound/settings/toggleForward": "Forward",
            "/api/unbound/settings/toggleDot": "Dot",
            "/api/wireguard/client/toggle_client": "client", "/api/wireguard/server/toggle_server": "server",
-           "/api/monit/settings/toggle_service": "service", "/api/monit/settings/toggle_alert": "alert"}
+           "/api/monit/settings/toggle_service": "service", "/api/monit/settings/toggle_alert": "alert",
+           "/api/firewall/filter/toggle_rule": "rule"}
 # NAT: port forwards live in the model (/get), outbound rules only in the search answer's flat rows.
 NAT = re.compile(r"^/api/firewall/(d_nat|source_nat)/(add_rule|set_rule|toggle_rule)(?:/([0-9a-f-]{36}))?$")
 SNAT_ROWS = "/api/firewall/source_nat/search_rule"
 SNAT_SELECTS = ("interface", "ipprotocol", "protocol")
 SNAT_PROTOCOLS = ("any", "TCP", "UDP", "TCP/UDP", "ICMP")
+# Filter rules live in the model; the search rows are a view of it, plus the automatic rules.
+RULE_ROWS = "/api/firewall/filter/search_rule"
 WRITE = re.compile(r"^/api/(\w+)/(\w+)/(add|set)_?(\w+?)(?:/([0-9a-f-]{36}))?$")
 # One list holds both kinds; each route may only touch its own.
 KIND_OF = {"Forward": "forward", "Dot": "dot"}
@@ -107,6 +112,18 @@ NEW["source_nat"] = {
     "destination_net": "any", "destination_not": "0", "destination_port": "", "target": "", "target_port": "",
     "poolopts": "", "poolopts_sourcehashkey": "", "staticnatport": "0", "log": "0", "categories": "", "tag": "",
     "tagged": "", "endpoint-independent": "0", "description": "", "audit": "", "category_colors": []}
+
+
+def unset(v):
+    if isinstance(v, dict) and all(isinstance(o, dict) for o in v.values()):
+        return {k: dict(o, selected=0) for k, o in v.items()}
+    return v if isinstance(v, dict) else "0" if v in ("0", "1") else ""
+
+
+# A new filter rule as the model creates it: nothing selected, every option list as the other rules have it.
+NEW["rule"] = {k: unset(v) for k, v in next(iter(json.loads(
+    (Path(__file__).parent / "fixtures/opnsense-api.json").read_text())["/api/firewall/filter/get"]["filter"]["rules"][
+    "rule"].values())).items()}
 NEW["option"] = {"type": {"set": {"value": "Set", "selected": 1}}, "option": blank(), "option6": blank(),
                  "interface": blank(), "tag": {}, "set_tag": blank(), "value": "", "force": "0", "description": ""}
 
@@ -129,6 +146,7 @@ class FakeApi:
         self.fail_writes, self.redirect = 0, False
         self.reload_reply = self.on_get = None
         self.detail_patch = {}
+        self.on_write = None
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -146,9 +164,12 @@ class FakeApi:
                 api.requests.append(("GET", self.path, None, self.headers.get("Authorization")))
                 if api.on_get:
                     hook, api.on_get = api.on_get, None
-                    hook()
+                    if reply := hook():
+                        return self.reply(*reply)
                 if api.redirect:
                     return self.reply(302, {}, [("Location", "/elsewhere" + self.path)])
+                if self.path == RULE_ROWS:
+                    return self.reply(200, api.rule_rows())
                 if self.path.startswith("/api/firewall/source_nat/get_rule"):
                     return self.reply(200, api.snat_detail(self.path.rpartition("/")[2]))
                 if self.path in api.fixture:
@@ -180,6 +201,9 @@ class FakeApi:
                 if api.fail_writes:
                     api.fail_writes -= 1
                     return self.reply(500, {"echo": body, "smtp": "FAKE-SMTP-PASSWORD"})
+                if api.on_write and re.match(r"^/api/firewall/filter/(add|set)_rule", self.path):
+                    if reply := api.on_write():
+                        return self.reply(*reply)
                 if m := NAT.match(self.path):
                     error, result = api.nat_write(*m.groups(), body)
                     if error:
@@ -275,6 +299,13 @@ class FakeApi:
                 for k, v in row.items() if k != "uuid" and k[0] != "%"}
         rule["protocol"] = {p: {"value": p, "selected": int(p == row["protocol"])} for p in SNAT_PROTOCOLS}
         return {"rule": {**rule, **self.detail_patch.get(uuid, {})}}
+
+    def rule_rows(self):
+        """search_rule as OPNsense builds it: a row per rule of the model, and the automatic rules."""
+        rows = [{"uuid": u, "description": r["description"], "sequence": r["sequence"], "legacy": None}
+                for u, r in self.entries("rule").items()]
+        rows += [r for r in self.fixture[RULE_ROWS]["rows"] if r.get("is_automatic")]
+        return {"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}
 
     def nat_write(self, cont, command, uuid, body):
         """Writes a port forward into the model, or an outbound rule into the search rows."""

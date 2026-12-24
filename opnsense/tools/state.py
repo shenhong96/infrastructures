@@ -47,13 +47,17 @@ DNSMASQ_GENERAL_NUMBERS = ("port", "dns_forward_max", "cache_size", "local_ttl",
 DNSMASQ_INVERTED = {"resolve_etc_hosts": "no_hosts", "ident": "no_ident", "resolv_system": "no_resolv",
                     "forward_private_reverse": "no_private_reverse", "dhcp_hasync": "dhcp.nosync"}
 BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on", "forward_tcp", "sync", "force", "log",
-         "source_invert", "destination_invert", "no_port_forward", "no_nat", "static_port",
+         "source_invert", "destination_invert", "no_port_forward", "no_nat", "static_port", "quick", "int_not",
+         "disable_replyto", "allow_opts",
          *DNSMASQ_FLAGS, *DNSMASQ_INVERTED, *(f"dhcp_{f}" for f in DNSMASQ_DHCP_FLAGS)}
 NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder", "prefix_len", "lease_time", "ra_mtu",
            "ra_interval", "ra_router_lifetime", "option", "option6", "dns_forward_max", "cache_size", "local_ttl",
-           "dhcp_lease_max", "dhcp_reply_delay", "sequence", "target_port"}
+           "dhcp_lease_max", "dhcp_reply_delay", "sequence", "target_port", "state_timeout", "max_states",
+           "max_src_nodes", "max_src_states", "max_src_conn", "max_src_conn_rate", "max_src_conn_rates",
+           "adaptive_start", "adaptive_end"}
 LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
-         "unlink_peers", "unlink_servers", "mode", "ra_mode", "tag", "interfaces", "dhcp_disable_interfaces"}
+         "unlink_peers", "unlink_servers", "mode", "ra_mode", "tag", "interfaces", "dhcp_disable_interfaces",
+         "tcp_flags", "tcp_flags_clear", "icmp_type", "icmpv6_type"}
 NAMED = {"servers", "peers", "tests", "depends", "categories", "host"}
 AUTOMATIC = ("0", "1", "", 0, 1)
 PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): ("path",)}
@@ -61,7 +65,8 @@ DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): 
                      ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",),
                      ("unbound_forwards", "forwards"): ("port",), ("unbound_forwards", "dots"): ("port",),
                      ("dnsmasq", "ranges"): ("lease_time",), ("dnsmasq", "general"): ("port",),
-                     ("nat", "destination"): ("sequence",), ("nat", "source"): ("sequence",)}
+                     ("nat", "destination"): ("sequence",), ("nat", "source"): ("sequence",),
+                     ("rules", "rules"): ("sequence",)}
 FEED_FD = 3
 # The pinned collection's alias content checks (helper/alias.py validate_values and helper/validate.py), verbatim.
 COLLECTION_BUILTIN = re.compile(r"^(bogons|bogonsv6|sshlockout|virusprot|__wazuh_agent_drop|crowdsec_blocklists|"
@@ -93,6 +98,49 @@ SNAT_FIELDS = {"bools": ("enabled", "nonat", "source_not", "destination_not", "l
                "selects": ("interface", "ipprotocol", "protocol"),
                "texts": ("sequence", "target", "target_port", "description", "source_net", "source_port",
                          "destination_net", "destination_port")}
+# The rule module's arguments (defaults/rule.py) as state field -> API field: everything it sends on every write.
+RULE_TEXTS = ("description", "source_net", "source_port", "destination_net", "destination_port", "tag", "tagged")
+RULE_BOOLS = {"enabled": "enabled", "quick": "quick", "int_not": "interfacenot", "source_invert": "source_not",
+              "destination_invert": "destination_not", "disable_replyto": "disablereplyto", "log": "log",
+              "allow_opts": "allowopts"}
+RULE_NUMBERS = {"sequence": "sequence", "state_timeout": "statetimeout", "max_states": "max",
+                "max_src_nodes": "max-src-nodes", "max_src_states": "max-src-states", "max_src_conn": "max-src-conn",
+                "max_src_conn_rate": "max-src-conn-rate", "max_src_conn_rates": "max-src-conn-rates",
+                "adaptive_start": "adaptivestart", "adaptive_end": "adaptiveend"}
+RULE_MAPS = {"action": "action", "interface": "interface", "direction": "direction", "ip_protocol": "ipprotocol",
+             "protocol": "protocol", "gateway": "gateway", "replyto": "replyto", "state_type": "statetype",
+             "state_policy": "state-policy", "overload": "overload", "prio": "prio", "set_prio": "set-prio",
+             "set_prio_low": "set-prio-low", "tcp_flags": "tcpflags1", "tcp_flags_clear": "tcpflags2",
+             "schedule": "sched", "tos": "tos", "icmp_type": "icmptype", "icmpv6_type": "icmp6type",
+             "categories": "categories", "divert_to": "divert-to", "shaper1": "shaper1", "shaper2": "shaper2"}
+RULE_LISTS = ("interface", "tcp_flags", "tcp_flags_clear", "icmp_type", "icmpv6_type", "categories")
+RULE_SENT = {*RULE_TEXTS, *RULE_BOOLS.values(), *RULE_NUMBERS.values(), *RULE_MAPS.values()}
+# Derived by the router from the interfaces and sequence; "%"-prefixed fields are display copies.
+RULE_IGNORED = {"audit", "sort_order", "prio_group", "is_automatic"}
+# The fields the module never sends, each with the values that leave it inactive.
+RULE_UNSENT = {"received-on": None, "received-on-not": ("", "0"), "nosync": ("", "0"), "nopfsync": ("", "0"),
+               "tcpflags_any": ("", "0"), "udp-first": ("", "0"), "udp-multiple": ("", "0"), "udp-single": ("", "0"),
+               "max-pkt-rate-number": ("", "0"), "max-pkt-rate-seconds": ("", "0")}
+RULE_CHOICES = {"action": {"pass", "block", "reject"}, "direction": {"in", "out", "any"},
+                "ip_protocol": {"inet", "inet6", "inet46"},
+                "state_type": {"keep", "sloppy", "modulate", "synproxy", "none"},
+                "state_policy": {"", "if-bound", "floating"},
+                **dict.fromkeys(("prio", "set_prio", "set_prio_low"), {"", *"01234567"})}
+RULE_FLAGS = {"syn", "ack", "fin", "rst", "psh", "urg", "ece", "cwr"}
+RULE_MEMBERS = {"tcp_flags": RULE_FLAGS, "tcp_flags_clear": RULE_FLAGS,
+                "icmp_type": {"echoreq", "echorep", "unreach", "redir", "routeradv", "routersol", "timex", "paramprob",
+                              "timereq", "timerep", "photuris"}}
+# The module names ICMPv6 types; the router keys them by number (defaults/rule.py RULE_ICMPV6_TYPES).
+RULE_ICMP6 = {"1": "unreach", "2": "toobig", "3": "timex", "4": "paramprob", "128": "echoreq", "129": "echorep",
+              "130": "listqry", "131": "listenrep", "132": "listendone", "133": "routersol", "134": "routeradv",
+              "135": "neighbrsol", "136": "neighbradv", "137": "redir", "138": "routrrenum", "139": "niqry",
+              "140": "nirep", "200": "mtraceresp", "201": "mtrace"}
+RULE_MEMBERS["icmpv6_type"] = set(RULE_ICMP6.values())
+# What decides which traffic a rule matches, and whether it wins.
+RULE_MATCH = ("sequence", "quick", "interface", "int_not", "direction", "ip_protocol", "protocol", "source_invert",
+              "source_net", "source_port", "destination_invert", "destination_net", "destination_port", "icmp_type",
+              "icmpv6_type", "tcp_flags", "tcp_flags_clear", "tagged", "schedule", "prio", "tos", "allow_opts")
+RULE_ROWS = "/api/firewall/filter/search_rule"
 # What a section names in another section: (area, section, field) -> (target section, check-mode defers it).
 REFS = {("wireguard", "peers", "servers"): ("servers", False), ("wireguard", "servers", "peers"): ("peers", True),
         ("monit", "services", "tests"): ("tests", True), ("monit", "services", "depends"): ("services", True)}
@@ -803,6 +851,218 @@ def nat_notes(live, want):
     return notes
 
 
+def wireguard_ids(interfaces):
+    """The interface options (an option map, or id -> label) that are the WireGuard group, by id or label."""
+    return {k for k, o in (interfaces or {}).items()
+            if "wireguard" in f"{k} {o.get('value') if isinstance(o, dict) else o}".lower()}
+
+
+def on_wireguard(raw):
+    """A rule on the WireGuard interface group: it stays in the UI."""
+    v = raw.get("interface")
+    return isinstance(v, dict) and any(flag(v[k].get("selected")) for k in wireguard_ids(v))
+
+
+def filter_rule(raw):
+    """A filter rule as the rule module reads it from the model; one on the WireGuard group is skipped."""
+    if on_wireguard(raw):
+        return None
+    out = {f: raw[f] for f in RULE_TEXTS}
+    out.update({f: flag(raw[a]) for f, a in RULE_BOOLS.items()})
+    out.update({f: number(raw[a]) for f, a in RULE_NUMBERS.items()})
+    out.update({f: (selected_values if f == "categories" else selected_keys if f in RULE_LISTS else selected)(raw[a])
+                for f, a in RULE_MAPS.items()})
+    out["icmpv6_type"] = sorted(RULE_ICMP6.get(k, k) for k in out["icmpv6_type"])
+    return out
+
+
+def rule_errors(item):
+    """The rule module's own checks of one rule, which stop a module run, check mode included, and the values it would
+    rewrite or never match. Values are never echoed."""
+    errors = []
+    if not item["description"].strip():
+        errors.append("blank description, and the collection finds a rule only by its description")
+    if any(isinstance(v, str) and collection_text(v) != v for v in item.values()):
+        errors.append("the collection would read a number in a text field as another number (leading zeros or "
+                      "other digits)")
+    errors += [f"{f} is not one the module accepts" for f, choices in RULE_CHOICES.items() if item[f] not in choices]
+    errors += [f"{f} has an entry the module doesn't accept" for f, choices in RULE_MEMBERS.items()
+               if not set(item[f]) <= choices]
+    errors += [f"{f} has a blank or repeated entry" for f in RULE_LISTS
+               if any(not v.strip() for v in item[f]) or len(set(item[f])) != len(item[f])]
+    if item["sequence"] is not None and not 1 <= item["sequence"] <= 999999:
+        errors.append("sequence must be 1 to 999999 for the module")
+    errors += [f"{f} must not be below 0" for f in RULE_NUMBERS if item[f] is not None and item[f] < 0]
+    if item["state_timeout"] is not None and item["state_timeout"] < 1:
+        errors.append("state_timeout must be at least 1 for the module")
+    if len({item["max_src_conn_rate"] is None, item["max_src_conn_rates"] is None, item["overload"] == ""}) > 1:
+        errors.append("max_src_conn_rate, max_src_conn_rates and overload must be set together, or none of them "
+                      "(the module refuses one without the others)")
+    if (item["adaptive_start"] is None) != (item["adaptive_end"] is None):
+        errors.append("adaptive_start and adaptive_end must be set together (the module refuses one alone)")
+    if bool(item["tcp_flags"]) != bool(item["tcp_flags_clear"]):
+        errors.append("tcp_flags and tcp_flags_clear must be set together (the module refuses one alone)")
+    if not item["protocol"]:
+        errors.append("blank protocol, and the router names every protocol any")
+    if any("wireguard" in i.lower() for i in item["interface"]):
+        errors.append("a rule on the WireGuard interface group stays in the UI")
+    return errors
+
+
+def rule_rows(responses):
+    """{id: row} of the filter's search answer, automatic rows included, in one page."""
+    answer = responses.get(RULE_ROWS)
+    rows = answer.get("rows") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or type(answer.get("total")) is not int or answer["total"] != len(rows):
+        sys.exit(f"GET {RULE_ROWS}: unexpected answer (not one page of rows with its total); nothing written")
+    out = {}
+    for n, row in enumerate(rows):
+        if not isinstance(row, dict) or not isinstance(row.get("uuid"), str) or row["uuid"] in out:
+            sys.exit(f"GET {RULE_ROWS}: a row has no uuid of its own; nothing written")
+        if type(row.get("is_automatic")) not in (bool, type(None)):
+            sys.exit(f"GET {RULE_ROWS}: row {n} has a malformed is_automatic; nothing written")
+        if not row.get("is_automatic") and not UUID.fullmatch(row["uuid"]):
+            sys.exit(f"GET {RULE_ROWS}: a manual row's uuid is not a UUID; nothing written")
+        if not isinstance(row.get("description", ""), (str, type(None))):
+            sys.exit(f"GET {RULE_ROWS}: row {n} has a malformed description; nothing written")
+        out[row["uuid"]] = row
+    return out
+
+
+def rule_names(responses):
+    """({API field: {option key: name}} every rule lists alike, or None with no rule; automatic rules' descriptions;
+    WireGuard group rules' descriptions, as the collection reads them). The search rows' manual rules must be the
+    model's, as named there."""
+    entries = live_entries("rules", "rules", responses, automatic=True)
+    if any(flag(e.get("is_automatic")) for e in entries.values()):
+        sys.exit(f"GET {AREAS['rules']['rules']['path']}: an automatic rule in the filter model, which the module "
+                 "would find by its description as a manual one; nothing written")
+    rows = rule_rows(responses)
+    manual = {u: r for u, r in rows.items() if not r.get("is_automatic")}
+    if manual.keys() != entries.keys() or any(r.get("description") != entries[u]["description"]
+                                              for u, r in manual.items()):
+        sys.exit(f"GET {RULE_ROWS}: the manual rows are not the rules of the model, or show other descriptions; "
+                 "nothing written")
+    options = {}
+    for a in RULE_MAPS.values():
+        maps = [{k: o["value"] for k, o in (e[a] or {}).items()} for e in entries.values()]
+        if any(m != maps[0] for m in maps):
+            sys.exit(f"GET {AREAS['rules']['rules']['path']}: the rules list different {a} options; nothing written")
+        options[a] = maps[0] if maps else None
+        if a in (RULE_MAPS[f] for f in RULE_LISTS) and any(re.search(r"[,\n]", k) for k in options[a] or {}):
+            sys.exit(f"GET {AREAS['rules']['rules']['path']}: a {a} option's id holds a comma, which the module would "
+                     "split when it sends it; nothing written")
+    if len(wireguard_ids(options["interface"])) > 1:
+        sys.exit(f"GET {AREAS['rules']['rules']['path']}: more than one interface option is named like the WireGuard "
+                 "group, so the rules that stay in the UI can't be told apart; nothing written")
+    names = list((options["categories"] or {}).values())
+    if any(not n.strip() for n in names) or len(set(names)) != len(names):
+        sys.exit(f"GET {AREAS['rules']['rules']['path']}: two categories share a name, or one has none, and the module "
+                 "finds a category by its name; nothing written")
+    automatic = {r.get("description") or "" for r in rows.values() if r.get("is_automatic")} - {""}
+    return options, automatic, {collection_text(e["description"]) for e in entries.values() if on_wireguard(e)}
+
+
+def rule_live_checks(entries):
+    """The collection runs int() on every numeric text of every rule it reads, and takes the first of several selected
+    options; the fields it never sends must be blank, since it can't see or set them."""
+    where = f"GET {AREAS['rules']['rules']['path']}"
+    for uuid, raw in entries.items():
+        if any(isinstance(v, str) and collection_text(v) is None for v in raw.values()):
+            sys.exit(f"{where}: rule {uuid} has digits the collection can't read as a number; fix it in the UI; "
+                     "nothing written")
+        if on_wireguard(raw):
+            continue
+        if any(k not in RULE_ICMP6 and flag(o["selected"]) for k, o in (raw["icmp6type"] or {}).items()):
+            sys.exit(f"{where}: rule {uuid} selects an ICMPv6 type the module has no name for; nothing written")
+        if bad := [a for f, a in RULE_MAPS.items() if f not in RULE_LISTS
+                   and (raw[a] == [] or sum(flag(o["selected"]) for o in raw[a].values()) > 1)]:
+            sys.exit(f"{where}: rule {uuid} selects more than one, or an empty list, for {', '.join(bad)}; "
+                     "nothing written")
+        if any(not isinstance(v, str) for k, v in raw.items() if k.startswith("%")):
+            sys.exit(f"{where}: rule {uuid} has a display field that is not text; nothing written")
+        if any(flag(o["selected"]) for o in (raw.get("received-on") or {}).values() if isinstance(o, dict)):
+            sys.exit(f"{where}: rule {uuid} has a received-on interface, which the pinned rule module never sends; it "
+                     "stays in the UI; nothing written")
+        if any(flag((raw[RULE_MAPS[f]] or {}).get("", {}).get("selected")) for f in RULE_LISTS):
+            sys.exit(f"{where}: rule {uuid} selects an option with a blank id, which the module would send as nothing; "
+                     "nothing written")
+        if unknown := [k for k in raw if k not in RULE_SENT | RULE_IGNORED | RULE_UNSENT.keys() and k[:1] != "%"]:
+            sys.exit(f"{where}: rule {uuid} has {len(unknown)} fields this tool doesn't know, which the pinned rule "
+                     "module never sends; nothing written")
+        if any(raw[k] not in inactive if inactive else not option_map(raw[k]) or selected_keys(raw[k] or {})
+               for k, inactive in RULE_UNSENT.items() if k in raw):
+            sys.exit(f"{where}: rule {uuid} sets a field the pinned rule module never sends (received-on, nosync, "
+                     "nopfsync, the UDP state timeouts or another), so it would never show as drift and a new rule "
+                     "would lose it; it stays in the UI; nothing written")
+
+
+def rule_link_errors(doc, options, automatic, wireguard):
+    """What the router or the module would refuse at the write, after earlier writes went through, and descriptions
+    the module would find on a rule it must not change."""
+    errors = []
+    for i in doc["rules"]:
+        d = i["description"]
+        if d in automatic:
+            errors.append(f"rules: {d}: an automatic rule on the router has this description; give the rule another "
+                          "one")
+        if set(i["interface"]) & wireguard_ids(options["interface"]):
+            errors.append(f"rules: {d}: a rule on the WireGuard interface group stays in the UI")
+        if d in wireguard:
+            errors.append(f"rules: {d}: a rule on the WireGuard interface group has this description, and the module "
+                          "would change that rule; those stay in the UI")
+        for f, a in RULE_MAPS.items():
+            if options[a] is None:
+                errors.append(f"rules: {d}: no rule on the router lists the options to check it against; create the "
+                              "first rule in the UI, then export again")
+                break
+            known = set((options[a] or {}).values() if f == "categories" else options[a])
+            chosen = [{v: k for k, v in RULE_ICMP6.items()}.get(v, v) for v in i[f]] if f == "icmpv6_type" else (
+                i[f] if f in RULE_LISTS else [i[f]] if i[f] else [])
+            if any(v not in known for v in chosen):
+                errors.append(f"rules: {d}: {f}: a value it names is not on the router")
+    return errors
+
+
+def rule_baseline(responses, want):
+    """The model as the plan read it, and the rules the apply must leave byte for byte as they are (WireGuard group
+    rules and rules the state doesn't name), for the playbook to compare before and after its writes."""
+    model = responses[AREAS["rules"]["rules"]["path"]]["filter"]["rules"]["rule"]
+    named = {i["description"] for i in want["rules"]}
+    return {"model": model, "creates": len(named - {r["description"] for r in (model or {}).values()}),
+            "untouched": {u: r for u, r in (model or {}).items() if on_wireguard(r) or r["description"] not in named}}
+
+
+def rule_summary(r):
+    def side(s):
+        return f"{'not ' if r[f'{s}_invert'] else ''}{r[f'{s}_net']}{':' + r[f'{s}_port'] if r[f'{s}_port'] else ''}"
+    where = ", ".join(r["interface"]) or "any interface"
+    return (f"{r['protocol'] or 'any'} from {side('source')} to {side('destination')} on "
+            f"{'every interface except ' + where if r['int_not'] else where}")
+
+
+def rule_notes(live, want):
+    """Changes that can let traffic through: shown, not refused."""
+    have = keyed("rules", "rules", live["rules"])
+    notes = []
+    for i in want["rules"]:
+        old, d = have.get(i["description"]), i["description"]
+        passes = [r is not None and r["enabled"] and r["action"] == "pass" for r in (old, i)]
+        blocks = [r is not None and r["enabled"] and r["action"] != "pass" for r in (old, i)]
+        moved = old is not None and any(sorted(old[f]) != sorted(i[f]) if isinstance(i[f], list) else old[f] != i[f]
+                                        for f in RULE_MATCH)
+        if passes[1] and not passes[0]:
+            notes.append(f"rules: {d}: PASSES traffic: a pass rule that is new, off or blocking now passes "
+                         f"({rule_summary(i)})")
+        if blocks[0] and not blocks[1]:
+            notes.append(f"rules: {d}: STOPS BLOCKING: an enabled {old['action']} rule is turned off or made a pass "
+                         "rule")
+        if moved and (all(passes) or all(blocks)):
+            notes.append(f"rules: {d}: changes what an enabled {i['action']} rule matches or where it sits in the "
+                         f"order; it may {'pass more' if all(passes) else 'block less'} ({rule_summary(i)})")
+    return notes
+
+
 def section(path, entries, normalize, key, required, optional=(), strings="", maps="", bools="", numbers="",
             single=False, rows=False, nested=(), kinds=None, extra=()):
     """The API's fields every live entry must have, since a missing or null one reads as off, blank or unlinked:
@@ -904,6 +1164,11 @@ AREAS = {
             "destination_port", "", "enabled nonat source_not destination_not log staticnatport", "sequence",
             rows=True, extra=("/api/firewall/source_nat/get",)),
     },
+    "rules": {"rules": section(
+        "/api/firewall/filter/get", ("filter", "rules", "rule"), filter_rule, ("description",),
+        " ".join([*RULE_TEXTS, *RULE_BOOLS, *RULE_NUMBERS, *RULE_MAPS]), (), " ".join(RULE_TEXTS),
+        " ".join(RULE_MAPS.values()), " ".join(RULE_BOOLS.values()), " ".join(RULE_NUMBERS.values()),
+        kinds={"interface": "list", "tag": "str", "prio": "str"}, extra=(RULE_ROWS,))},
 }
 
 
@@ -1060,6 +1325,8 @@ def normalize(area, responses):
                 dnsmasq_tag_names(name, entries, items, dnsmasq_names(responses)[1])
         if area == "nat":
             nat_live_checks(name, responses, entries)
+        if area == "rules":
+            rule_live_checks(entries)
         if any(malformed(i, spec["kinds"]) for i in items):
             sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
         seen = set()
@@ -1076,6 +1343,9 @@ def normalize(area, responses):
     if area == "nat" and (errors := nat_link_errors(doc, *nat_names(responses))):
         sys.exit(f"GET {AREAS[area]['destination']['path']}: {'; '.join(errors)}; fix it in the UI, then export "
                  "again; nothing written")
+    if area == "rules" and (errors := rule_link_errors(doc, *rule_names(responses))):
+        sys.exit(f"GET {AREAS[area]['rules']['path']}: {'; '.join(errors)}; fix it in the UI, then export again; "
+                 "nothing written")
     return doc
 
 
@@ -1227,7 +1497,7 @@ def validate(area, doc, env=None):
             key = tuple(str(item.get(k)) for k in spec["key"])
             if key in seen and area == "unbound_forwards":
                 errors.append(f"{where}: same domain and target as {name}[{seen[key]}]")
-            elif key in seen and area in ("dnsmasq", "nat"):
+            elif key in seen and area in ("dnsmasq", "nat", "rules"):
                 errors.append(f"{where}: same description as {name}[{seen[key]}]")
             elif key in seen:
                 errors.append(f"{where}: duplicate {'/'.join(spec['key'])} {'/'.join(key)}")
@@ -1265,6 +1535,8 @@ def validate(area, doc, env=None):
                 errors += [f"{where}: {e}" for e in dnsmasq_errors(name, item)]
             if area == "nat" and not missing:
                 errors += [f"{where}: {e}" for e in nat_errors(name, item)]
+            if area == "rules" and not missing:
+                errors += [f"{where}: {e}" for e in rule_errors(item)]
             for field in DEFAULTED_NUMBERS.get((area, name), ()):
                 if field in item and item[field] is None:
                     errors.append(f"{where}: {field} is blank on the router, and the module would send its own "
@@ -1368,6 +1640,8 @@ def live_problems(area, live, want, unmanaged=(), names=()):
         problems += dnsmasq_link_errors(want, *names[:3]) + dhcp_stops(live, want, names[3])
     if area == "nat":
         problems += nat_link_errors(want, *names) + nat_write_problems(live, want)
+    if area == "rules":
+        problems += rule_link_errors(want, *names)
     custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
     problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
                  for t in want.get("tests", []) if t["name"] in custom]
@@ -1463,6 +1737,8 @@ def export(area, ca_file=None, insecure=False):
     for t in [t for t in doc.get("tests", []) if t["type"] == "Custom"]:
         print(f"skipped test {t['name']}: a Custom test never converges; it stays in the UI", file=sys.stderr)
         doc["tests"].remove(t)
+    if area == "rules" and (skipped := sum(map(on_wireguard, live_entries(area, "rules", responses).values()))):
+        print(f"skipped {skipped} rules on the WireGuard interface group: they stay in the UI", file=sys.stderr)
     return doc
 
 
@@ -1572,11 +1848,18 @@ def plan(area, want, ca_file=None, insecure=False):
             sys.exit(f"GET {AREAS[area]['destination']['path']}: the router fails the export's checks: "
                      f"{'; '.join(errors)}; fix it in the UI, then export again")
         names = nat_names(responses)
+    if area == "rules":
+        if errors := validate(area, live):
+            sys.exit(f"GET {AREAS[area]['rules']['path']}: the router fails the export's checks: "
+                     f"{'; '.join(errors)}; fix it in the UI, then export again")
+        names = rule_names(responses)
     problems, deferred = references(area, live, want)
-    return {"changes": diff(area, live, want) + (nat_notes(live, want) if area == "nat" else []),
+    notes = {"nat": nat_notes, "rules": rule_notes}.get(area)
+    return {"changes": diff(area, live, want) + (notes(live, want) if notes else []),
             "problems": problems + live_problems(area, live, want, unmanaged, names)
             + (nat_row_room(responses, live, want) if area == "nat" else []),
-            "servers": [s["name"] for s in live.get("servers", [])], "deferred": deferred}
+            "servers": [s["name"] for s in live.get("servers", [])], "deferred": deferred,
+            **(rule_baseline(responses, want) if area == "rules" else {})}
 
 
 def feed(area):

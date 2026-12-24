@@ -35,11 +35,15 @@ CHANGES = {
     "dnsmasq": lambda d: (d["ranges"][1].update(lease_time=7200), d["options"][0].update(value="192.0.2.2"),
                           d["general"].update(cache_size=1000)),
     "nat": lambda d: (d["destination"][2].update(local_port="8443"), d["source"][1].update(log=True)),
+    "rules": lambda d: (d["rules"][0].update(source_net="198.51.100.0/24"), d["rules"][2].update(log=True)),
 }
+RULE_ROWS = "/api/firewall/filter/search_rule"
+LAN_ANY, GUESTS, WEB_IN, ICMP6, VPN_DNS = (f"7c3e9b1d-0000-4000-8000-00000000000{n}" for n in range(1, 6))
 RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/api/unbound/service/reconfigure",
              "unbound_aliases": "/api/unbound/service/reconfigure", "unbound_forwards": "/api/unbound/service/reconfigure",
              "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure",
-             "dnsmasq": "/api/dnsmasq/service/reconfigure", "nat": "/api/firewall/d_nat/apply"}
+             "dnsmasq": "/api/dnsmasq/service/reconfigure", "nat": "/api/firewall/d_nat/apply",
+             "rules": "/api/firewall/filter/apply"}
 
 
 @unittest.skipUnless(READY, "needs opnsense/.venv, opnsense/collections, sops, age-keygen and openssl")
@@ -75,9 +79,10 @@ class Modules(unittest.TestCase):
         self.api.fail_writes, self.api.redirect = 0, False
         self.api.reload_reply = self.api.on_get = None
         self.api.detail_patch = {}
+        self.api.on_write = None
         self.api.errors.clear()
         for area in ("aliases", "unbound_hosts", "unbound_aliases", "unbound_forwards", "wireguard", "monit", "dnsmasq",
-                     "nat"):
+                     "nat", "rules"):
             self.seal(area, example(area))
 
     def seal(self, area, doc):
@@ -184,7 +189,8 @@ class Modules(unittest.TestCase):
                  "wireguard": (("peers", "servers"), ["/api/wireguard/client/toggle_client",
                                                       "/api/wireguard/server/toggle_server"]),
                  "monit": (("services", "alerts"), ["/api/monit/settings/toggle_alert",
-                                                    "/api/monit/settings/toggle_service"])}
+                                                    "/api/monit/settings/toggle_service"]),
+                 "rules": (("rules",), ["/api/firewall/filter/toggle_rule"])}
         for area, (sections, toggles) in flips.items():
             with self.subTest(area):
                 doc = example(area)
@@ -193,7 +199,7 @@ class Modules(unittest.TestCase):
                         doc[name][0]["enabled"] = not doc[name][0]["enabled"]
                     self.seal(area, doc)
                     self.api.requests.clear()
-                    writes = self.converge(area, "-e", "confirm_wireguard=yes")
+                    writes = self.converge(area, "-e", "confirm_wireguard=yes", "-e", "confirm_firewall=yes")
                     self.assertEqual(sorted(p.rsplit("/", 1)[0] for _, p in writes if p not in RELOADS), toggles)
 
     def test_every_area_converges_after_a_change(self):
@@ -203,7 +209,7 @@ class Modules(unittest.TestCase):
                 doc = example(area)
                 change(doc)
                 self.seal(area, doc)
-                self.converge(area, "-e", "confirm_wireguard=yes")
+                self.converge(area, "-e", "confirm_wireguard=yes", "-e", "confirm_firewall=yes")
 
     def test_new_linked_objects_check_and_converge(self):
         wg = example("wireguard")
@@ -813,6 +819,234 @@ class Modules(unittest.TestCase):
         self.assertEqual(sorted(p for _, p in writes), ["/api/firewall/d_nat/add_rule"] * 2
                          + ["/api/firewall/d_nat/apply"] + ["/api/firewall/source_nat/add_rule"] * 2)
 
+    def test_check_sees_each_rule_change_before_apply(self):
+        changes = {
+            "action": lambda d: d["rules"][1].update(action="reject"),
+            "on": lambda d: d["rules"][3].update(enabled=True),
+            "off": lambda d: d["rules"][0].update(enabled=False),
+            "sequence": lambda d: d["rules"][1].update(sequence=150),
+            "quick": lambda d: d["rules"][0].update(quick=False),
+            "interface": lambda d: d["rules"][0].update(interface=["lan", "opt1"]),
+            "interface inverted": lambda d: d["rules"][0].update(int_not=True),
+            "direction": lambda d: d["rules"][0].update(direction="any"),
+            "ip protocol": lambda d: d["rules"][0].update(ip_protocol="inet46"),
+            "protocol": lambda d: d["rules"][3].update(protocol="UDP"),
+            "source": lambda d: d["rules"][1].update(source_invert=True),
+            "destination port": lambda d: d["rules"][3].update(destination_port="8443"),
+            "gateway": lambda d: d["rules"][0].update(gateway="EXAMPLE_GW"),
+            "log": lambda d: d["rules"][0].update(log=True),
+            "state type": lambda d: d["rules"][0].update(state_type="sloppy"),
+            "state timeout": lambda d: d["rules"][3].update(state_timeout=None),
+            "max states": lambda d: d["rules"][3].update(max_states=200),
+            "priority": lambda d: d["rules"][0].update(set_prio="3"),
+            "tcp flags": lambda d: d["rules"][3].update(tcp_flags=["fin"]),
+            "icmpv6 types": lambda d: d["rules"][2].update(icmpv6_type=["echoreq"]),
+            "categories": lambda d: d["rules"][3].update(categories=["Office"]),
+            "tos": lambda d: d["rules"][0].update(tos="lowdelay"),
+            "tag": lambda d: d["rules"][0].update(tag="example"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.setUp()
+                doc = example("rules")
+                change(doc)
+                self.seal("rules", doc)
+                code, text = self.play("check.yml", "-e", "opnsense_area=rules")
+                self.assertEqual(code, 0, text[-2500:])
+                self.assertEqual(self.recap(text)["changed"], "1", "check mode must see the change, and only it")
+                self.assertEqual(self.api.writes(), [])
+
+    def rules_converge(self, doc):
+        self.seal("rules", doc)
+        writes = self.converge("rules", "-e", "confirm_firewall=yes")
+        sys.path.insert(0, str(OPN / "tools"))
+        import state
+        self.assertEqual(state.normalize("rules", {**self.api.fixture, RULE_ROWS: self.api.rule_rows()}),
+                         {**doc, "rules": sorted(doc["rules"], key=lambda i: i["description"])})
+        return writes
+
+    def test_rule_changes_converge_and_leave_other_rules_alone(self):
+        rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
+        vpn = json.loads(json.dumps(rules[VPN_DNS]))
+        rules[GUESTS]["audit"]["created"] = "kept"
+        doc = example("rules")
+        doc["rules"][0].update(sequence=150, interface=["lan", "opt1"], source_net="198.51.100.0/24", gateway="EXAMPLE_GW",
+                               set_prio="3", tos="lowdelay", state_type="sloppy", quick=False)
+        doc["rules"][1].update(action="reject", categories=["Example", "Office"], log=False)
+        doc["rules"][2].update(icmpv6_type=["echoreq", "neighbradv", "neighbrsol"])
+        doc["rules"][3].update(max_states=None, max_src_conn_rate=None, max_src_conn_rates=None, overload="",
+                               tcp_flags=[], tcp_flags_clear=[], state_timeout=None, destination_port="8443")
+        doc["rules"].append(dict(doc["rules"][3], description="New web rule", sequence=310, max_states=50,
+                                 max_src_conn_rate=5, max_src_conn_rates=10, overload="EXAMPLE_TABLE",
+                                 tcp_flags=["syn"], tcp_flags_clear=["ack", "syn"], categories=["Office"],
+                                 adaptive_start=60, adaptive_end=120, enabled=True))
+        writes = self.rules_converge(doc)
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/firewall/filter/add_rule", "/api/firewall/filter/apply"]
+                         + ["/api/firewall/filter/set_rule"] * 4)
+        self.assertEqual(rules[VPN_DNS], vpn, "the WireGuard group rule stays as it was")
+        self.assertEqual(rules[GUESTS]["audit"]["created"], "kept")
+
+    def test_a_live_shaped_rule_with_display_copies_converges(self):
+        rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
+        rules[WEB_IN].update({"%source_net": "EXAMPLE_ANY", "%destination_net": "Web server"})
+        doc = example("rules")
+        doc["rules"][3].update(source_net="198.51.100.0/24", destination_port="8443")
+        writes = self.rules_converge(doc)
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/firewall/filter/apply", "/api/firewall/filter/set_rule"])
+
+    def test_a_write_that_did_not_take_or_touched_another_rule_stops_before_the_reload(self):
+        def wireguard_rule_changes():
+            self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"][VPN_DNS].update(log="1")
+        def extra_rule():
+            rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
+            rules.setdefault(LAN_ANY[:-1] + "9", json.loads(json.dumps(rules[GUESTS])))
+        cases = {"an empty answer": (lambda: (200, {}), "a write didn't take"),
+                 "a failed status": (lambda: (200, {"status": "failed"}), "a write didn't take"),
+                 "a WireGuard group rule changed": (wireguard_rule_changes,
+                                                    "doesn't hold exactly the planned rules"),
+                 "an extra rule of a managed name": (extra_rule, "doesn't hold exactly the planned rules")}
+        for name, (hook, message) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                doc = example("rules")
+                doc["rules"][0]["source_net"] = "198.51.100.0/24"
+                self.seal("rules", doc)
+                self.api.on_write = hook
+                code, text = self.play("apply.yml", "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, text)
+                self.assertTrue(self.api.writes())
+                self.assertEqual(self.api.reloads(), [])
+
+    def test_a_write_that_did_not_take_stops_the_next_write(self):
+        doc = example("rules")
+        doc["rules"][0]["source_net"] = "198.51.100.0/24"
+        doc["rules"][1]["log"] = False
+        self.seal("rules", doc)
+        self.api.on_write = lambda: (200, {"status": "failed"})
+        code, text = self.play("apply.yml", "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("a write didn't take", text)
+        self.assertEqual(len(self.api.writes()), 1, self.api.writes())
+        self.assertEqual(self.api.reloads(), [])
+
+    def test_a_failed_read_after_the_writes_stops_before_the_reload(self):
+        rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
+        rules.pop(VPN_DNS)
+        doc = example("rules")
+        doc["rules"][3]["log"] = False
+        self.seal("rules", doc)
+        gets = []
+
+        def fail_the_last_read():
+            if self.api.writes():
+                gets.append(1)
+            self.api.on_get = fail_the_last_read
+            return (500, {}) if len(gets) > len(doc["rules"]) + 1 else None
+        self.api.on_get = fail_the_last_read
+        code, text = self.play("apply.yml", "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("doesn't hold exactly the planned rules", text)
+        self.assertEqual(len(self.api.writes()), 1, self.api.writes())
+        self.assertEqual(self.api.reloads(), [])
+
+    def test_a_rule_moved_onto_the_wireguard_group_after_the_plan_is_never_written(self):
+        rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
+        gets = []
+
+        def after_the_plan():
+            gets.append(1)
+            if len(gets) < 3:
+                self.api.on_get = after_the_plan
+                return
+            for k, o in rules[LAN_ANY]["interface"].items():
+                o["selected"] = int(k == "wireguard")
+        doc = example("rules")
+        doc["rules"][0]["source_net"] = "198.51.100.0/24"
+        self.seal("rules", doc)
+        self.api.on_get = after_the_plan
+        code, text = self.play("apply.yml", "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("changed after the plan read them", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_check_shows_traffic_that_would_newly_pass(self):
+        doc = example("rules")
+        doc["rules"][3]["enabled"] = True
+        doc["rules"][1]["action"] = "pass"
+        self.seal("rules", doc)
+        code, text = self.play("check.yml", "-e", "opnsense_area=rules")
+        self.assertEqual(code, 0, text[-2500:])
+        self.assertIn("Web from WAN: PASSES traffic", text)
+        self.assertIn("Block guests to LAN: STOPS BLOCKING", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_a_rules_state_the_plan_refuses_stops_before_any_write(self):
+        cases = {"WireGuard group": (lambda d: d["rules"][0].update(interface=["wireguard"]),
+                                     "a rule on the WireGuard interface group stays in the UI"),
+                 "WireGuard rule's name": (lambda d: d["rules"][0].update(description="VPN clients to DNS"),
+                                           "a rule on the WireGuard interface group has this description"),
+                 "automatic name": (lambda d: d["rules"][0].update(description="Block bogon networks"),
+                                    "an automatic rule on the router has this description"),
+                 "interface": (lambda d: d["rules"][0].update(interface=["opt9"]),
+                               "interface: a value it names is not on the router"),
+                 "protocol": (lambda d: d["rules"][0].update(protocol="tcp"),
+                              "protocol: a value it names is not on the router"),
+                 "category": (lambda d: d["rules"][0].update(categories=["Gone"]),
+                              "categories: a value it names is not on the router"),
+                 "icmp type": (lambda d: d["rules"][0].update(icmp_type=["squery"]), "icmp_type has an entry")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                doc = example("rules")
+                doc["rules"][1]["log"] = False
+                change(doc)
+                self.seal("rules", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(message, text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_router_rule_values_the_exporter_refuses_stop_before_any_write(self):
+        def rule(uuid):
+            return self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"][uuid]
+        cases = {"a field the module never sends": (lambda: rule(GUESTS).update(nosync="1"), "never sends"),
+                 "two actions": (lambda: rule(LAN_ANY)["action"]["block"].update(selected=1),
+                                 "selects more than one"),
+                 "an icmp type the module lacks": (lambda: rule(ICMP6)["icmptype"]["squery"].update(selected=1),
+                                                   "icmp_type has an entry"),
+                 "a malformed automatic row": (lambda: self.api.fixture[RULE_ROWS]["rows"][0].update(is_automatic="0"),
+                                               "malformed is_automatic"),
+                 "an automatic model entry": (lambda: rule(ICMP6).update(is_automatic="1"),
+                                              "an automatic rule in the filter model"),
+                 "unreadable digits on a WireGuard group rule": (lambda: rule(VPN_DNS).update(tag="\u00b2"),
+                                                                 "digits the collection can't read")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                change()
+                doc = example("rules")
+                doc["rules"][1]["log"] = False
+                self.seal("rules", doc)
+                for play in ("check.yml", "apply.yml"):
+                    code, text = self.play(play, "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(message, text)
+                    self.assertEqual(self.api.writes(), [])
+
+    def test_rules_into_an_empty_model_are_refused_before_any_write(self):
+        self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"] = []
+        doc = example("rules")
+        doc["rules"] = [dict(r, interface=["opt9"], categories=[]) for r in doc["rules"]]
+        self.seal("rules", doc)
+        for play in ("check.yml", "apply.yml"):
+            code, text = self.play(play, "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+            self.assertNotEqual(code, 0)
+            self.assertIn("no rule on the router lists the options to check it against", text)
+            self.assertEqual(self.api.writes(), [])
+
     def test_an_empty_alias_list_writes_nothing(self):
         self.seal("aliases", {"area": "aliases", "aliases": []})
         code, text = self.play("check.yml", "-e", "opnsense_area=aliases")
@@ -840,7 +1074,8 @@ class Modules(unittest.TestCase):
                    ("dnsmasq", "ranges", lambda i: i.update(lease_time=7200)),
                    ("dnsmasq", "options", lambda i: i.update(force=not i["force"])),
                    ("nat", "destination", lambda i: i.update(local_port="8080")),
-                   ("nat", "source", lambda i: i.update(log=not i["log"])))
+                   ("nat", "source", lambda i: i.update(log=not i["log"])),
+                   ("rules", "rules", lambda i: i.update(log=not i["log"])))
         for area, name, change in changes:
             with self.subTest(f"{area}: {name}"):
                 self.setUp()
@@ -849,7 +1084,8 @@ class Modules(unittest.TestCase):
                     change(item)
                 self.seal(area, doc)
                 self.api.fail_writes = 1
-                code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
+                code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes",
+                                       "-e", "confirm_firewall=yes")
                 self.assertNotEqual(code, 0)
                 self.assertIn(f"{'converge' if area.startswith('unbound') else name} failed on the router", text)
                 self.assertIn("withheld", text)
@@ -891,14 +1127,15 @@ class Modules(unittest.TestCase):
                     change(doc)
                     self.seal(area, doc)
                     self.api.reload_reply = reply
-                    code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
+                    code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes",
+                                           "-e", "confirm_firewall=yes")
                     self.assertNotEqual(code, 0)
                     self.assertIn(f"didn't answer {key} ok", text)
                     self.assertTrue(any(re.search(r"/set(_|[A-Z])", p) for _, p in self.api.writes()))
                     self.api.reload_reply = None
                     self.api.requests.clear()
                     code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "reload_only=yes",
-                                           "-e", "confirm_wireguard=yes")
+                                           "-e", "confirm_wireguard=yes", "-e", "confirm_firewall=yes")
                     self.assertEqual(code, 0, text[-1500:])
                     self.assertEqual(self.api.writes(), [("POST", RELOAD_OF[area])])
 
@@ -966,6 +1203,11 @@ class Modules(unittest.TestCase):
             code, text = self.play("apply.yml", "-e", f"opnsense_area={area}")
             self.assertNotEqual(code, 0)
             self.assertIn("confirm_wireguard=yes", text)
+        for extra in ((), ("-e", "confirm_wireguard=yes")):
+            code, text = self.play("apply.yml", "-e", "opnsense_area=rules", *extra)
+            self.assertNotEqual(code, 0)
+            self.assertIn("no automatic rollback", text)
+            self.assertIn("confirm_firewall=yes", text)
         self.assertEqual(self.api.requests, [])
 
     def test_the_exporter_refuses_a_redirect(self):

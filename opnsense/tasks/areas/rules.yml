@@ -1,0 +1,106 @@
+---
+- name: rules | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: rules
+
+- name: rules | read the rules again just before writing
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: firewall
+    controller: filter
+    command: get
+    action: get
+  when: not opnsense_reload_only and not opnsense_dry_run
+  register: opnsense_rules_before
+  no_log: true
+  failed_when: false
+
+- name: rules | nothing changed on the router since the plan read it
+  ansible.builtin.assert:
+    that: >-
+      opnsense_rules_before is skipped
+      or (opnsense_rules_before.response.filter.rules.rule | default(None)) == opnsense_plan.model
+    fail_msg: >-
+      the router's filter rules changed after the plan read them (or the read failed), so nothing was written:
+      run check.yml again and read the new plan.
+    quiet: true
+
+- name: rules | nothing changed yet
+  ansible.builtin.set_fact:
+    opnsense_changed: []
+
+- name: rules | firewall filter rules, each checked before the next
+  ansible.builtin.include_tasks: ../rule.yml
+  loop: "{{ opnsense_desired.rules }}"
+  when: not opnsense_reload_only
+  no_log: true
+
+- name: rules | every managed rule matches the state after all the writes (the module in check mode)
+  ansible.builtin.include_tasks: ../rule.yml
+  loop: "{{ opnsense_desired.rules }}"
+  vars:
+    opnsense_rule_verify: true
+  when: not opnsense_reload_only and not opnsense_dry_run
+  no_log: true
+
+- name: rules | read the rules after writing
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: firewall
+    controller: filter
+    command: get
+    action: get
+  when: not opnsense_reload_only and not opnsense_dry_run
+  register: opnsense_rules_after
+  no_log: true
+  failed_when: false
+
+- name: rules | the router holds exactly the planned rules
+  ansible.builtin.assert:
+    that: >-
+      opnsense_rules_after is skipped
+      or opnsense_rules_after.failed_when_suppressed_exception is not defined
+      and (opnsense_rules_now is mapping
+      or opnsense_rules_now == [] and opnsense_plan.model == [] and opnsense_plan.creates == 0)
+      and ((opnsense_rules_now or {}) | dict2items | selectattr('key', 'in', opnsense_plan.untouched) | items2dict)
+      == opnsense_plan.untouched
+      and (opnsense_plan.model | list | reject('in', opnsense_rules_now or {}) | list) == []
+      and (opnsense_rules_now or {}) | list | reject('in', opnsense_plan.model) | list | length == opnsense_plan.creates
+      and (opnsense_rules_now or {}).values() | map(attribute='description') | unique | list | length
+      == (opnsense_rules_now or {}) | length
+    fail_msg: >-
+      after the writes the router doesn't hold exactly the planned rules (the read failed, a rule the state
+      doesn't manage changed, a rule went missing, or an extra one or a second of one name appeared), so the
+      firewall was not reloaded: what was saved is not loaded; revert it in System > Configuration > History,
+      then run check.yml again.
+    quiet: true
+  vars:
+    opnsense_rules_now: "{{ opnsense_rules_after.response.filter.rules.rule | default(none) }}"
+
+- name: rules | reload the firewall once
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: firewall
+    controller: filter
+    command: apply
+    action: post
+  when: (opnsense_changed | length > 0 or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: rules | reload the firewall once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: rules | what changed (descriptions only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"

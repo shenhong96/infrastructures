@@ -1945,6 +1945,2965 @@
   ],
   "total": 2
  },
+ "/api/firewall/filter/get": {
+  "filter": {
+   "rules": {
+    "rule": {
+     "7c3e9b1d-0000-4000-8000-000000000001": {
+      "%destination_net": "",
+      "%source_net": "LAN net",
+      "action": {
+       "block": {
+        "selected": 0,
+        "value": "Block"
+       },
+       "pass": {
+        "selected": 1,
+        "value": "Pass"
+       },
+       "reject": {
+        "selected": 0,
+        "value": "Reject"
+       }
+      },
+      "adaptiveend": "",
+      "adaptivestart": "",
+      "allowopts": "0",
+      "audit": {
+       "created": "",
+       "updated": "",
+       "userdata": ""
+      },
+      "categories": {
+       "5e8a1c3f-0000-4000-8000-0000000000c1": {
+        "selected": 0,
+        "value": "Example"
+       },
+       "5e8a1c3f-0000-4000-8000-0000000000c2": {
+        "selected": 0,
+        "value": "Office"
+       }
+      },
+      "description": "Allow LAN to any",
+      "destination_net": "any",
+      "destination_not": "0",
+      "destination_port": "",
+      "direction": {
+       "any": {
+        "selected": 0,
+        "value": "Any"
+       },
+       "in": {
+        "selected": 1,
+        "value": "In"
+       },
+       "out": {
+        "selected": 0,
+        "value": "Out"
+       }
+      },
+      "disablereplyto": "0",
+      "divert-to": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "enabled": "1",
+      "gateway": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "icmp6type": {
+       "1": {
+        "selected": 0,
+        "value": "type 1"
+       },
+       "128": {
+        "selected": 0,
+        "value": "type 128"
+       },
+       "129": {
+        "selected": 0,
+        "value": "type 129"
+       },
+       "130": {
+        "selected": 0,
+        "value": "type 130"
+       },
+       "131": {
+        "selected": 0,
+        "value": "type 131"
+       },
+       "132": {
+        "selected": 0,
+        "value": "type 132"
+       },
+       "133": {
+        "selected": 0,
+        "value": "type 133"
+       },
+       "134": {
+        "selected": 0,
+        "value": "type 134"
+       },
+       "135": {
+        "selected": 0,
+        "value": "type 135"
+       },
+       "136": {
+        "selected": 0,
+        "value": "type 136"
+       },
+       "137": {
+        "selected": 0,
+        "value": "type 137"
+       },
+       "138": {
+        "selected": 0,
+        "value": "type 138"
+       },
+       "139": {
+        "selected": 0,
+        "value": "type 139"
+       },
+       "140": {
+        "selected": 0,
+        "value": "type 140"
+       },
+       "2": {
+        "selected": 0,
+        "value": "type 2"
+       },
+       "200": {
+        "selected": 0,
+        "value": "type 200"
+       },
+       "201": {
+        "selected": 0,
+        "value": "type 201"
+       },
+       "3": {
+        "selected": 0,
+        "value": "type 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "type 4"
+       }
+      },
+      "icmptype": {
+       "echorep": {
+        "selected": 0,
+        "value": "echorep"
+       },
+       "echoreq": {
+        "selected": 0,
+        "value": "echoreq"
+       },
+       "paramprob": {
+        "selected": 0,
+        "value": "paramprob"
+       },
+       "photuris": {
+        "selected": 0,
+        "value": "photuris"
+       },
+       "redir": {
+        "selected": 0,
+        "value": "redir"
+       },
+       "routeradv": {
+        "selected": 0,
+        "value": "routeradv"
+       },
+       "routersol": {
+        "selected": 0,
+        "value": "routersol"
+       },
+       "squery": {
+        "selected": 0,
+        "value": "squery"
+       },
+       "timerep": {
+        "selected": 0,
+        "value": "timerep"
+       },
+       "timereq": {
+        "selected": 0,
+        "value": "timereq"
+       },
+       "timex": {
+        "selected": 0,
+        "value": "timex"
+       },
+       "unreach": {
+        "selected": 0,
+        "value": "unreach"
+       }
+      },
+      "interface": {
+       "lan": {
+        "selected": 1,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "interfacenot": "0",
+      "ipprotocol": {
+       "inet": {
+        "selected": 1,
+        "value": "IPv4"
+       },
+       "inet46": {
+        "selected": 0,
+        "value": "IPv4+IPv6"
+       },
+       "inet6": {
+        "selected": 0,
+        "value": "IPv6"
+       }
+      },
+      "log": "0",
+      "max": "",
+      "max-pkt-rate-number": "",
+      "max-pkt-rate-seconds": "",
+      "max-src-conn": "",
+      "max-src-conn-rate": "",
+      "max-src-conn-rates": "",
+      "max-src-nodes": "",
+      "max-src-states": "",
+      "nopfsync": "0",
+      "nosync": "0",
+      "overload": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "EXAMPLE_TABLE": {
+        "selected": 0,
+        "value": "EXAMPLE_TABLE"
+       }
+      },
+      "prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "prio_group": "300000",
+      "protocol": {
+       "ICMP": {
+        "selected": 0,
+        "value": "ICMP"
+       },
+       "IPV6-ICMP": {
+        "selected": 0,
+        "value": "IPV6-ICMP"
+       },
+       "TCP": {
+        "selected": 0,
+        "value": "TCP"
+       },
+       "TCP/UDP": {
+        "selected": 0,
+        "value": "TCP/UDP"
+       },
+       "UDP": {
+        "selected": 0,
+        "value": "UDP"
+       },
+       "any": {
+        "selected": 1,
+        "value": "any"
+       }
+      },
+      "quick": "1",
+      "received-on": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "received-on-not": "0",
+      "replyto": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "sched": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sequence": "100",
+      "set-prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "set-prio-low": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "shaper1": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "shaper2": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sort_order": "300000.0000100",
+      "source_net": "lan",
+      "source_not": "0",
+      "source_port": "",
+      "state-policy": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "floating": {
+        "selected": 0,
+        "value": "Floating"
+       },
+       "if-bound": {
+        "selected": 0,
+        "value": "Interface bound"
+       }
+      },
+      "statetimeout": "",
+      "statetype": {
+       "keep": {
+        "selected": 1,
+        "value": "keep"
+       },
+       "modulate": {
+        "selected": 0,
+        "value": "modulate"
+       },
+       "none": {
+        "selected": 0,
+        "value": "none"
+       },
+       "sloppy": {
+        "selected": 0,
+        "value": "sloppy"
+       },
+       "synproxy": {
+        "selected": 0,
+        "value": "synproxy"
+       }
+      },
+      "tag": "",
+      "tagged": "",
+      "tcpflags1": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags2": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags_any": "0",
+      "tos": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "lowdelay": {
+        "selected": 0,
+        "value": "lowdelay"
+       },
+       "throughput": {
+        "selected": 0,
+        "value": "throughput"
+       }
+      },
+      "udp-first": "",
+      "udp-multiple": "",
+      "udp-single": ""
+     },
+     "7c3e9b1d-0000-4000-8000-000000000002": {
+      "%destination_net": "EXAMPLE_LAN_NETS",
+      "%source_net": "",
+      "action": {
+       "block": {
+        "selected": 1,
+        "value": "Block"
+       },
+       "pass": {
+        "selected": 0,
+        "value": "Pass"
+       },
+       "reject": {
+        "selected": 0,
+        "value": "Reject"
+       }
+      },
+      "adaptiveend": "",
+      "adaptivestart": "",
+      "allowopts": "0",
+      "audit": {
+       "created": "",
+       "updated": "",
+       "userdata": ""
+      },
+      "categories": {
+       "5e8a1c3f-0000-4000-8000-0000000000c1": {
+        "selected": 1,
+        "value": "Example"
+       },
+       "5e8a1c3f-0000-4000-8000-0000000000c2": {
+        "selected": 0,
+        "value": "Office"
+       }
+      },
+      "description": "Block guests to LAN",
+      "destination_net": "192.0.2.0/24",
+      "destination_not": "0",
+      "destination_port": "",
+      "direction": {
+       "any": {
+        "selected": 0,
+        "value": "Any"
+       },
+       "in": {
+        "selected": 1,
+        "value": "In"
+       },
+       "out": {
+        "selected": 0,
+        "value": "Out"
+       }
+      },
+      "disablereplyto": "0",
+      "divert-to": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "enabled": "1",
+      "gateway": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "icmp6type": {
+       "1": {
+        "selected": 0,
+        "value": "type 1"
+       },
+       "128": {
+        "selected": 0,
+        "value": "type 128"
+       },
+       "129": {
+        "selected": 0,
+        "value": "type 129"
+       },
+       "130": {
+        "selected": 0,
+        "value": "type 130"
+       },
+       "131": {
+        "selected": 0,
+        "value": "type 131"
+       },
+       "132": {
+        "selected": 0,
+        "value": "type 132"
+       },
+       "133": {
+        "selected": 0,
+        "value": "type 133"
+       },
+       "134": {
+        "selected": 0,
+        "value": "type 134"
+       },
+       "135": {
+        "selected": 0,
+        "value": "type 135"
+       },
+       "136": {
+        "selected": 0,
+        "value": "type 136"
+       },
+       "137": {
+        "selected": 0,
+        "value": "type 137"
+       },
+       "138": {
+        "selected": 0,
+        "value": "type 138"
+       },
+       "139": {
+        "selected": 0,
+        "value": "type 139"
+       },
+       "140": {
+        "selected": 0,
+        "value": "type 140"
+       },
+       "2": {
+        "selected": 0,
+        "value": "type 2"
+       },
+       "200": {
+        "selected": 0,
+        "value": "type 200"
+       },
+       "201": {
+        "selected": 0,
+        "value": "type 201"
+       },
+       "3": {
+        "selected": 0,
+        "value": "type 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "type 4"
+       }
+      },
+      "icmptype": {
+       "echorep": {
+        "selected": 0,
+        "value": "echorep"
+       },
+       "echoreq": {
+        "selected": 0,
+        "value": "echoreq"
+       },
+       "paramprob": {
+        "selected": 0,
+        "value": "paramprob"
+       },
+       "photuris": {
+        "selected": 0,
+        "value": "photuris"
+       },
+       "redir": {
+        "selected": 0,
+        "value": "redir"
+       },
+       "routeradv": {
+        "selected": 0,
+        "value": "routeradv"
+       },
+       "routersol": {
+        "selected": 0,
+        "value": "routersol"
+       },
+       "squery": {
+        "selected": 0,
+        "value": "squery"
+       },
+       "timerep": {
+        "selected": 0,
+        "value": "timerep"
+       },
+       "timereq": {
+        "selected": 0,
+        "value": "timereq"
+       },
+       "timex": {
+        "selected": 0,
+        "value": "timex"
+       },
+       "unreach": {
+        "selected": 0,
+        "value": "unreach"
+       }
+      },
+      "interface": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 1,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "interfacenot": "0",
+      "ipprotocol": {
+       "inet": {
+        "selected": 1,
+        "value": "IPv4"
+       },
+       "inet46": {
+        "selected": 0,
+        "value": "IPv4+IPv6"
+       },
+       "inet6": {
+        "selected": 0,
+        "value": "IPv6"
+       }
+      },
+      "log": "1",
+      "max": "",
+      "max-pkt-rate-number": "",
+      "max-pkt-rate-seconds": "",
+      "max-src-conn": "",
+      "max-src-conn-rate": "",
+      "max-src-conn-rates": "",
+      "max-src-nodes": "",
+      "max-src-states": "",
+      "nopfsync": "0",
+      "nosync": "0",
+      "overload": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "EXAMPLE_TABLE": {
+        "selected": 0,
+        "value": "EXAMPLE_TABLE"
+       }
+      },
+      "prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "prio_group": "300000",
+      "protocol": {
+       "ICMP": {
+        "selected": 0,
+        "value": "ICMP"
+       },
+       "IPV6-ICMP": {
+        "selected": 0,
+        "value": "IPV6-ICMP"
+       },
+       "TCP": {
+        "selected": 0,
+        "value": "TCP"
+       },
+       "TCP/UDP": {
+        "selected": 0,
+        "value": "TCP/UDP"
+       },
+       "UDP": {
+        "selected": 0,
+        "value": "UDP"
+       },
+       "any": {
+        "selected": 1,
+        "value": "any"
+       }
+      },
+      "quick": "1",
+      "received-on": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "received-on-not": "0",
+      "replyto": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "sched": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sequence": "200",
+      "set-prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "set-prio-low": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "shaper1": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "shaper2": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sort_order": "300000.0000200",
+      "source_net": "198.51.100.0/24",
+      "source_not": "0",
+      "source_port": "",
+      "state-policy": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "floating": {
+        "selected": 0,
+        "value": "Floating"
+       },
+       "if-bound": {
+        "selected": 0,
+        "value": "Interface bound"
+       }
+      },
+      "statetimeout": "",
+      "statetype": {
+       "keep": {
+        "selected": 1,
+        "value": "keep"
+       },
+       "modulate": {
+        "selected": 0,
+        "value": "modulate"
+       },
+       "none": {
+        "selected": 0,
+        "value": "none"
+       },
+       "sloppy": {
+        "selected": 0,
+        "value": "sloppy"
+       },
+       "synproxy": {
+        "selected": 0,
+        "value": "synproxy"
+       }
+      },
+      "tag": "",
+      "tagged": "",
+      "tcpflags1": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags2": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags_any": "0",
+      "tos": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "lowdelay": {
+        "selected": 0,
+        "value": "lowdelay"
+       },
+       "throughput": {
+        "selected": 0,
+        "value": "throughput"
+       }
+      },
+      "udp-first": "",
+      "udp-multiple": "",
+      "udp-single": ""
+     },
+     "7c3e9b1d-0000-4000-8000-000000000003": {
+      "%destination_net": "",
+      "%source_net": "",
+      "action": {
+       "block": {
+        "selected": 0,
+        "value": "Block"
+       },
+       "pass": {
+        "selected": 1,
+        "value": "Pass"
+       },
+       "reject": {
+        "selected": 0,
+        "value": "Reject"
+       }
+      },
+      "adaptiveend": "",
+      "adaptivestart": "",
+      "allowopts": "0",
+      "audit": {
+       "created": "",
+       "updated": "",
+       "userdata": ""
+      },
+      "categories": {
+       "5e8a1c3f-0000-4000-8000-0000000000c1": {
+        "selected": 1,
+        "value": "Example"
+       },
+       "5e8a1c3f-0000-4000-8000-0000000000c2": {
+        "selected": 1,
+        "value": "Office"
+       }
+      },
+      "description": "Web from WAN",
+      "destination_net": "192.0.2.10",
+      "destination_not": "0",
+      "destination_port": "443",
+      "direction": {
+       "any": {
+        "selected": 0,
+        "value": "Any"
+       },
+       "in": {
+        "selected": 1,
+        "value": "In"
+       },
+       "out": {
+        "selected": 0,
+        "value": "Out"
+       }
+      },
+      "disablereplyto": "0",
+      "divert-to": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "enabled": "0",
+      "gateway": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "icmp6type": {
+       "1": {
+        "selected": 0,
+        "value": "type 1"
+       },
+       "128": {
+        "selected": 0,
+        "value": "type 128"
+       },
+       "129": {
+        "selected": 0,
+        "value": "type 129"
+       },
+       "130": {
+        "selected": 0,
+        "value": "type 130"
+       },
+       "131": {
+        "selected": 0,
+        "value": "type 131"
+       },
+       "132": {
+        "selected": 0,
+        "value": "type 132"
+       },
+       "133": {
+        "selected": 0,
+        "value": "type 133"
+       },
+       "134": {
+        "selected": 0,
+        "value": "type 134"
+       },
+       "135": {
+        "selected": 0,
+        "value": "type 135"
+       },
+       "136": {
+        "selected": 0,
+        "value": "type 136"
+       },
+       "137": {
+        "selected": 0,
+        "value": "type 137"
+       },
+       "138": {
+        "selected": 0,
+        "value": "type 138"
+       },
+       "139": {
+        "selected": 0,
+        "value": "type 139"
+       },
+       "140": {
+        "selected": 0,
+        "value": "type 140"
+       },
+       "2": {
+        "selected": 0,
+        "value": "type 2"
+       },
+       "200": {
+        "selected": 0,
+        "value": "type 200"
+       },
+       "201": {
+        "selected": 0,
+        "value": "type 201"
+       },
+       "3": {
+        "selected": 0,
+        "value": "type 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "type 4"
+       }
+      },
+      "icmptype": {
+       "echorep": {
+        "selected": 0,
+        "value": "echorep"
+       },
+       "echoreq": {
+        "selected": 0,
+        "value": "echoreq"
+       },
+       "paramprob": {
+        "selected": 0,
+        "value": "paramprob"
+       },
+       "photuris": {
+        "selected": 0,
+        "value": "photuris"
+       },
+       "redir": {
+        "selected": 0,
+        "value": "redir"
+       },
+       "routeradv": {
+        "selected": 0,
+        "value": "routeradv"
+       },
+       "routersol": {
+        "selected": 0,
+        "value": "routersol"
+       },
+       "squery": {
+        "selected": 0,
+        "value": "squery"
+       },
+       "timerep": {
+        "selected": 0,
+        "value": "timerep"
+       },
+       "timereq": {
+        "selected": 0,
+        "value": "timereq"
+       },
+       "timex": {
+        "selected": 0,
+        "value": "timex"
+       },
+       "unreach": {
+        "selected": 0,
+        "value": "unreach"
+       }
+      },
+      "interface": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 1,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "interfacenot": "0",
+      "ipprotocol": {
+       "inet": {
+        "selected": 1,
+        "value": "IPv4"
+       },
+       "inet46": {
+        "selected": 0,
+        "value": "IPv4+IPv6"
+       },
+       "inet6": {
+        "selected": 0,
+        "value": "IPv6"
+       }
+      },
+      "log": "1",
+      "max": "100",
+      "max-pkt-rate-number": "",
+      "max-pkt-rate-seconds": "",
+      "max-src-conn": "",
+      "max-src-conn-rate": "10",
+      "max-src-conn-rates": "5",
+      "max-src-nodes": "",
+      "max-src-states": "",
+      "nopfsync": "0",
+      "nosync": "0",
+      "overload": {
+       "": {
+        "selected": 0,
+        "value": "None"
+       },
+       "EXAMPLE_TABLE": {
+        "selected": 1,
+        "value": "EXAMPLE_TABLE"
+       }
+      },
+      "prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "prio_group": "300000",
+      "protocol": {
+       "ICMP": {
+        "selected": 0,
+        "value": "ICMP"
+       },
+       "IPV6-ICMP": {
+        "selected": 0,
+        "value": "IPV6-ICMP"
+       },
+       "TCP": {
+        "selected": 1,
+        "value": "TCP"
+       },
+       "TCP/UDP": {
+        "selected": 0,
+        "value": "TCP/UDP"
+       },
+       "UDP": {
+        "selected": 0,
+        "value": "UDP"
+       },
+       "any": {
+        "selected": 0,
+        "value": "any"
+       }
+      },
+      "quick": "1",
+      "received-on": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "received-on-not": "0",
+      "replyto": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "sched": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sequence": "300",
+      "set-prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "set-prio-low": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "shaper1": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "shaper2": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sort_order": "300000.0000300",
+      "source_net": "any",
+      "source_not": "0",
+      "source_port": "",
+      "state-policy": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "floating": {
+        "selected": 0,
+        "value": "Floating"
+       },
+       "if-bound": {
+        "selected": 0,
+        "value": "Interface bound"
+       }
+      },
+      "statetimeout": "3600",
+      "statetype": {
+       "keep": {
+        "selected": 1,
+        "value": "keep"
+       },
+       "modulate": {
+        "selected": 0,
+        "value": "modulate"
+       },
+       "none": {
+        "selected": 0,
+        "value": "none"
+       },
+       "sloppy": {
+        "selected": 0,
+        "value": "sloppy"
+       },
+       "synproxy": {
+        "selected": 0,
+        "value": "synproxy"
+       }
+      },
+      "tag": "",
+      "tagged": "",
+      "tcpflags1": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 1,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags2": {
+       "ack": {
+        "selected": 1,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 1,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags_any": "0",
+      "tos": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "lowdelay": {
+        "selected": 0,
+        "value": "lowdelay"
+       },
+       "throughput": {
+        "selected": 0,
+        "value": "throughput"
+       }
+      },
+      "udp-first": "",
+      "udp-multiple": "",
+      "udp-single": ""
+     },
+     "7c3e9b1d-0000-4000-8000-000000000004": {
+      "%destination_net": "",
+      "%source_net": "",
+      "action": {
+       "block": {
+        "selected": 0,
+        "value": "Block"
+       },
+       "pass": {
+        "selected": 1,
+        "value": "Pass"
+       },
+       "reject": {
+        "selected": 0,
+        "value": "Reject"
+       }
+      },
+      "adaptiveend": "",
+      "adaptivestart": "",
+      "allowopts": "0",
+      "audit": {
+       "created": "",
+       "updated": "",
+       "userdata": ""
+      },
+      "categories": {
+       "5e8a1c3f-0000-4000-8000-0000000000c1": {
+        "selected": 0,
+        "value": "Example"
+       },
+       "5e8a1c3f-0000-4000-8000-0000000000c2": {
+        "selected": 0,
+        "value": "Office"
+       }
+      },
+      "description": "ICMPv6 echo",
+      "destination_net": "2001:db8::/64",
+      "destination_not": "0",
+      "destination_port": "",
+      "direction": {
+       "any": {
+        "selected": 0,
+        "value": "Any"
+       },
+       "in": {
+        "selected": 1,
+        "value": "In"
+       },
+       "out": {
+        "selected": 0,
+        "value": "Out"
+       }
+      },
+      "disablereplyto": "0",
+      "divert-to": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "enabled": "1",
+      "gateway": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "icmp6type": {
+       "1": {
+        "selected": 0,
+        "value": "type 1"
+       },
+       "128": {
+        "selected": 1,
+        "value": "type 128"
+       },
+       "129": {
+        "selected": 1,
+        "value": "type 129"
+       },
+       "130": {
+        "selected": 0,
+        "value": "type 130"
+       },
+       "131": {
+        "selected": 0,
+        "value": "type 131"
+       },
+       "132": {
+        "selected": 0,
+        "value": "type 132"
+       },
+       "133": {
+        "selected": 0,
+        "value": "type 133"
+       },
+       "134": {
+        "selected": 0,
+        "value": "type 134"
+       },
+       "135": {
+        "selected": 0,
+        "value": "type 135"
+       },
+       "136": {
+        "selected": 0,
+        "value": "type 136"
+       },
+       "137": {
+        "selected": 0,
+        "value": "type 137"
+       },
+       "138": {
+        "selected": 0,
+        "value": "type 138"
+       },
+       "139": {
+        "selected": 0,
+        "value": "type 139"
+       },
+       "140": {
+        "selected": 0,
+        "value": "type 140"
+       },
+       "2": {
+        "selected": 0,
+        "value": "type 2"
+       },
+       "200": {
+        "selected": 0,
+        "value": "type 200"
+       },
+       "201": {
+        "selected": 0,
+        "value": "type 201"
+       },
+       "3": {
+        "selected": 0,
+        "value": "type 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "type 4"
+       }
+      },
+      "icmptype": {
+       "echorep": {
+        "selected": 0,
+        "value": "echorep"
+       },
+       "echoreq": {
+        "selected": 0,
+        "value": "echoreq"
+       },
+       "paramprob": {
+        "selected": 0,
+        "value": "paramprob"
+       },
+       "photuris": {
+        "selected": 0,
+        "value": "photuris"
+       },
+       "redir": {
+        "selected": 0,
+        "value": "redir"
+       },
+       "routeradv": {
+        "selected": 0,
+        "value": "routeradv"
+       },
+       "routersol": {
+        "selected": 0,
+        "value": "routersol"
+       },
+       "squery": {
+        "selected": 0,
+        "value": "squery"
+       },
+       "timerep": {
+        "selected": 0,
+        "value": "timerep"
+       },
+       "timereq": {
+        "selected": 0,
+        "value": "timereq"
+       },
+       "timex": {
+        "selected": 0,
+        "value": "timex"
+       },
+       "unreach": {
+        "selected": 0,
+        "value": "unreach"
+       }
+      },
+      "interface": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 1,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "interfacenot": "0",
+      "ipprotocol": {
+       "inet": {
+        "selected": 0,
+        "value": "IPv4"
+       },
+       "inet46": {
+        "selected": 0,
+        "value": "IPv4+IPv6"
+       },
+       "inet6": {
+        "selected": 1,
+        "value": "IPv6"
+       }
+      },
+      "log": "0",
+      "max": "",
+      "max-pkt-rate-number": "",
+      "max-pkt-rate-seconds": "",
+      "max-src-conn": "",
+      "max-src-conn-rate": "",
+      "max-src-conn-rates": "",
+      "max-src-nodes": "",
+      "max-src-states": "",
+      "nopfsync": "0",
+      "nosync": "0",
+      "overload": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "EXAMPLE_TABLE": {
+        "selected": 0,
+        "value": "EXAMPLE_TABLE"
+       }
+      },
+      "prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "prio_group": "300000",
+      "protocol": {
+       "ICMP": {
+        "selected": 0,
+        "value": "ICMP"
+       },
+       "IPV6-ICMP": {
+        "selected": 1,
+        "value": "IPV6-ICMP"
+       },
+       "TCP": {
+        "selected": 0,
+        "value": "TCP"
+       },
+       "TCP/UDP": {
+        "selected": 0,
+        "value": "TCP/UDP"
+       },
+       "UDP": {
+        "selected": 0,
+        "value": "UDP"
+       },
+       "any": {
+        "selected": 0,
+        "value": "any"
+       }
+      },
+      "quick": "1",
+      "received-on": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "received-on-not": "0",
+      "replyto": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "sched": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sequence": "400",
+      "set-prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "set-prio-low": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "shaper1": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "shaper2": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sort_order": "300000.0000400",
+      "source_net": "any",
+      "source_not": "0",
+      "source_port": "",
+      "state-policy": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "floating": {
+        "selected": 0,
+        "value": "Floating"
+       },
+       "if-bound": {
+        "selected": 0,
+        "value": "Interface bound"
+       }
+      },
+      "statetimeout": "",
+      "statetype": {
+       "keep": {
+        "selected": 1,
+        "value": "keep"
+       },
+       "modulate": {
+        "selected": 0,
+        "value": "modulate"
+       },
+       "none": {
+        "selected": 0,
+        "value": "none"
+       },
+       "sloppy": {
+        "selected": 0,
+        "value": "sloppy"
+       },
+       "synproxy": {
+        "selected": 0,
+        "value": "synproxy"
+       }
+      },
+      "tag": "",
+      "tagged": "",
+      "tcpflags1": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags2": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags_any": "0",
+      "tos": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "lowdelay": {
+        "selected": 0,
+        "value": "lowdelay"
+       },
+       "throughput": {
+        "selected": 0,
+        "value": "throughput"
+       }
+      },
+      "udp-first": "",
+      "udp-multiple": "",
+      "udp-single": ""
+     },
+     "7c3e9b1d-0000-4000-8000-000000000005": {
+      "%destination_net": "EXAMPLE_DNS",
+      "%source_net": "",
+      "action": {
+       "block": {
+        "selected": 0,
+        "value": "Block"
+       },
+       "pass": {
+        "selected": 1,
+        "value": "Pass"
+       },
+       "reject": {
+        "selected": 0,
+        "value": "Reject"
+       }
+      },
+      "adaptiveend": "",
+      "adaptivestart": "",
+      "allowopts": "0",
+      "audit": {
+       "created": "",
+       "updated": "",
+       "userdata": ""
+      },
+      "categories": {
+       "5e8a1c3f-0000-4000-8000-0000000000c1": {
+        "selected": 0,
+        "value": "Example"
+       },
+       "5e8a1c3f-0000-4000-8000-0000000000c2": {
+        "selected": 0,
+        "value": "Office"
+       }
+      },
+      "description": "VPN clients to DNS",
+      "destination_net": "192.0.2.53",
+      "destination_not": "0",
+      "destination_port": "53",
+      "direction": {
+       "any": {
+        "selected": 0,
+        "value": "Any"
+       },
+       "in": {
+        "selected": 1,
+        "value": "In"
+       },
+       "out": {
+        "selected": 0,
+        "value": "Out"
+       }
+      },
+      "disablereplyto": "0",
+      "divert-to": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "enabled": "1",
+      "gateway": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "icmp6type": {
+       "1": {
+        "selected": 0,
+        "value": "type 1"
+       },
+       "128": {
+        "selected": 0,
+        "value": "type 128"
+       },
+       "129": {
+        "selected": 0,
+        "value": "type 129"
+       },
+       "130": {
+        "selected": 0,
+        "value": "type 130"
+       },
+       "131": {
+        "selected": 0,
+        "value": "type 131"
+       },
+       "132": {
+        "selected": 0,
+        "value": "type 132"
+       },
+       "133": {
+        "selected": 0,
+        "value": "type 133"
+       },
+       "134": {
+        "selected": 0,
+        "value": "type 134"
+       },
+       "135": {
+        "selected": 0,
+        "value": "type 135"
+       },
+       "136": {
+        "selected": 0,
+        "value": "type 136"
+       },
+       "137": {
+        "selected": 0,
+        "value": "type 137"
+       },
+       "138": {
+        "selected": 0,
+        "value": "type 138"
+       },
+       "139": {
+        "selected": 0,
+        "value": "type 139"
+       },
+       "140": {
+        "selected": 0,
+        "value": "type 140"
+       },
+       "2": {
+        "selected": 0,
+        "value": "type 2"
+       },
+       "200": {
+        "selected": 0,
+        "value": "type 200"
+       },
+       "201": {
+        "selected": 0,
+        "value": "type 201"
+       },
+       "3": {
+        "selected": 0,
+        "value": "type 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "type 4"
+       }
+      },
+      "icmptype": {
+       "echorep": {
+        "selected": 0,
+        "value": "echorep"
+       },
+       "echoreq": {
+        "selected": 0,
+        "value": "echoreq"
+       },
+       "paramprob": {
+        "selected": 0,
+        "value": "paramprob"
+       },
+       "photuris": {
+        "selected": 0,
+        "value": "photuris"
+       },
+       "redir": {
+        "selected": 0,
+        "value": "redir"
+       },
+       "routeradv": {
+        "selected": 0,
+        "value": "routeradv"
+       },
+       "routersol": {
+        "selected": 0,
+        "value": "routersol"
+       },
+       "squery": {
+        "selected": 0,
+        "value": "squery"
+       },
+       "timerep": {
+        "selected": 0,
+        "value": "timerep"
+       },
+       "timereq": {
+        "selected": 0,
+        "value": "timereq"
+       },
+       "timex": {
+        "selected": 0,
+        "value": "timex"
+       },
+       "unreach": {
+        "selected": 0,
+        "value": "unreach"
+       }
+      },
+      "interface": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 1,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "interfacenot": "0",
+      "ipprotocol": {
+       "inet": {
+        "selected": 1,
+        "value": "IPv4"
+       },
+       "inet46": {
+        "selected": 0,
+        "value": "IPv4+IPv6"
+       },
+       "inet6": {
+        "selected": 0,
+        "value": "IPv6"
+       }
+      },
+      "log": "0",
+      "max": "",
+      "max-pkt-rate-number": "",
+      "max-pkt-rate-seconds": "",
+      "max-src-conn": "",
+      "max-src-conn-rate": "",
+      "max-src-conn-rates": "",
+      "max-src-nodes": "",
+      "max-src-states": "",
+      "nopfsync": "0",
+      "nosync": "0",
+      "overload": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       },
+       "EXAMPLE_TABLE": {
+        "selected": 0,
+        "value": "EXAMPLE_TABLE"
+       }
+      },
+      "prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "prio_group": "300000",
+      "protocol": {
+       "ICMP": {
+        "selected": 0,
+        "value": "ICMP"
+       },
+       "IPV6-ICMP": {
+        "selected": 0,
+        "value": "IPV6-ICMP"
+       },
+       "TCP": {
+        "selected": 0,
+        "value": "TCP"
+       },
+       "TCP/UDP": {
+        "selected": 1,
+        "value": "TCP/UDP"
+       },
+       "UDP": {
+        "selected": 0,
+        "value": "UDP"
+       },
+       "any": {
+        "selected": 0,
+        "value": "any"
+       }
+      },
+      "quick": "1",
+      "received-on": {
+       "lan": {
+        "selected": 0,
+        "value": "LAN"
+       },
+       "opt1": {
+        "selected": 0,
+        "value": "EXAMPLE_OPT"
+       },
+       "wan": {
+        "selected": 0,
+        "value": "WAN"
+       },
+       "wireguard": {
+        "selected": 0,
+        "value": "WireGuard (Group)"
+       }
+      },
+      "received-on-not": "0",
+      "replyto": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "EXAMPLE_GW": {
+        "selected": 0,
+        "value": "EXAMPLE_GW 192.0.2.1"
+       }
+      },
+      "sched": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sequence": "500",
+      "set-prio": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "set-prio-low": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "0": {
+        "selected": 0,
+        "value": "Priority 0"
+       },
+       "1": {
+        "selected": 0,
+        "value": "Priority 1"
+       },
+       "2": {
+        "selected": 0,
+        "value": "Priority 2"
+       },
+       "3": {
+        "selected": 0,
+        "value": "Priority 3"
+       },
+       "4": {
+        "selected": 0,
+        "value": "Priority 4"
+       },
+       "5": {
+        "selected": 0,
+        "value": "Priority 5"
+       },
+       "6": {
+        "selected": 0,
+        "value": "Priority 6"
+       },
+       "7": {
+        "selected": 0,
+        "value": "Priority 7"
+       }
+      },
+      "shaper1": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "shaper2": {
+       "": {
+        "selected": 1,
+        "value": "None"
+       }
+      },
+      "sort_order": "300000.0000500",
+      "source_net": "any",
+      "source_not": "0",
+      "source_port": "",
+      "state-policy": {
+       "": {
+        "selected": 1,
+        "value": "Default"
+       },
+       "floating": {
+        "selected": 0,
+        "value": "Floating"
+       },
+       "if-bound": {
+        "selected": 0,
+        "value": "Interface bound"
+       }
+      },
+      "statetimeout": "",
+      "statetype": {
+       "keep": {
+        "selected": 1,
+        "value": "keep"
+       },
+       "modulate": {
+        "selected": 0,
+        "value": "modulate"
+       },
+       "none": {
+        "selected": 0,
+        "value": "none"
+       },
+       "sloppy": {
+        "selected": 0,
+        "value": "sloppy"
+       },
+       "synproxy": {
+        "selected": 0,
+        "value": "synproxy"
+       }
+      },
+      "tag": "",
+      "tagged": "",
+      "tcpflags1": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags2": {
+       "ack": {
+        "selected": 0,
+        "value": "ACK"
+       },
+       "cwr": {
+        "selected": 0,
+        "value": "CWR"
+       },
+       "ece": {
+        "selected": 0,
+        "value": "ECE"
+       },
+       "fin": {
+        "selected": 0,
+        "value": "FIN"
+       },
+       "psh": {
+        "selected": 0,
+        "value": "PSH"
+       },
+       "rst": {
+        "selected": 0,
+        "value": "RST"
+       },
+       "syn": {
+        "selected": 0,
+        "value": "SYN"
+       },
+       "urg": {
+        "selected": 0,
+        "value": "URG"
+       }
+      },
+      "tcpflags_any": "0",
+      "tos": {
+       "": {
+        "selected": 1,
+        "value": "Any"
+       },
+       "lowdelay": {
+        "selected": 0,
+        "value": "lowdelay"
+       },
+       "throughput": {
+        "selected": 0,
+        "value": "throughput"
+       }
+      },
+      "udp-first": "",
+      "udp-multiple": "",
+      "udp-single": ""
+     }
+    }
+   }
+  }
+ },
+ "/api/firewall/filter/search_rule": {
+  "current": 1,
+  "rowCount": 9,
+  "rows": [
+   {
+    "action": "block",
+    "description": "Block bogon networks",
+    "ipprotocol": "inet",
+    "is_automatic": true,
+    "legacy": true,
+    "quick": true,
+    "sequence": "1",
+    "uuid": "automatic_block_bogons"
+   },
+   {
+    "action": "",
+    "description": "allow access to DHCP server",
+    "ipprotocol": "",
+    "is_automatic": true,
+    "legacy": true,
+    "quick": "1",
+    "sequence": "2",
+    "uuid": "automatic_dhcp_lan"
+   },
+   {
+    "%interface": "LAN",
+    "alias_meta_source_net": [],
+    "description": "Allow LAN to any",
+    "legacy": null,
+    "sequence": "100",
+    "uuid": "7c3e9b1d-0000-4000-8000-000000000001"
+   },
+   {
+    "%interface": "EXAMPLE_OPT",
+    "alias_meta_source_net": [],
+    "description": "Block guests to LAN",
+    "is_automatic": null,
+    "legacy": null,
+    "sequence": "200",
+    "uuid": "7c3e9b1d-0000-4000-8000-000000000002"
+   },
+   {
+    "%interface": "WAN",
+    "alias_meta_source_net": [],
+    "description": "Web from WAN",
+    "legacy": null,
+    "sequence": "300",
+    "uuid": "7c3e9b1d-0000-4000-8000-000000000003"
+   },
+   {
+    "%interface": "WAN",
+    "alias_meta_source_net": [],
+    "description": "ICMPv6 echo",
+    "is_automatic": null,
+    "legacy": null,
+    "sequence": "400",
+    "uuid": "7c3e9b1d-0000-4000-8000-000000000004"
+   },
+   {
+    "%interface": "WireGuard (Group)",
+    "alias_meta_source_net": [],
+    "description": "VPN clients to DNS",
+    "legacy": null,
+    "sequence": "500",
+    "uuid": "7c3e9b1d-0000-4000-8000-000000000005"
+   },
+   {
+    "action": "block",
+    "description": "Default deny / state violation rule",
+    "ipprotocol": "inet46",
+    "is_automatic": true,
+    "legacy": true,
+    "quick": null,
+    "sequence": "3",
+    "uuid": "automatic_default_deny"
+   },
+   {
+    "is_automatic": true,
+    "legacy": true,
+    "quick": false,
+    "sequence": "4",
+    "uuid": "automatic_no_description"
+   }
+  ],
+  "total": 9
+ },
  "/api/firewall/source_nat/get": {
   "filter": {
    "general": {

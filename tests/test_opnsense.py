@@ -33,8 +33,8 @@ import state  # noqa: E402
 
 ENV = {"HOME": "/home/x", "PATH": "/bin"}
 ALLOWED_MODULES = {"alias_multi", "unbound_host", "unbound_host_alias", "unbound_forward", "unbound_dot", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
-                   "monit_alert", "dnsmasq_range", "dnsmasq_option", "dnsmasq_general", "nat_destination", "nat_source", "raw",
-                   "all"}
+                   "monit_alert", "dnsmasq_range", "dnsmasq_option", "dnsmasq_general", "nat_destination", "nat_source", "rule",
+                   "raw", "all"}
 PLAYBOOK_FILES = sorted(OPN.glob("*.yml")) + sorted(OPN.glob("tasks/**/*.yml"))
 
 
@@ -1448,6 +1448,303 @@ class Nat(unittest.TestCase):
         self.assertIn("an automatic rule on the router has this description", quiet(state.normalize, "nat", fx)[2])
 
 
+RULES, RULE_ROWS = "/api/firewall/filter/get", "/api/firewall/filter/search_rule"
+LAN_ANY, GUESTS, WEB_IN, ICMP6, VPN_DNS = (f"7c3e9b1d-0000-4000-8000-00000000000{n}" for n in range(1, 6))
+
+
+def model(fx):
+    return fx[RULES]["filter"]["rules"]["rule"]
+
+
+def row_of(fx, uuid):
+    return next(r for r in fx[RULE_ROWS]["rows"] if r["uuid"] == uuid)
+
+
+class Rules(unittest.TestCase):
+    def raw(self, change):
+        fx = json.loads(json.dumps(FIXTURE))
+        change(fx)
+        return fx
+
+    def refused(self, change):
+        code, out, err = quiet(state.normalize, "rules", self.raw(change))
+        self.assertNotEqual(code, 0)
+        return out + err
+
+    def plan(self, change, fx=FIXTURE):
+        doc = example("rules")
+        change(doc)
+        self.assertEqual(state.validate("rules", doc, ENV), [])
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            return state.plan("rules", doc)
+
+    def rule(self, doc, description):
+        return next(r for r in doc["rules"] if r["description"] == description)
+
+    def test_rules_come_from_the_model_the_module_reads(self):
+        doc = norm("rules")
+        self.assertEqual([r["description"] for r in doc["rules"]],
+                         ["Allow LAN to any", "Block guests to LAN", "ICMPv6 echo", "Web from WAN"])
+        web, icmp6 = self.rule(doc, "Web from WAN"), self.rule(doc, "ICMPv6 echo")
+        self.assertEqual((web["enabled"], web["categories"], web["tcp_flags"], web["tcp_flags_clear"]),
+                         (False, ["Example", "Office"], ["syn"], ["ack", "syn"]), "categories by name")
+        self.assertEqual((web["max_states"], web["max_src_conn_rate"], web["overload"], web["state_timeout"]),
+                         (100, 10, "EXAMPLE_TABLE", 3600))
+        self.assertEqual(icmp6["icmpv6_type"], ["echorep", "echoreq"], "the module's names, not the router's numbers")
+        self.assertEqual({p for spec in state.AREAS["rules"].values() for p in (spec["path"], *spec["extra"])},
+                         {RULES, RULE_ROWS})
+
+    def test_wireguard_group_rules_and_automatic_rules_are_never_exported(self):
+        text = json.dumps(norm("rules"))
+        for gone in ("VPN clients to DNS", "Default deny", "bogon"):
+            self.assertNotIn(gone, text)
+        doc = example("rules")
+        doc["rules"][0]["interface"] = ["wireguard"]
+        self.assertIn("rules[0]: a rule on the WireGuard interface group stays in the UI",
+                      state.validate("rules", doc, ENV))
+        problems = self.plan(lambda d: d["rules"].append(dict(d["rules"][0], description="VPN clients to DNS")))[
+            "problems"]
+        self.assertTrue(any("a rule on the WireGuard interface group has this description" in p for p in problems),
+                        problems)
+
+    def test_a_rule_or_row_the_module_would_misread_is_refused(self):
+        cases = {"two actions": (lambda fx: model(fx)[LAN_ANY]["action"]["block"].update(selected=1),
+                                 "selects more than one, or an empty list, for action"),
+                 "an empty select": (lambda fx: model(fx)[LAN_ANY].update(gateway=[]),
+                                     "selects more than one, or an empty list, for gateway"),
+                 "unreadable digits": (lambda fx: model(fx)[VPN_DNS].update(tag="\u00b2"),
+                                       "digits the collection can't read"),
+                 "nosync": (lambda fx: model(fx)[GUESTS].update(nosync="1"), "never sends"),
+                 "received-on": (lambda fx: model(fx)[GUESTS]["received-on"]["lan"].update(selected=1),
+                                 "never sends"),
+                 "a field this tool doesn't know": (lambda fx: model(fx)[GUESTS].update({"FAKE-FIELD": "x"}),
+                                                    "never sends"),
+                 "an automatic model entry": (lambda fx: model(fx)[ICMP6].update(is_automatic="1"),
+                                              "an automatic rule in the filter model"),
+                 "an ICMPv6 key named like the module's type": (lambda fx: [r["icmp6type"].update(
+                     echoreq={"value": "echoreq", "selected": int(r is model(fx)[ICMP6])}) for r in model(fx).values()]
+                     and model(fx)[ICMP6]["icmp6type"]["128"].update(selected=0), "an ICMPv6 type the module has no name"),
+                 **{f"an automatic row's description {v!r}": (lambda fx, v=v: fx[RULE_ROWS]["rows"][0].update(
+                     description=v), "row 0 has a malformed description") for v in (0, False, [], {})},
+                 "an unknown field holding 0": (lambda fx: model(fx)[GUESTS].update({"FAKE-FIELD": "0"}),
+                                                 "fields this tool doesn't know"),
+                 "an unknown blank field": (lambda fx: model(fx)[GUESTS].update({"FAKE-FIELD": ""}),
+                                            "fields this tool doesn't know"),
+                 "an interface id with a comma": (lambda fx: [r["interface"].update(
+                     {"lan,wan": {"value": "X", "selected": 0}}) for r in model(fx).values()], "holds a comma"),
+                 "a category id with a comma": (lambda fx: [r["categories"].update(
+                     {"a,b": {"value": "X", "selected": 0}}) for r in model(fx).values()], "holds a comma"),
+                 "an active received-on option with a blank id": (lambda fx: [r["received-on"].update(
+                     {"": {"value": "X", "selected": int(r is model(fx)[GUESTS])}}) for r in model(fx).values()],
+                     "has a received-on interface"),
+                 "a category with a blank id": (lambda fx: [r["categories"].update(
+                     {"": {"value": "Blank", "selected": int(r is model(fx)[GUESTS])}}) for r in model(fx).values()],
+                     "an option with a blank id"),
+                 "two interfaces named like the WireGuard group": (lambda fx: [r["interface"].update(
+                     opt3={"value": "WireGuard home", "selected": 0}) for r in model(fx).values()],
+                     "more than one interface option is named like the WireGuard group"),
+                 "max-pkt-rate": (lambda fx: model(fx)[GUESTS].update({"max-pkt-rate-number": "5"}), "never sends"),
+                 "received-on-not": (lambda fx: model(fx)[GUESTS].update({"received-on-not": "1"}), "never sends"),
+                 "a display copy that is not text": (lambda fx: model(fx)[GUESTS].update({"%source_net": None}),
+                                                     "a display field that is not text"),
+                 "a missing field": (lambda fx: model(fx)[GUESTS].pop("statetype"), "has no statetype"),
+                 "a missing field on a WireGuard group rule": (lambda fx: model(fx)[VPN_DNS].pop("quick"),
+                                                               "has no quick"),
+                 "a malformed bool": (lambda fx: model(fx)[GUESTS].update(quick=""), "malformed quick"),
+                 "different options": (lambda fx: model(fx)[WEB_IN]["protocol"].pop("UDP"),
+                                       "different protocol options"),
+                 "different option names": (lambda fx: model(fx)[VPN_DNS]["interface"]["lan"].update(value="X"),
+                                            "different interface options"),
+                 "two categories of one name": (lambda fx: [r["categories"][next(iter(r["categories"]))].update(
+                     value="Office") for r in model(fx).values()], "two categories share a name"),
+                 "a second page": (lambda fx: fx[RULE_ROWS].update(total=99), "not one page of rows"),
+                 "no total": (lambda fx: fx[RULE_ROWS].pop("total"), "not one page of rows"),
+                 "a text is_automatic": (lambda fx: row_of(fx, LAN_ANY).update(is_automatic="0"),
+                                         "malformed is_automatic"),
+                 "a manual row without a UUID": (lambda fx: row_of(fx, LAN_ANY).update(uuid="x"), "not a UUID"),
+                 "a manual row of no rule": (lambda fx: fx[RULE_ROWS]["rows"].append(
+                     dict(row_of(fx, LAN_ANY), uuid=LAN_ANY[:-1] + "9")) or fx[RULE_ROWS].update(
+                     total=len(fx[RULE_ROWS]["rows"])), "manual rows are not the rules of the model"),
+                 "a rule with no row": (lambda fx: fx[RULE_ROWS].update(
+                     rows=[r for r in fx[RULE_ROWS]["rows"] if r["uuid"] != ICMP6], total=8),
+                     "manual rows are not the rules of the model"),
+                 "a row with another description": (lambda fx: row_of(fx, GUESTS).update(description="Other"),
+                                                    "manual rows are not the rules of the model"),
+                 "a row with a malformed description": (lambda fx: fx[RULE_ROWS]["rows"][0].update(description=5),
+                                                        "row 0 has a malformed description"),
+                 "no model": (lambda fx: fx[RULES].update(filter=None), "unexpected answer")}
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                err = self.refused(change)
+                self.assertIn(message, err)
+                self.assertNotIn("FAKE-FIELD", err)
+
+    def test_display_copies_and_derived_order_fields_are_ignored(self):
+        fx = self.raw(lambda fx: model(fx)[WEB_IN].update({"%source_net": "EXAMPLE_ANY", "%destination_net": "Web",
+                                                          "sort_order": "1.5", "prio_group": "9"}))
+        self.assertEqual(norm("rules", fx), example("rules"))
+        self.assertNotIn("EXAMPLE_ANY", json.dumps(norm("rules", fx)))
+
+    def test_the_wireguard_group_is_found_by_its_label_too(self):
+        def rename(fx):
+            for r in model(fx).values():
+                r["interface"] = {("wg_group" if k == "wireguard" else k): o for k, o in r["interface"].items()}
+        fx = self.raw(rename)
+        self.assertEqual(norm("rules", fx), example("rules"))
+        problems = self.plan(lambda d: d["rules"][0].update(interface=["wg_group"]), fx)["problems"]
+        self.assertIn("rules: Allow LAN to any: a rule on the WireGuard interface group stays in the UI", problems)
+        self.assertEqual(sorted(self.plan(lambda d: None, fx)["untouched"]), [VPN_DNS])
+
+    def test_what_automatic_rows_carry_is_tolerated(self):
+        fx = self.raw(lambda fx: (fx[RULE_ROWS]["rows"][0].update(quick=None, action="", ipprotocol="", description=None),
+                                  row_of(fx, GUESTS).pop("is_automatic", None)))
+        self.assertEqual(norm("rules", fx), example("rules"))
+
+    def test_a_malformed_row_or_model_entry_never_echoes_its_id(self):
+        err = self.refused(lambda fx: fx[RULE_ROWS]["rows"][1].update(uuid="FAKE-ROW-ID", is_automatic=1))
+        self.assertIn("row 1 has a malformed is_automatic", err)
+        self.assertNotIn("FAKE-ROW-ID", err)
+        err = self.refused(lambda fx: model(fx).update({"FAKE-SECRET-KEY": "x"}))
+        self.assertIn("entry 5 is not an object", err)
+        self.assertNotIn("FAKE-SECRET", err)
+
+    def test_values_the_module_would_refuse_or_rewrite_are_refused(self):
+        cases = {
+            "blank description": ({"description": " "}, "blank description"),
+            "numeric description": ({"description": "007"}, "would read a number"),
+            "numeric port": ({"destination_port": "0443"}, "would read a number"),
+            "unknown action": ({"action": "allow"}, "action is not one the module accepts"),
+            "any ip protocol": ({"ip_protocol": "any"}, "ip_protocol is not one"),
+            "blank state type": ({"state_type": ""}, "state_type is not one"),
+            "priority 8": ({"set_prio": "8"}, "set_prio is not one"),
+            "an icmp type the module lacks": ({"icmp_type": ["squery"]}, "icmp_type has an entry"),
+            "an icmpv6 number": ({"icmpv6_type": ["128"]}, "icmpv6_type has an entry"),
+            "a tcp flag": ({"tcp_flags": ["xmas"], "tcp_flags_clear": ["syn"]}, "tcp_flags has an entry"),
+            "tcp flags alone": ({"tcp_flags": ["syn"]}, "tcp_flags and tcp_flags_clear must be set together"),
+            "a connection rate alone": ({"max_src_conn_rate": 10}, "must be set together, or none"),
+            "an overload table alone": ({"overload": "EXAMPLE_TABLE"}, "must be set together, or none"),
+            "adaptive start alone": ({"adaptive_start": 5}, "adaptive_start and adaptive_end"),
+            "repeated interface": ({"interface": ["lan", "lan"]}, "interface has a blank or repeated entry"),
+            "blank category": ({"categories": [""]}, "categories has a blank"),
+            "blank protocol": ({"protocol": ""}, "blank protocol"),
+            "a negative limit": ({"max_states": -1}, "max_states must not be below 0"),
+            "sequence zero": ({"sequence": 0}, "sequence must be 1 to 999999"),
+            "blank sequence": ({"sequence": None}, "sequence is blank on the router"),
+            "state timeout zero": ({"state_timeout": 0}, "state_timeout must be at least 1"),
+            "interface as text": ({"interface": "lan"}, "malformed interface"),
+            "prio as number": ({"prio": 3}, "malformed prio"),
+            "quick as text": ({"quick": "1"}, "malformed quick"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                doc = example("rules")
+                doc["rules"][0].update(change)
+                errors = state.validate("rules", doc, ENV)
+                self.assertTrue(any(message in e for e in errors), errors)
+                self.assertNotIn("007", "".join(errors))
+        doc = example("rules")
+        doc["rules"].append(dict(doc["rules"][0]))
+        self.assertIn("rules[4]: same description as rules[0]", state.validate("rules", doc, ENV))
+        fx = self.raw(lambda fx: model(fx)[GUESTS].update(description="Allow LAN to any") or row_of(
+            fx, GUESTS).update(description="Allow LAN to any"))
+        self.assertIn("both Allow LAN to any", quiet(state.normalize, "rules", fx)[2])
+        fx = self.raw(lambda fx: model(fx)[GUESTS]["protocol"]["any"].update(selected=0))
+        self.assertIn("blank protocol", quiet(state.check, "rules", norm("rules", fx))[2])
+        fx = self.raw(lambda fx: model(fx)[GUESTS]["tcpflags1"]["syn"].update(selected=1))
+        self.assertIn("tcp_flags and tcp_flags_clear", quiet(state.check, "rules", norm("rules", fx))[2])
+
+    def test_the_plan_runs_the_export_checks_on_the_router(self):
+        fx = self.raw(lambda fx: model(fx)[GUESTS]["statetype"]["keep"].update(selected=0))
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            code, _, err = quiet(state.plan, "rules", example("rules"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("the router fails the export's checks", err)
+        self.assertIn("state_type is not one the module accepts", err)
+
+    def test_the_router_matches_the_example(self):
+        result = self.plan(lambda d: None)
+        self.assertEqual((result["changes"], result["problems"]), ([], []))
+        self.assertEqual(result["model"], model(FIXTURE))
+        self.assertEqual(sorted(result["untouched"]), [VPN_DNS], "the WireGuard group rule")
+        self.assertEqual(result["creates"], 0)
+        self.assertEqual(self.plan(lambda d: d["rules"].append(dict(d["rules"][0], description="New")))["creates"], 1)
+        self.assertEqual(sorted(self.plan(lambda d: d["rules"].pop(0))["untouched"]), [LAN_ANY, VPN_DNS])
+
+    def test_a_reordered_list_is_no_change(self):
+        result = self.plan(lambda d: (d["rules"].reverse(), self.rule(d, "Web from WAN").update(
+            categories=["Office", "Example"], tcp_flags_clear=["syn", "ack"])))
+        self.assertEqual((result["changes"], result["problems"]), ([], []))
+
+    def test_order_drift_is_shown(self):
+        result = self.plan(lambda d: self.rule(d, "Block guests to LAN").update(sequence=50))
+        self.assertIn("rules: Block guests to LAN: sequence: 200 -> 50", result["changes"])
+        self.assertTrue(any("Block guests to LAN: changes what an enabled block rule matches or where it sits in "
+                            "the order; it may block less" in c for c in result["changes"]), result["changes"])
+
+    def test_traffic_that_would_newly_pass_is_shown(self):
+        def notes(change):
+            return [c for c in self.plan(change)["changes"] if ": PASSES" in c or "STOPS BLOCKING" in c
+                    or "may pass more" in c]
+        new = dict(self.rule(example("rules"), "Allow LAN to any"), description="New pass")
+        self.assertTrue(any(c.startswith("rules: New pass: PASSES traffic") and "any from lan to any on lan" in c
+                            for c in notes(lambda d: d["rules"].append(new))))
+        self.assertEqual(notes(lambda d: d["rules"].append(dict(new, enabled=False))), [], "a new rule that is off")
+        self.assertEqual(notes(lambda d: d["rules"].append(dict(new, action="block"))), [])
+        self.assertTrue(any(c.startswith("rules: Web from WAN: PASSES traffic") and "192.0.2.10:443" in c
+                            for c in notes(lambda d: self.rule(d, "Web from WAN").update(enabled=True))))
+        swapped = notes(lambda d: self.rule(d, "Block guests to LAN").update(action="pass"))
+        self.assertTrue(any("Block guests to LAN: PASSES traffic" in c for c in swapped), swapped)
+        self.assertTrue(any("Block guests to LAN: STOPS BLOCKING" in c for c in swapped), swapped)
+        self.assertTrue(any("Block guests to LAN: STOPS BLOCKING" in c
+                            for c in notes(lambda d: self.rule(d, "Block guests to LAN").update(enabled=False))))
+        self.assertTrue(any("Allow LAN to any: changes what an enabled pass rule matches" in c and "may pass more" in c
+                            for c in notes(lambda d: self.rule(d, "Allow LAN to any").update(source_net="any"))))
+        self.assertEqual(notes(lambda d: self.rule(d, "Allow LAN to any").update(log=True)), [])
+        inverted = notes(lambda d: d["rules"].append(dict(new, int_not=True)))
+        self.assertTrue(any("on every interface except lan)" in c for c in inverted), inverted)
+        self.assertTrue(any("Allow LAN to any: changes what an enabled pass rule matches" in c for c in notes(
+            lambda d: self.rule(d, "Allow LAN to any").update(allow_opts=True))), "IP options newly pass")
+        multi = notes(lambda d: d["rules"].append(dict(new, interface=["lan", "opt1"])))
+        self.assertTrue(any("on lan, opt1)" in c for c in multi), multi)
+        fx = self.raw(lambda fx: model(fx)[LAN_ANY]["tos"]["lowdelay"].update(selected=1)
+                      or model(fx)[LAN_ANY]["tos"][""].update(selected=0))
+        self.assertTrue(any("Allow LAN to any: changes what an enabled pass rule matches" in c and "may pass more" in c
+                            for c in self.plan(lambda d: None, fx)["changes"]), "dropping a TOS match broadens")
+        self.assertTrue(any("Block guests to LAN: changes what an enabled block rule matches" in c
+                            and "may block less" in c for c in self.plan(
+                                lambda d: self.rule(d, "Block guests to LAN").update(prio="3"))["changes"]))
+        self.assertEqual(notes(lambda d: self.rule(d, "Allow LAN to any").update(enabled=False)), [])
+
+    def test_what_the_router_would_refuse_stops_the_plan(self):
+        cases = {
+            "an automatic rule's description": ({"description": "Default deny / state violation rule"},
+                                                "an automatic rule on the router has this description"),
+            "unknown interface": ({"interface": ["opt9"]}, "interface: a value it names is not on the router"),
+            "unknown protocol": ({"protocol": "tcp"}, "protocol: a value it names is not on the router"),
+            "unknown category": ({"categories": ["Gone"]}, "categories: a value it names is not on the router"),
+            "unknown gateway": ({"gateway": "OTHER_GW"}, "gateway: a value it names is not on the router"),
+            "unknown tos": ({"tos": "0x10"}, "tos: a value it names is not on the router"),
+            "unknown icmp type": ({"icmp_type": ["photuris"]}, None),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                problems = self.plan(lambda d: d["rules"][0].update(change))["problems"]
+                if message is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertTrue(any(message in p for p in problems), problems)
+
+    def test_no_rule_on_the_router_refuses_every_rule(self):
+        def empty(fx):
+            model_ = fx[RULES]["filter"]["rules"]
+            model_["rule"] = []
+            fx[RULE_ROWS].update(rows=[r for r in fx[RULE_ROWS]["rows"] if r.get("is_automatic")], total=4)
+        self.assertEqual(norm("rules", self.raw(empty))["rules"], [])
+        problems = self.plan(lambda d: None, self.raw(empty))["problems"]
+        self.assertEqual(len(problems), 4, problems)
+        self.assertTrue(all("no rule on the router lists the options to check it against" in p for p in problems))
+
+
 class Export(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -1523,6 +1820,20 @@ class Export(unittest.TestCase):
         self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "nat", "--stdout")[2])
         self.assertEqual({(m, u) for m, u, _ in self.calls}, {("GET", f"https://fw.example.lan:443{p}") for p in (
             DNAT, DNAT_ROWS, SNAT_ROWS, SNAT_GET, SNAT_DETAIL, SNAT_DETAIL[:-1] + "2")})
+
+    def test_rules_export_into_the_encrypted_file_only(self):
+        sealed = {}
+        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
+                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+            code, out, err = self.run_tool("export", "rules")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(sealed["rules.sops.yaml"]), example("rules"))
+        self.assertIn("4 rules encrypted", err)
+        self.assertIn("skipped 1 rules on the WireGuard interface group", err)
+        self.assertNotIn("VPN clients to DNS", out + err)
+        self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "rules", "--stdout")[2])
+        self.assertEqual({(m, u) for m, u, _ in self.calls},
+                         {("GET", f"https://fw.example.lan:443{p}") for p in (RULES, RULE_ROWS)})
 
     def test_wireguard_keys_never_reach_stdout(self):
         for argv in (("export", "wireguard", "--stdout"), ("export", "wireguard", "--with-keys", "--stdout")):
@@ -1860,6 +2171,7 @@ class Invariants(unittest.TestCase):
         self.assertIn("opnsense_area in opnsense_areas", text)
         self.assertIn("opnsense_area not in ['wireguard', 'monit', 'dnsmasq', 'nat'] or opnsense_wireguard_confirmed",
                       text)
+        self.assertIn("opnsense_area != 'rules' or opnsense_firewall_confirmed", text)
 
     @unittest.skipIf(yaml is None, "needs PyYAML")
     def test_playbook_structure(self):
@@ -1880,7 +2192,7 @@ class Invariants(unittest.TestCase):
                 if any(k.startswith("oxlorg.opnsense.") for k in task):
                     self.assertIs(task.get("failed_when"), False, "Ansible prints a failed task's message despite no_log")
                     self.assertIn("ansible.builtin.assert", after, f"{task['name']}: its failure must stop the run")
-                    if "oxlorg.opnsense.raw" in task:
+                    if "oxlorg.opnsense.raw" in task and task["oxlorg.opnsense.raw"]["command"] != "get":
                         key, other = ("result", "status") if f.stem == "wireguard" else ("status", "result")
                         self.assertIn(f"response.{key} ", after["ansible.builtin.assert"]["that"])
                         self.assertNotIn(f"response.{other}", after["ansible.builtin.assert"]["that"])
@@ -1895,9 +2207,12 @@ class Invariants(unittest.TestCase):
                         self.assertEqual(task["loop_control"]["break_when"],
                                          f"{task['register']}.failed_when_suppressed_exception is defined",
                                          "a failed write must stop the loop before the next item is written")
-                    if module == "oxlorg.opnsense.raw":
+                    if module == "oxlorg.opnsense.raw" and task[module]["command"] == "get":
+                        self.assertEqual((f.stem, task[module]["action"]), ("rules", "get"))
+                        self.assertIn("not opnsense_dry_run", task["when"])
+                    elif module == "oxlorg.opnsense.raw":
                         self.assertEqual((task[module]["command"], task[module]["action"]),
-                                         ("apply" if f.stem == "nat" else "reconfigure", "post"))
+                                         ("apply" if f.stem in ("nat", "rules") else "reconfigure", "post"))
                         self.assertIn("not opnsense_dry_run", task["when"])
                     elif module.startswith("oxlorg.opnsense."):
                         self.assertIs(task[module].get("reload"), False)
