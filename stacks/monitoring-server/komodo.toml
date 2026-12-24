@@ -21,6 +21,7 @@ config_files = [
   { path = "openbao-ca.crt", services = ["prometheus"], requires = "Restart" },
   { path = "pve-host.crt", services = ["pve-exporter"], requires = "Restart" },
   { path = "alertmanager.yml", services = ["alertmanager"], requires = "Restart" },
+  { path = "alertmanager-start.sh", services = ["alertmanager"], requires = "Restart" },
   { path = "loki-config.yaml", services = ["loki"], requires = "Restart" },
   { path = "grafana-datasources/datasources.yaml", services = ["grafana"], requires = "Restart" },
   { path = "grafana-dashboards-provider/homelab.yaml", services = ["grafana"], requires = "Restart" },

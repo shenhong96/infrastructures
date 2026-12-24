@@ -205,6 +205,41 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertEqual(mounts, ["/run/diag-wake:/run/diag-wake:ro"])
 
 
+class AlertmanagerSwitch(unittest.TestCase):
+    """start.sh with a stand-in for Alertmanager; mtls_alertmanager_lab.py runs the real one."""
+    def config(self, files, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in files:
+                Path(tmp, name).touch()
+            script = (GRAFANA / "alertmanager-start.sh").read_text()
+            for old, new in (("/etc/pki-identity", tmp), ("/tmp/alertmanager.yml", f"{tmp}/out.yml"),
+                             ("/etc/alertmanager/alertmanager.yml", str(GRAFANA / "alertmanager.yml")),
+                             ("exec /bin/alertmanager --config.file=", "exec cat ")):
+                self.assertIn(old, script)
+                script = script.replace(old, new)
+            return subprocess.run(["sh", "-c", script], env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout
+
+    def test_plain_unless_switched_on_with_a_certificate(self):
+        original = (GRAFANA / "alertmanager.yml").read_text()
+        files = ["tls.crt", "tls.key", "root_ca.crt"]
+        self.assertRegex((GRAFANA / "compose.yaml").read_text(), r'HERMES_MTLS: "off"')
+        self.assertEqual(self.config(files), original)
+        self.assertEqual(self.config(files, HERMES_MTLS="off"), original)
+        for missing in files:
+            self.assertEqual(self.config([f for f in files if f != missing], HERMES_MTLS="on"), original)
+
+    def test_switched_on_only_the_receivers_change_places(self):
+        plain = (GRAFANA / "alertmanager.yml").read_text()
+        on = self.config(["tls.crt", "tls.key", "root_ca.crt"], HERMES_MTLS="on")
+        changed = [(a.strip(), b.strip()) for a, b in zip(plain.splitlines(), on.splitlines()) if a != b]
+        self.assertEqual(changed, [("- name: hermes", "- name: hermes-plain"), ("- name: hermes-mtls", "- name: hermes")])
+        urls = lambda text: dict(re.findall(r"- name: (hermes\S*)\n    webhook_configs:\n      - url: (\S+)", text))
+        self.assertEqual(urls(plain)["hermes"], "http://10.0.96.1:18864/alertmanager")
+        self.assertEqual(urls(on)["hermes"], "https://10.0.96.1:18865/alertmanager")
+        self.assertIn("server_name: receiver.mtls.home.arpa", on)
+        self.assertNotIn("insecure_skip_verify", on)
+
+
 class Probes(unittest.TestCase):
     """No rule pages, by the owner's choice."""
 

@@ -13,6 +13,60 @@
 - While the Komodo exporter can't read Core, it drops its other series, so only the exporter's own alert fires.
 - Logs Drilldown patterns are held in memory for 3 hours and start empty after a restart.
 
+## Disk alerts
+
+The `Smart*` rules go to Hermes, one message per disk, repeated daily while the disk stays bad. Everything else except the heartbeat stays in the digest.
+
+**Merge order:** the Oracle receiver refuses a whole batch if it holds an alert name it does not know. The oracle change that adds the `Smart*` names must be live before this route is merged. The same goes for any new rule named `Smart...`. The heartbeat has its own batch, so a refused one never silences it.
+
+This replaces Scrutiny's own notifications. Once a disk alert has arrived through Hermes, remove the notify URL from `/opt/scrutiny/config/scrutiny.yaml` and restart Scrutiny; its web page stays. What Scrutiny counts as critical and the rules do not see:
+
+| Attribute | |
+|---|---|
+| 187 Reported uncorrectable errors | collected as `smart_reported_uncorrect`, but no rule uses it |
+| 188 Command timeout | not collected on purpose: vendors pack its raw value |
+| 10 Spin retry, 184 End-to-end error, 196 Reallocation events, 201 Soft read errors | not collected |
+| NVMe error log entries | not collected |
+| NVMe available spare | collected; it alerts only through the drive's own critical warning |
+
+Scrutiny also judges non-critical attributes by failure rates seen in other people's disks. The rules use fixed limits, plus the drive's own verdict (`SmartHealthFailed`).
+
+## Alertmanager to Hermes over mTLS
+
+Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On: the same to `10.0.96.1:18865`, where Alertmanager shows `alertmanager.client.home.arpa` and accepts only `receiver.mtls.home.arpa`. The receiver keeps its name, so nothing is sent twice.
+
+**The heartbeat takes this path.** If it stops for 15 minutes the owner is paged. So, in this order:
+
+1. The Oracle receiver listens on 18865 with its certificate, and still on 18864. The firewall and OPNsense let `192.168.9.162` reach it.
+2. The CA has the provisioner `alertmanager` for `alertmanager.client.home.arpa` (`docs/pki.md`), and `ansible/host_vars/monitoring/secrets.sops.yml` holds its private half as `pki_identity_jwks.alertmanager`.
+3. A new file `ansible/host_vars/monitoring/main.yml`, then `--tags pki_identity`. Alertmanager reads the files for each connection, so there is nothing to reload:
+
+   ```yaml
+   pki_identity_list:
+     - name: alertmanager
+       cn: alertmanager.client.home.arpa
+       owner: "65534"
+       group: "65534"
+       mode: "0400"
+       reload: "true"
+   ```
+
+4. Try the path from the monitoring container before anything depends on it. This must print `403`, the receiver's answer to a missing bearer:
+
+   ```sh
+   cd /etc/pki-identity/alertmanager && curl -s -o /dev/null -w '%{http_code}\n' --cacert root_ca.crt --cert tls.crt --key tls.key \
+     --connect-to receiver.mtls.home.arpa:18865:10.0.96.1:18865 -X POST https://receiver.mtls.home.arpa:18865/alertmanager
+   ```
+
+5. Set `HERMES_MTLS: "on"` and merge. Within 10 minutes check that `docker logs alertmanager` has neither `hermes stays plain` nor `Notify` errors.
+6. Close 18864 last, after some days, and only when Scrutiny no longer uses it.
+
+**Back:** `HERMES_MTLS: "off"`, merge. Held alerts go out on the plain path. This works only while 18864 is open.
+
+If the certificate is missing when Alertmanager starts, it stays plain and says so in its log. If it expires, or the receiver's does, nothing is delivered and the owner is paged after 15 minutes; alerts still firing are delivered once it is repaired.
+
+`tests/mtls_alertmanager_lab.py` runs this against the real Alertmanager. Run it before an Alertmanager upgrade: that a renewed certificate needs no reload is a property of the version.
+
 ## Upgrades
 
 After a Komodo upgrade, check the stage names in `komodo-exporter/exporter.py` (`STAGES`) against Komodo's log stages.

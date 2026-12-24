@@ -67,6 +67,10 @@ alloy = [
   "mount: /var/lib/docker",
 ]
 
+# The entrypoint picks the plain or the mTLS receiver; the folder holds only its own certificate and key.
+[compose."stacks/monitoring-server/compose.yaml"]
+alertmanager = ["entrypoint is not allowed", "mount: /etc/pki-identity/alertmanager"]
+
 # Nextcloud is a privileged LXC, so docker-default AppArmor applies and blocks docker.sock.
 [compose."stacks/monitoring/hosts/nextcloud.yaml"]
 alloy = ["security_opt: apparmor=unconfined"]
