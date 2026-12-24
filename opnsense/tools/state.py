@@ -37,7 +37,8 @@ BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on"}
 NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder"}
 LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
          "unlink_peers", "unlink_servers"}
-NAMED = {"servers", "peers", "tests", "depends", "categories"}
+NAMED = {"servers", "peers", "tests", "depends", "categories", "host"}
+AUTOMATIC = ("0", "1", "", 0, 1)
 PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): ("path",)}
 DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
                      ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",)}
@@ -139,6 +140,19 @@ def unbound_host(raw):
     return out
 
 
+def unbound_alias(raw):
+    """target stays every selected option, a blank one included, until host_alias_targets names it."""
+    host = raw.get("host")
+    return {"alias": raw.get("hostname", ""), "domain": raw.get("domain", ""),
+            "target": [k for k, o in host.items() if flag(o["selected"])] if isinstance(host, dict) else [],
+            "description": raw.get("description", ""), "enabled": flag(raw.get("enabled"))}
+
+
+def module_domain(domain):
+    """The collection's validate_domain: a single label is tested as dummy.<label>."""
+    return bool(MATCH_DOMAIN.match(domain if "." in domain else f"dummy.{domain}"))
+
+
 def wg_server(raw):
     if selected(raw.get("carp_depend_on")):
         sys.exit(f"instance {raw.get('name')} depends on a CARP VIP, which this tool doesn't manage")
@@ -205,6 +219,9 @@ AREAS = {
         "/api/unbound/settings/get", ("unbound", "hosts", "host"), unbound_host, ("hostname", "domain", "record_type"),
         "hostname domain record_type value description add_ptr enabled", ("prio",),
         "hostname domain server mx description", "rr", "addptr enabled", "mxprio")},
+    "unbound_aliases": {"host_aliases": section(
+        "/api/unbound/settings/get", ("unbound", "aliases", "alias"), unbound_alias, ("alias", "domain"),
+        "alias domain target description enabled", (), "hostname domain description", "host", "enabled")},
     "wireguard": {
         "peers": section(
             "/api/wireguard/client/get", ("client", "clients", "client"), wg_peer, ("name",),
@@ -245,8 +262,9 @@ def option_map(v):
         for o in v.values())
 
 
-def live_entries(area, name, responses):
-    """{uuid: raw entry} of one section; anything unexpected stops the run."""
+def live_entries(area, name, responses, automatic=False):
+    """{uuid: raw entry} of one section; anything unexpected stops the run. automatic: keep the automatic entries,
+    checked the same way."""
     spec, where = AREAS[area][name], f"GET {AREAS[area][name]['path']}"
     entries = responses.get(spec["path"])
     for k in spec["entries"]:
@@ -265,7 +283,9 @@ def live_entries(area, name, responses):
             if area == "aliases" and raw.get("name") == uuid:
                 continue
             sys.exit(f"{where}: an entry's key is not a UUID")
-        if flag(raw.get("is_automatic")):
+        if type(raw.get("is_automatic", "")) not in (str, int) or raw.get("is_automatic", "") not in AUTOMATIC:
+            sys.exit(f"{where}: entry {uuid} has a malformed is_automatic; nothing written")
+        if flag(raw.get("is_automatic")) and not automatic:
             continue
         if missing := [f for f in spec["strings"] + spec["maps"] + spec["bools"] + spec["numbers"] if f not in raw]:
             sys.exit(f"{where}: entry {uuid} has no {', '.join(missing)}; nothing written")
@@ -279,10 +299,85 @@ def live_entries(area, name, responses):
     return out
 
 
+def host_names(responses):
+    """{uuid: (hostname.domain, automatic)} of every host override, automatic ones included, in the API's order: the
+    collection searches them all, and reads only their hostname and domain."""
+    live_entries("unbound_hosts", "hosts", responses)
+    spec = AREAS["unbound_hosts"]["hosts"]
+    entries = responses[spec["path"]]
+    for k in spec["entries"]:
+        entries = entries[k]
+    out = {}
+    for uuid, h in (entries or {}).items():
+        if not all(isinstance(h.get(f), str) for f in ("hostname", "domain")):
+            sys.exit(f"GET {spec['path']}: entry {uuid} has a malformed hostname or domain; nothing written")
+        out[uuid] = (f"{h['hostname']}.{h['domain']}", flag(h.get("is_automatic")))
+    return out
+
+
+def first_hosts(responses):
+    """hostname.domain -> (uuid, automatic) of the first host override of that name: the one the collection picks."""
+    out = {}
+    for u, (fqdn, auto) in host_names(responses).items():
+        out.setdefault(fqdn, (u, auto))
+    return out
+
+
+def collection_text(value):
+    """The collection turns every numeric text into an int before it matches or compares; None where int() fails."""
+    if not value.isnumeric():
+        return value
+    try:
+        return str(int(value))
+    except ValueError:
+        return None
+
+
+def automatic_aliases(responses):
+    """The automatic aliases' hostname/domain as the collection matches them. The collection runs int() on every
+    numeric text of every alias it reads, so one int() can't take stops the run."""
+    entries = live_entries("unbound_aliases", "host_aliases", responses, automatic=True)
+    for uuid, a in entries.items():
+        if any(isinstance(v, str) and collection_text(v) is None for v in a.values()):
+            sys.exit(f"GET {AREAS['unbound_aliases']['host_aliases']['path']}: host alias {uuid} has digits the "
+                     "collection can't read as a number; fix it in the UI; nothing written")
+    return {f"{collection_text(a['hostname'])}/{collection_text(a['domain'])}"
+            for a in entries.values() if flag(a.get("is_automatic"))}
+
+
+def host_alias_targets(responses, items):
+    """The collection names an alias's host override as hostname.domain and picks the first override of that name,
+    automatic ones included."""
+    hosts, first, automatic = host_names(responses), first_hosts(responses), automatic_aliases(responses)
+    where = f"GET {AREAS['unbound_aliases']['host_aliases']['path']}"
+    for i in items:
+        key = f"{i['alias']}/{i['domain']}"
+        if any(collection_text(i[f]) != i[f] for f in ("alias", "domain", "description")):
+            sys.exit(f"{where}: host alias {key}: a number with leading zeros (or other digits) in its hostname, domain "
+                     "or description, which the collection would read as another number; fix it in the UI, then "
+                     "export again; nothing written")
+        if key in automatic:
+            sys.exit(f"{where}: host alias {key} has an automatic alias of the same name, and the collection can't "
+                     "tell them apart; rename one in the UI; nothing written")
+        if not module_domain(i["domain"]):
+            sys.exit(f"{where}: host alias {key}: the collection refuses its domain; fix it in the UI, then export "
+                     "again; nothing written")
+        if len(i["target"]) != 1 or i["target"][0] not in hosts or hosts[i["target"][0]][1]:
+            sys.exit(f"{where}: host alias {key} doesn't point to exactly one managed host override; nothing written")
+        fqdn = hosts[i["target"][0]][0]
+        if first[fqdn][0] != i["target"][0]:
+            sys.exit(f"{where}: host alias {key} points to a later record of {fqdn}, and the collection would move it "
+                     "to the first (automatic ones count); point it at the first in the UI, then export again; "
+                     "nothing written")
+        i["target"] = fqdn
+
+
 def normalize(area, responses):
     doc = {"area": area}
     for name, spec in AREAS[area].items():
         items = [i for i in map(spec["normalize"], live_entries(area, name, responses).values()) if i is not None]
+        if area == "unbound_aliases":
+            host_alias_targets(responses, items)
         if any(malformed(i) for i in items):
             sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
         seen = set()
@@ -463,6 +558,14 @@ def validate(area, doc, env=None):
                               "then export again")
             if area == "unbound_hosts" and item.get("record_type") not in ("A", "AAAA", "MX"):
                 errors.append(f"{where}: record_type must be A, AAAA or MX")
+            if area == "unbound_aliases" and not item.get("target"):
+                errors.append(f"{where}: no target (the host override's hostname.domain)")
+            if area == "unbound_aliases" and isinstance(item.get("domain"), str) and not module_domain(item["domain"]):
+                errors.append(f"{where}: the collection refuses domain {item['domain']}")
+            if area == "unbound_aliases" and any(isinstance(item.get(f), str) and collection_text(item[f]) != item[f]
+                                                 for f in ("alias", "domain", "description")):
+                errors.append(f"{where}: the collection would read a number in alias, domain or description as "
+                              "another number (leading zeros or other digits)")
             for field in DEFAULTED_NUMBERS.get((area, name), ()):
                 if field in item and item[field] is None:
                     errors.append(f"{where}: {field} is blank on the router, and the module would send its own "
@@ -536,6 +639,16 @@ def live_problems(area, live, want, unmanaged=(), names=()):
     problems = [f"aliases: {a['name']} is on the router but not managed here (a login, a plugin's or built in); "
                 "the state must not name it" for a in want.get("aliases", []) if a["name"] in unmanaged]
     problems += alias_content_errors(want.get("aliases", []), names)
+    for a in want.get("host_aliases", []):
+        key = f"{a['alias']}/{a['domain']}"
+        if key in unmanaged:
+            problems.append(f"host_aliases: {key} is an automatic alias on the router; the state must not name it")
+        if a["target"] not in names:
+            problems.append(f"host_aliases: {key}: target {a['target']} is not a host override on the router; "
+                            "apply unbound_hosts first, or fix the target")
+        elif names[a["target"]][1]:
+            problems.append(f"host_aliases: {key}: the first host override named {a['target']} is automatic, and the "
+                            "collection would point the alias at it")
     custom = {t["name"] for t in live.get("tests", []) if t["type"] == "Custom"} if area == "monit" else set()
     problems += [f"tests: {t['name']} is a Custom test on the router, which stays in the UI; the state must not name it"
                  for t in want.get("tests", []) if t["name"] in custom]
@@ -721,6 +834,8 @@ def plan(area, want, ca_file=None, insecure=False):
     live = normalize(area, responses)
     unmanaged = unmanaged_aliases(responses, live) if area == "aliases" else set()
     names = module_alias_names(responses, live, want["aliases"]) if area == "aliases" else set()
+    if area == "unbound_aliases":
+        unmanaged, names = automatic_aliases(responses), first_hosts(responses)
     problems, deferred = references(area, live, want)
     return {"changes": diff(area, live, want),
             "problems": problems + live_problems(area, live, want, unmanaged, names),
@@ -761,7 +876,8 @@ def main(argv=None):
         p.add_argument("--ca-file", help="CA bundle to trust (default: OPNSENSE_CA_FILE, else the system's)")
         p.add_argument("--insecure", action="store_true", help="skip TLS verification (never by default)")
     ex.add_argument("--stdout", action="store_true",
-                    help="unbound_hosts only: print the plaintext instead; never redirect it into the repo")
+                    help="unbound_hosts and unbound_aliases only: print the plaintext instead; never redirect it "
+                         "into the repo")
     ex.add_argument("--with-keys", action="store_true",
                     help="include WireGuard private keys and PSKs (only into the encrypted file)")
     ex.add_argument("--allow-empty", action="store_true", help="let an empty section replace a non-empty one")
@@ -786,8 +902,9 @@ def main(argv=None):
         lines = result["changes"] + [f"PROBLEM: {p}" for p in result["problems"]]
         print("\n".join(lines) or f"{a.area}: router matches the state")
         sys.exit(1 if lines else 0)
-    if a.stdout and a.area != "unbound_hosts":
-        sys.exit(f"--stdout is only for unbound_hosts: {a.area} can hold keys, scripts or URLs with a token")
+    if a.stdout and a.area not in ("unbound_hosts", "unbound_aliases"):
+        sys.exit(f"--stdout is only for unbound_hosts and unbound_aliases: {a.area} can hold keys, scripts or URLs "
+                 "with a token")
     live = export(a.area, a.ca_file, a.insecure)
     if has_secrets(live) and not a.with_keys:
         sys.exit(f"{a.area} holds private keys or PSKs: re-run with --with-keys (they go only into the encrypted file)")

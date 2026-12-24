@@ -28,10 +28,12 @@ def example(area):
 CHANGES = {
     "aliases": lambda d: d["aliases"][0]["content"].append("198.51.100.0/25"),
     "unbound_hosts": lambda d: d["hosts"][0].update(description="changed"),
+    "unbound_aliases": lambda d: d["host_aliases"][0].update(description="changed"),
     "wireguard": lambda d: d["peers"][0].update(keepalive=30),
     "monit": lambda d: d["services"][1].update(start=d["services"][1]["start"] + "\necho ${HOSTNAME:-x} | cat"),
 }
 RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/api/unbound/service/reconfigure",
+             "unbound_aliases": "/api/unbound/service/reconfigure",
              "wireguard": "/api/wireguard/service/reconfigure", "monit": "/api/monit/service/reconfigure"}
 
 
@@ -68,7 +70,7 @@ class Modules(unittest.TestCase):
         self.api.fail_writes, self.api.redirect = 0, False
         self.api.reload_reply = self.api.on_get = None
         self.api.errors.clear()
-        for area in ("aliases", "unbound_hosts", "wireguard", "monit"):
+        for area in ("aliases", "unbound_hosts", "unbound_aliases", "wireguard", "monit"):
             self.seal(area, example(area))
 
     def seal(self, area, doc):
@@ -169,6 +171,7 @@ class Modules(unittest.TestCase):
     def test_enabling_and_disabling_go_through_the_toggle_routes(self):
         flips = {"aliases": (("aliases",), ["/api/firewall/alias/toggleItem"]),
                  "unbound_hosts": (("hosts",), ["/api/unbound/settings/toggle_host_override"]),
+                 "unbound_aliases": (("host_aliases",), ["/api/unbound/settings/toggle_host_alias"]),
                  "wireguard": (("peers", "servers"), ["/api/wireguard/client/toggle_client",
                                                       "/api/wireguard/server/toggle_server"]),
                  "monit": (("services", "alerts"), ["/api/monit/settings/toggle_alert",
@@ -213,6 +216,103 @@ class Modules(unittest.TestCase):
                 self.assertIn("dependent check deferred", text)
                 self.converge(area, "-e", "confirm_wireguard=yes")
 
+    def test_one_hostname_in_two_domains_changes_only_the_right_alias(self):
+        aliases = self.api.fixture["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        aliases["2a7d9b1f-0000-4000-8000-000000000102"]["hostname"] = "smtp"
+        before = json.loads(json.dumps(aliases["2a7d9b1f-0000-4000-8000-000000000101"]))
+        doc = example("unbound_aliases")
+        doc["host_aliases"][0].update(alias="smtp", description="changed")
+        self.seal("unbound_aliases", doc)
+        writes = self.converge("unbound_aliases")
+        self.assertEqual(writes, [("POST", "/api/unbound/settings/set_host_alias/2a7d9b1f-0000-4000-8000-000000000102"),
+                                  ("POST", "/api/unbound/service/reconfigure")])
+        self.assertEqual(aliases["2a7d9b1f-0000-4000-8000-000000000102"]["description"], "changed")
+        self.assertEqual(aliases["2a7d9b1f-0000-4000-8000-000000000101"], before)
+
+    def test_an_automatic_alias_with_unreadable_digits_stops_before_any_write(self):
+        aliases = self.api.fixture["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        first, second = (aliases[k] for k in ("2a7d9b1f-0000-4000-8000-000000000101",
+                                              "2a7d9b1f-0000-4000-8000-000000000102"))
+        auto = dict(second, hostname="auto", description="\u00b2", is_automatic="1")
+        aliases.clear()
+        aliases.update({"2a7d9b1f-0000-4000-8000-000000000101": first, "2a7d9b1f-0000-4000-8000-0000000000a2": auto,
+                        "2a7d9b1f-0000-4000-8000-000000000102": second})
+        doc = example("unbound_aliases")
+        for item in doc["host_aliases"]:
+            item["description"] = "changed"
+        self.seal("unbound_aliases", doc)
+        code, text = self.play("apply.yml", "-e", "opnsense_area=unbound_aliases")
+        self.assertNotEqual(code, 0)
+        self.assertIn("can't read as a number", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_host_aliases_are_created_and_repointed_by_hostname_and_domain(self):
+        doc = example("unbound_aliases")
+        doc["host_aliases"][0]["target"] = "app.example.lan"
+        doc["host_aliases"].append({"alias": "www", "domain": "example.lan", "target": "app.example.lan",
+                                    "description": "", "enabled": True})
+        self.seal("unbound_aliases", doc)
+        writes = self.converge("unbound_aliases")
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/unbound/service/reconfigure", "/api/unbound/settings/add_host_alias",
+                          "/api/unbound/settings/set_host_alias"])
+        aliases = self.api.fixture["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        self.assertEqual({a["hostname"]: [k for k, o in a["host"].items() if o["selected"]] for a in aliases.values()},
+                         {"mx2": ["2a7d9b1f-0000-4000-8000-000000000001"], "smtp": ["2a7d9b1f-0000-4000-8000-000000000003"],
+                          "www": ["2a7d9b1f-0000-4000-8000-000000000001"]}, "the first host override of that name")
+
+    def test_a_host_alias_to_a_missing_host_stops_before_any_write(self):
+        doc = example("unbound_aliases")
+        doc["host_aliases"][0]["target"] = "new.example.lan"
+        self.seal("unbound_aliases", doc)
+        for name in ("check.yml", "apply.yml"):
+            with self.subTest(name):
+                code, text = self.play(name, "-e", "opnsense_area=unbound_aliases")
+                self.assertNotEqual(code, 0)
+                self.assertIn("apply unbound_hosts first", text)
+                self.assertEqual(self.api.writes(), [])
+        self.seal("unbound_aliases", example("unbound_aliases"))
+        alias = self.api.fixture["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        host = alias["2a7d9b1f-0000-4000-8000-000000000101"]["host"]
+        for k, o in host.items():
+            o["selected"] = int(k == "2a7d9b1f-0000-4000-8000-000000000002")
+        code, text = self.play("check.yml", "-e", "opnsense_area=unbound_aliases")
+        self.assertNotEqual(code, 0)
+        self.assertIn("points to a later record of app.example.lan", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_a_host_alias_domain_the_collection_refuses_stops_before_any_write(self):
+        doc = example("unbound_aliases")
+        doc["host_aliases"][0]["description"] = "changed"
+        doc["host_aliases"][1]["domain"] = "foo.1"
+        self.seal("unbound_aliases", doc)
+        code, text = self.play("apply.yml", "-e", "opnsense_area=unbound_aliases")
+        self.assertNotEqual(code, 0)
+        self.assertIn("the collection refuses domain foo.1", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_an_automatic_alias_the_collection_cannot_read_stops_before_any_write(self):
+        doc = example("unbound_aliases")
+        doc["host_aliases"][0]["description"] = "changed"
+        self.seal("unbound_aliases", doc)
+        aliases = self.api.fixture["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        auto = dict(aliases["2a7d9b1f-0000-4000-8000-000000000102"], hostname="auto", is_automatic="1")
+        del auto["host"]
+        aliases["2a7d9b1f-0000-4000-8000-0000000000a2"] = auto
+        code, text = self.play("apply.yml", "-e", "opnsense_area=unbound_aliases")
+        self.assertNotEqual(code, 0)
+        self.assertIn("has no host", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_an_automatic_host_override_first_stops_the_check(self):
+        hosts = self.api.fixture["/api/unbound/settings/get"]["unbound"]["hosts"]
+        hosts["host"] = {"2a7d9b1f-0000-4000-8000-0000000000a1": {"hostname": "mail", "domain": "example.lan",
+                                                                  "is_automatic": "1"}, **hosts["host"]}
+        code, text = self.play("check.yml", "-e", "opnsense_area=unbound_aliases")
+        self.assertNotEqual(code, 0)
+        self.assertIn("points to a later record of mail.example.lan", text)
+        self.assertEqual(self.api.writes(), [])
+
     def test_an_empty_alias_list_writes_nothing(self):
         self.seal("aliases", {"area": "aliases", "aliases": []})
         code, text = self.play("check.yml", "-e", "opnsense_area=aliases")
@@ -232,6 +332,7 @@ class Modules(unittest.TestCase):
 
     def test_a_failed_write_stops_the_loop(self):
         changes = {"unbound_hosts": ("hosts", lambda i: i.update(description="changed")),
+                   "unbound_aliases": ("host_aliases", lambda i: i.update(description="changed")),
                    "wireguard": ("peers", lambda i: i.update(keepalive=30)),
                    "monit": ("tests", lambda i: i.update(condition=i["condition"] + " for 3 cycles"))}
         for area, (name, change) in changes.items():
@@ -244,7 +345,7 @@ class Modules(unittest.TestCase):
                 self.api.fail_writes = 1
                 code, text = self.play("apply.yml", "-e", f"opnsense_area={area}", "-e", "confirm_wireguard=yes")
                 self.assertNotEqual(code, 0)
-                self.assertIn(f"{name if area != 'unbound_hosts' else 'converge'} failed on the router", text)
+                self.assertIn(f"{'converge' if area.startswith('unbound') else name} failed on the router", text)
                 self.assertIn("withheld", text)
                 self.assertEqual(len(self.api.writes()), 1, self.api.writes())
 

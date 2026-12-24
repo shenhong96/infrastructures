@@ -1183,6 +1183,50 @@
  },
  "/api/unbound/settings/get": {
   "unbound": {
+   "aliases": {
+    "alias": {
+     "2a7d9b1f-0000-4000-8000-000000000101": {
+      "description": "Example alias",
+      "domain": "example.lan",
+      "enabled": "1",
+      "host": {
+       "2a7d9b1f-0000-4000-8000-000000000001": {
+        "selected": 0,
+        "value": "app.example.lan"
+       },
+       "2a7d9b1f-0000-4000-8000-000000000002": {
+        "selected": 0,
+        "value": "app.example.lan"
+       },
+       "2a7d9b1f-0000-4000-8000-000000000003": {
+        "selected": 1,
+        "value": "mail.example.lan"
+       }
+      },
+      "hostname": "smtp"
+     },
+     "2a7d9b1f-0000-4000-8000-000000000102": {
+      "description": "",
+      "domain": "example.com",
+      "enabled": "0",
+      "host": {
+       "2a7d9b1f-0000-4000-8000-000000000001": {
+        "selected": 0,
+        "value": "app.example.lan"
+       },
+       "2a7d9b1f-0000-4000-8000-000000000002": {
+        "selected": 0,
+        "value": "app.example.lan"
+       },
+       "2a7d9b1f-0000-4000-8000-000000000003": {
+        "selected": 1,
+        "value": "mail.example.lan"
+       }
+      },
+      "hostname": "mx2"
+     }
+    }
+   },
    "general": {
     "enabled": "1"
    },

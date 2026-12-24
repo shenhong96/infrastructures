@@ -32,7 +32,7 @@ import gate  # noqa: E402
 import state  # noqa: E402
 
 ENV = {"HOME": "/home/x", "PATH": "/bin"}
-ALLOWED_MODULES = {"alias_multi", "unbound_host", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
+ALLOWED_MODULES = {"alias_multi", "unbound_host", "unbound_host_alias", "wireguard_peer", "wireguard_server", "monit_test", "monit_service",
                    "monit_alert", "raw", "all"}
 PLAYBOOK_FILES = sorted(OPN.glob("*.yml")) + sorted(OPN.glob("tasks/**/*.yml"))
 
@@ -120,7 +120,8 @@ class Normalize(unittest.TestCase):
                                   ("wireguard", "servers", "privkey"), ("wireguard", "servers", "enabled"),
                                   ("wireguard", "servers", "tunneladdress"), ("wireguard", "servers", "disableroutes"),
                                   ("aliases", "aliases", "password"), ("aliases", "aliases", "enabled"),
-                                  ("unbound_hosts", "hosts", "enabled"), ("monit", "services", "tests"),
+                                  ("unbound_hosts", "hosts", "enabled"), ("unbound_aliases", "host_aliases", "host"),
+                                  ("unbound_aliases", "host_aliases", "enabled"), ("monit", "services", "tests"),
                                   ("monit", "services", "enabled"), ("monit", "alerts", "enabled")):
             with self.subTest(f"{name}.{field}"):
                 spec = state.AREAS[area][name]
@@ -224,6 +225,32 @@ class Normalize(unittest.TestCase):
         host = fx["/api/unbound/settings/get"]["unbound"]["hosts"]["host"]["2a7d9b1f-0000-4000-8000-000000000002"]
         host["rr"] = {"A": {"value": "A", "selected": 1}}
         self.assertIn("both app/example.lan/A", quiet(state.normalize, "unbound_hosts", fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        aliases = fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        aliases["2a7d9b1f-0000-4000-8000-000000000102"].update(hostname="smtp", domain="example.lan")
+        self.assertIn("both smtp/example.lan", quiet(state.normalize, "unbound_aliases", fx)[2])
+
+    def test_a_host_alias_points_to_one_host_override_the_collection_can_name(self):
+        app_a, app_aaaa = "2a7d9b1f-0000-4000-8000-000000000001", "2a7d9b1f-0000-4000-8000-000000000002"
+
+        def point(host):
+            fx = json.loads(json.dumps(FIXTURE))
+            alias = fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]["2a7d9b1f-0000-4000-8000-000000000101"]
+            alias["host"] = host(alias["host"])
+            return fx
+        first = point(lambda h: {k: dict(o, selected=int(k == app_a)) for k, o in h.items()})
+        self.assertEqual(norm("unbound_aliases", first)["host_aliases"][1]["target"], "app.example.lan")
+        later = point(lambda h: {k: dict(o, selected=int(k == app_aaaa)) for k, o in h.items()})
+        self.assertIn("points to a later record of app.example.lan", quiet(state.normalize, "unbound_aliases", later)[2])
+        for name, host in (("none", lambda h: {k: dict(o, selected=0) for k, o in h.items()}),
+                           ("two", lambda h: {k: dict(o, selected=1) for k, o in h.items()}),
+                           ("empty", lambda h: []),
+                           ("blank and one", lambda h: {"": {"value": "None", "selected": 1}, **h}),
+                           ("gone", lambda h: {"2a7d9b1f-0000-4000-8000-0000000000ff": {"value": "x", "selected": 1}})):
+            with self.subTest(name):
+                code, _, err = quiet(state.normalize, "unbound_aliases", point(host))
+                self.assertNotEqual(code, 0)
+                self.assertIn("doesn't point to exactly one managed host override", err)
 
     def test_a_selected_option_without_a_name_is_refused(self):
         paths = {"client": ("/api/wireguard/client/get", ("client", "clients", "client"), "servers", "wireguard"),
@@ -283,6 +310,11 @@ class Validate(unittest.TestCase):
             "depends on itself": broken("monit", lambda d: d["services"][0].update(depends=["ExampleHost"])),
             "duplicate peer": broken("wireguard", lambda d: d["peers"].append(dict(d["peers"][1]))),
             "duplicate host": broken("unbound_hosts", lambda d: d["hosts"].append(dict(d["hosts"][0]))),
+            "duplicate host alias": broken("unbound_aliases", lambda d: d["host_aliases"].append(
+                dict(d["host_aliases"][0], target="app.example.lan"))),
+            "no alias target": broken("unbound_aliases", lambda d: d["host_aliases"][0].update(target="")),
+            "alias target missing": broken("unbound_aliases", lambda d: d["host_aliases"][0].pop("target")),
+            "alias enabled as text": broken("unbound_aliases", lambda d: d["host_aliases"][0].update(enabled="1")),
             "custom test": broken("monit", lambda d: d["tests"][0].update(type="Custom")),
             "hostname address": broken("monit", lambda d: d["services"][0].update(address="host.example.com")),
         }
@@ -445,6 +477,132 @@ class Validate(unittest.TestCase):
         want["aliases"][3]["content"][-1] = "EXAMPLE_PORTS"
         self.assertEqual(state.live_problems("aliases", live, want, set(), names), [])
 
+    def test_automatic_entries_count_as_the_collection_counts_them(self):
+        auto_host = {"2a7d9b1f-0000-4000-8000-0000000000a1": {"hostname": "mail", "domain": "example.lan",
+                                                            "is_automatic": "1"}}
+        fx = json.loads(json.dumps(FIXTURE))
+        unbound = fx["/api/unbound/settings/get"]["unbound"]
+        unbound["hosts"]["host"] = {**auto_host, **unbound["hosts"]["host"]}
+        self.assertEqual(len(norm("unbound_hosts", fx)["hosts"]), 3, "unbound_hosts still drops it")
+        self.assertIn("points to a later record of mail.example.lan", quiet(state.normalize, "unbound_aliases", fx)[2])
+        unbound["aliases"]["alias"] = {}
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            problems = state.plan("unbound_aliases", example("unbound_aliases"))["problems"]
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("first host override named mail.example.lan is automatic" in p for p in problems))
+        fx = json.loads(json.dumps(FIXTURE))
+        unbound = fx["/api/unbound/settings/get"]["unbound"]
+        unbound["hosts"]["host"].update(auto_host)
+        alias = unbound["aliases"]["alias"]["2a7d9b1f-0000-4000-8000-000000000101"]
+        alias["host"] = {k: dict(o, selected=int(k == "2a7d9b1f-0000-4000-8000-0000000000a1"))
+                         for k, o in {**alias["host"], **dict.fromkeys(auto_host, {"value": "x"})}.items()}
+        self.assertIn("exactly one managed host override", quiet(state.normalize, "unbound_aliases", fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        aliases = fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        aliases["2a7d9b1f-0000-4000-8000-0000000000a2"] = dict(aliases["2a7d9b1f-0000-4000-8000-000000000101"],
+                                                               is_automatic="1")
+        self.assertIn("automatic alias of the same name", quiet(state.normalize, "unbound_aliases", fx)[2])
+        del aliases["2a7d9b1f-0000-4000-8000-000000000101"]
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            problems = state.plan("unbound_aliases", example("unbound_aliases"))["problems"]
+        self.assertEqual(problems, ["host_aliases: smtp/example.lan is an automatic alias on the router; the state "
+                                    "must not name it"])
+
+    def test_automatic_entries_are_checked_too(self):
+        alias_path = ("unbound", "aliases", "alias")
+        fx = json.loads(json.dumps(FIXTURE))
+        aliases = fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        auto = dict(aliases["2a7d9b1f-0000-4000-8000-000000000102"], hostname="auto", is_automatic="1")
+        aliases["2a7d9b1f-0000-4000-8000-0000000000a2"] = auto
+        self.assertEqual(len(norm("unbound_aliases", fx)["host_aliases"]), 2, "a whole automatic alias is fine")
+        for field in ("host", "enabled", "hostname"):
+            with self.subTest(f"automatic alias without {field}"):
+                broken = json.loads(json.dumps(fx))
+                del broken["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"][
+                    "2a7d9b1f-0000-4000-8000-0000000000a2"][field]
+                self.assertIn(f"has no {field}", quiet(state.normalize, "unbound_aliases", broken)[2])
+        broken = json.loads(json.dumps(fx))
+        broken["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]["2a7d9b1f-0000-4000-8000-0000000000a2"][
+            "host"] = {"x": {"value": "x"}}
+        self.assertIn("malformed host", quiet(state.normalize, "unbound_aliases", broken)[2])
+        broken = json.loads(json.dumps(fx))
+        broken["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]["2a7d9b1f-0000-4000-8000-0000000000a2"][
+            "description"] = "\u00b2"
+        self.assertIn("can't read as a number", quiet(state.normalize, "unbound_aliases", broken)[2])
+        for keys, area in ((("unbound", "hosts", "host"), "unbound_hosts"), (alias_path, "unbound_aliases"),
+                           (("unbound", "hosts", "host"), "unbound_aliases"), (("alias", "aliases", "alias"), "aliases")):
+            for value in ("unknown", "yes", True, None, 0.0, 1.0):
+                with self.subTest(f"{area}: {keys[1]} is_automatic={value!r}"):
+                    fx = json.loads(json.dumps(FIXTURE))
+                    path = "/api/firewall/alias/get" if area == "aliases" else "/api/unbound/settings/get"
+                    node = fx[path]
+                    for k in keys:
+                        node = node[k]
+                    next(v for k, v in node.items() if state.UUID.fullmatch(k))["is_automatic"] = value
+                    self.assertIn("malformed is_automatic", quiet(state.normalize, area, fx)[2])
+
+    def test_numbers_the_collection_would_rewrite_are_refused(self):
+        uuid = "2a7d9b1f-0000-4000-8000-000000000101"
+        for field, value, ok in (("hostname", "001", False), ("hostname", "1", True), ("description", "007", False),
+                                 ("description", "7", True), ("hostname", "\u00b2", False)):
+            with self.subTest(f"{field}={value!r}"):
+                fx = json.loads(json.dumps(FIXTURE))
+                fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"][uuid][field] = value
+                code, _, err = quiet(state.normalize, "unbound_aliases", fx)
+                self.assertEqual(code == 0, ok, err)
+                if not ok:
+                    self.assertRegex(err, "would read as another number|can't read as a number")
+                doc = example("unbound_aliases")
+                doc["host_aliases"][1]["alias" if field == "hostname" else field] = value
+                self.assertEqual(state.validate("unbound_aliases", doc, ENV) == [], ok)
+        fx = json.loads(json.dumps(FIXTURE))
+        aliases = fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]
+        aliases[uuid]["hostname"] = "1"
+        aliases["2a7d9b1f-0000-4000-8000-0000000000a2"] = dict(aliases[uuid], hostname="01", is_automatic="1")
+        self.assertIn("automatic alias of the same name", quiet(state.normalize, "unbound_aliases", fx)[2])
+        del aliases[uuid]
+        doc = example("unbound_aliases")
+        doc["host_aliases"][1]["alias"] = "1"
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            self.assertIn("host_aliases: 1/example.lan is an automatic alias on the router; the state must not name it",
+                          state.plan("unbound_aliases", doc)["problems"])
+
+    def test_a_selected_host_needs_a_name(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        host = fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"]["2a7d9b1f-0000-4000-8000-000000000101"][
+            "host"]
+        host["2a7d9b1f-0000-4000-8000-000000000003"]["value"] = ""
+        self.assertIn("malformed host", quiet(state.normalize, "unbound_aliases", fx)[2])
+
+    def test_a_host_alias_domain_must_pass_the_collection_check(self):
+        for domain, ok in (("example.lan", True), ("lan", True), ("foo.1", False), ("-bad.example.com", False)):
+            with self.subTest(domain):
+                doc = example("unbound_aliases")
+                doc["host_aliases"][0]["domain"] = domain
+                self.assertEqual(state.validate("unbound_aliases", doc, ENV) == [], ok)
+                fx = json.loads(json.dumps(FIXTURE))
+                fx["/api/unbound/settings/get"]["unbound"]["aliases"]["alias"][
+                    "2a7d9b1f-0000-4000-8000-000000000102"]["domain"] = domain
+                code, _, err = quiet(state.normalize, "unbound_aliases", fx)
+                self.assertEqual(code == 0, ok, err)
+                if not ok:
+                    self.assertIn("the collection refuses its domain", err)
+
+    def test_a_host_alias_target_must_be_on_the_router(self):
+        want = example("unbound_aliases")
+        want["host_aliases"][0]["target"] = "app.example.lan"
+        with mock.patch.object(state, "fetch_area", return_value=FIXTURE):
+            result = state.plan("unbound_aliases", want)
+        self.assertEqual(result["problems"], [])
+        self.assertIn('host_aliases: mx2/example.com: target: "mail.example.lan" -> "app.example.lan"',
+                      result["changes"])
+        want["host_aliases"].append(dict(want["host_aliases"][0], alias="www", target="new.example.lan"))
+        with mock.patch.object(state, "fetch_area", return_value=FIXTURE):
+            result = state.plan("unbound_aliases", want)
+        self.assertEqual(result["problems"], ["host_aliases: www/example.com: target new.example.lan is not a host "
+                                              "override on the router; apply unbound_hosts first, or fix the target"])
+        self.assertIn("host_aliases: to create: www/example.com", result["changes"])
+
     def test_what_applying_would_break(self):
         live, want = norm("wireguard"), example("wireguard")
         self.assertEqual(state.live_problems("wireguard", live, want), [])
@@ -486,8 +644,9 @@ class Export(unittest.TestCase):
                 self.assertEqual(code, 0, err)
                 self.assertEqual(json.loads(sealed[f"{area}.sops.yaml"]), example(area))
                 self.assertNotIn("FAKE-API", out + err)
-        code, out, err = self.run_tool("export", "unbound_hosts", "--stdout")
-        self.assertEqual(json.loads(out), example("unbound_hosts"))
+        for area in ("unbound_hosts", "unbound_aliases"):
+            code, out, err = self.run_tool("export", area, "--stdout")
+            self.assertEqual(json.loads(out), example(area))
         self.assertEqual({m for m, _, _ in self.calls}, {"GET"})
         self.assertEqual({u for _, u, _ in self.calls}, {
             "https://fw.example.lan:443/api/firewall/alias/get", "https://fw.example.lan:443/api/unbound/settings/get",

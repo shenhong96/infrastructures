@@ -33,6 +33,7 @@ def make_tls(tmp):
 SECTIONS = {
     "item": ("/api/firewall/alias/get", ("alias", "aliases", "alias"), "alias"),
     "host_override": ("/api/unbound/settings/get", ("unbound", "hosts", "host"), "host"),
+    "host_alias": ("/api/unbound/settings/get", ("unbound", "aliases", "alias"), "alias"),
     "client": ("/api/wireguard/client/get", ("client", "clients", "client"), "client"),
     "server": ("/api/wireguard/server/get", ("server", "servers", "server"), "server"),
     "test": ("/api/monit/settings/get", ("monit", "test"), "test"),
@@ -43,6 +44,7 @@ SECTIONS = {
 RELOADS = {"/api/firewall/alias/reconfigure": "status", "/api/unbound/service/reconfigure": "status",
            "/api/wireguard/service/reconfigure": "result", "/api/monit/service/reconfigure": "status"}
 TOGGLES = {"/api/firewall/alias/toggleItem": "item", "/api/unbound/settings/toggle_host_override": "host_override",
+           "/api/unbound/settings/toggle_host_alias": "host_alias",
            "/api/wireguard/client/toggle_client": "client", "/api/wireguard/server/toggle_server": "server",
            "/api/monit/settings/toggle_service": "service", "/api/monit/settings/toggle_alert": "alert"}
 WRITE = re.compile(r"^/api/(\w+)/(\w+)/(add|set)_(\w+?)(?:/([0-9a-f-]{36}))?$")

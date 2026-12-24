@@ -17,5 +17,6 @@ all:
     opnsense_areas:
       - aliases
       - unbound_hosts
+      - unbound_aliases
       - wireguard
       - monit
