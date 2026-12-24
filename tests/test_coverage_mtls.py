@@ -172,6 +172,11 @@ class MtlsListener(unittest.TestCase):
             self.assertIn(b"read ", self.plain())
         self.assertIn("mtls port not opened", self.log.getvalue())
 
+    def test_an_impossible_port_does_not_hurt_the_plain_port(self):
+        self.serve(mtls_port=87960)
+        self.assertIn(b"read ", self.plain())
+        self.assertIn("mtls port not opened", self.log.getvalue())
+
     def test_silent_clients_block_nobody(self):
         self.serve()
         silent = [socket.create_connection(("127.0.0.1", self.mtls_port)) for _ in range(20)]

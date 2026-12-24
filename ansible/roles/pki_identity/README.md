@@ -8,13 +8,14 @@ Gets mTLS certificates for a host from the private CA (`docs/pki.md`) and keeps 
 | `/etc/pki-identity/NAME.jwk` | The provisioner's private key, root only. It can mint this one name |
 | `pki-identity@NAME.timer` | Hourly. Renews once a third of the certificate's life is used, so a dead CA leaves more than 4 of the 7 days. Mints a new one with the JWK if it is missing, expired or not for the key beside it |
 
-The consumer is reloaded only when the certificate changed; a failed reload is tried again on the next run. A failed run leaves a valid certificate alone and fails the unit, which `SystemdUnitFailed` reports.
+The consumer is reloaded only when the certificate changed; a failed reload is tried again on the next run. So is one whose `check` fails, for example because the port was taken when the container started: the unit then fails every hour until the consumer uses its certificate. A failed run leaves a valid certificate alone and fails the unit, which `SystemdUnitFailed` reports.
 
 | Setting | Default |
 |---|---|
 | `name` | required; also the JWK's name in `pki_identity_jwks` |
 | `cn` | required; the certificate's only name |
 | `reload` | required; a shell command, run as root |
+| `check` | `"true"`; a shell command, run as root when nothing is due. If it fails, the consumer is reloaded |
 | `provisioner` | `name` |
 | `owner`, `group`, `mode` (quoted) | `root`, `root`, `"0600"`; for `tls.key`. The certificate is always 0644 |
 
@@ -37,6 +38,7 @@ Needs: the root ceremony done, step-ca running, and the `host-monitoring` stack 
      - name: gateway
        cn: gateway.mtls.home.arpa
        reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
+       check: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh check
    ```
 
 4. Run `--tags pki_identity`. nginx opens 9443 without a restart; 9091 is untouched. The run fails if something else on the host holds 9443.
@@ -65,12 +67,15 @@ Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795
      - name: gateway-client
        cn: gateway.client.home.arpa
        reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
+       check: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh check
    ```
 
 4. Run `--tags pki_identity`, then `--tags vpn`.
 5. Set `COVERAGE_MTLS: "on"` in `stacks/host-monitoring/compose.yaml` and merge. Check: `docker exec hermes-homelab-gateway cat /etc/nginx/upstream/coverage.conf` names port 8796, and `/coverage/` paths answer.
 
-The gateway falls back to 8795 only when it starts or reloads with no usable certificate of its own; its log says so. If coverage's certificate is wrong or expired, `/coverage/` answers 502 and nothing else is affected. `journalctl -u episode-coverage-api` names the reason for a refused caller.
+The gateway falls back to 8795 only when it starts or reloads with no usable certificate of its own. It says so in the container's log at a start, and in `journalctl -u pki-identity@gateway-client` after a reload. That unit then fails, and tries again every hour.
+
+The access log's `upstream_addr` shows which port answered. Before 8795 closes, take this fallback out of `40-mtls.sh`: with nothing behind it, it would only hide the reason. If coverage's certificate is wrong or expired, `/coverage/` answers 502 and nothing else is affected. `journalctl -u episode-coverage-api` names the reason for a refused caller.
 
 Back: `COVERAGE_MTLS: "off"`, merge. Then `vpn_coverage_mtls_port: 0` and `--tags vpn` close 8796.
 

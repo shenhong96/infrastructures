@@ -199,7 +199,8 @@ COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
            "mkdir /root/coverage; cp /src/*.py /lab/config.json /root/coverage; exec python3 /root/coverage/coverage.py serve")
     readme = [readme_identity(n) for n in ("gateway", "gateway-client", "coverage", "prometheus")]
     for identity in readme:
-        identity["reload"] = identity["reload"].replace("hermes-homelab-gateway", NGINX).replace("prometheus-mtls", PROMETHEUS)
+        for key in identity.keys() & {"reload", "check"}:
+            identity[key] = identity[key].replace("hermes-homelab-gateway", NGINX).replace("prometheus-mtls", PROMETHEUS)
     client = {"name": "alertmanager", "cn": "alertmanager.client.home.arpa", "owner": "nobody", "group": "nogroup", "mode": "0400",
               "reload": "echo reloaded >> /lab/reloads"}
     for identity in (*readme, client):
@@ -229,18 +230,34 @@ def lab():
     up9091()
 
     print("-- 9443 is taken")
-    squat = ["docker", "exec", HOST, "openssl", "s_server", "-accept", "9443", "-cert", "/lab/hermes.crt", "-key", "/lab/hermes.key"]
-    squatter = subprocess.Popen(squat, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
-    time.sleep(1)
+
+    def squat():
+        p = subprocess.Popen(["docker", "exec", HOST, "openssl", "s_server", "-accept", "9443", "-cert", "/lab/hermes.crt", "-key", "/lab/hermes.key"],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        time.sleep(1)
+        return p
+
+    def free(squatter):
+        host("kill $(pidof openssl)")
+        squatter.wait(10)
+
+    squatter = squat()
     say("first certificate: the run fails", True, run().returncode != 0)
     say("  and is not forgotten", "/etc/pki-identity/gateway.reload-pending\n", host("ls /etc/pki-identity/*pending", check=False).stdout)
     docker("restart", NGINX)
     time.sleep(3)
     say("at start: 9091 up", re.compile("^200 "), plain("/api/v1/query"))
     say("  and nginx is not restarting", "true 0\n", docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", NGINX).stdout)
-    host("kill $(pidof openssl)")
-    squatter.wait(10)
-    say("freed: the next run opens it", (0, 0), (run().returncode, int(mtls(cert=None)[:3] != "400")))
+    free(squatter)
+    say("freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
+    docker("stop", NGINX)
+    squatter = squat()
+    docker("start", NGINX)
+    up9091()
+    say("taken at a later start, nothing due: every run fails", (True, True), (run().returncode != 0, run().returncode != 0))
+    free(squatter)
+    say("  freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
+    say("  and the one after has nothing to do", 0, run().returncode)
     host("rm /etc/pki-identity/gateway/tls.*")
     host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
     time.sleep(1)
@@ -315,7 +332,7 @@ def lab():
         """A certificate of the CA's, with the key on disk, 3 of its 7 days old."""
         host(f"cd /etc/pki-identity/gateway; step certificate create {SERVER} tls.crt --key tls.key --template /lab/gw.tpl --ca /lab/int.crt "
              f"--ca-key /lab/int.key {life} -f; cat /lab/int.crt >> tls.crt; chmod 644 tls.crt")
-        host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
+        host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload", check=False)
         time.sleep(1)
 
     write("/lab/gw.tpl", LEAF % (SERVER, SERVER, 'serverAuth", "clientAuth'))
@@ -328,6 +345,11 @@ def lab():
     say("nginx serves the new one", serial(), served())
     say("still no restart", started, docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout)
     say("hermes still gets in", re.compile("^200 "), mtls())
+
+    print("-- two reloads at once")
+    twice = "{ s reload || echo failed; } & sleep 0.0%02d; s reload || echo failed; wait"
+    lost = [i for i in range(100) if "failed" in host(f"s() {{ docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh $1; }}; " + twice % i).stdout or host("sleep 0.3; openssl s_client -connect 127.0.0.1:9443 </dev/null 2>/dev/null | grep -c BEGIN", check=False).stdout.strip() != "1"]
+    say("9443 stays open", [], lost)
 
     print("-- expired")
     aged("--not-before -48h --not-after -24h")
@@ -395,9 +417,15 @@ def lab():
         start_nginx(**env)
         up9091()
 
+    def reload():
+        code = docker("exec", NGINX, "/docker-entrypoint.d/40-mtls.sh", "reload", check=False).returncode
+        time.sleep(1)
+        return code
+
     switch(COVERAGE_MTLS="on")
     say("on, no certificate: starts, stays plain", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
     say("  and says so", True, "coverage stays plain" in docker("logs", NGINX).stderr)
+    say("  a reload then fails, on plain", (True, "http://192.168.9.156:8795;"), (reload() != 0, upstream()))
     started = docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout
     say("certificate minted: goes TLS without a restart", (0, "https://192.168.9.156:8796;", started),
         (run("gateway-client").returncode, upstream(), docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout))
@@ -420,7 +448,18 @@ def lab():
     docker("restart", NGINX)
     up9091()
     say("bad client files at start: plain, 9443 up", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
+    aged()
+    old = serial()
+    say("  the listener still renews, the run fails", (True, True, True), (run().returncode != 0, serial() != old, served() == serial()))
     host("cp /lab/keep /etc/pki-identity/gateway-client/tls.key")
+    say("  repaired, nothing due: the next run turns it on", (0, "https://192.168.9.156:8796;", ("200", "200")), (run("gateway-client").returncode, upstream(), answers()))
+    host("echo x > /etc/pki-identity/gateway-client/tls.key")
+    say("bad client files at a reload: plain, 9443 up, reload fails", (True, "http://192.168.9.156:8795;", ("200", "200")), (reload() != 0, upstream(), answers()))
+    host("cp /lab/keep /etc/pki-identity/gateway-client/tls.key; echo x > /etc/pki-identity/gateway/tls.key")
+    say("bad listener files at a reload: coverage on, reload fails", (True, "https://192.168.9.156:8796;", "200"), (reload() != 0, upstream(), plain("/coverage/shows")[:3]))
+    say("  repaired by the next run", (0, ("200", "200")), (run().returncode, answers()))
+    last = [json.loads(x)["upstream_addr"] for x in docker("exec", HOST, "tail", "-n1", "/log/access.json").stdout.splitlines()]
+    say("the log names coverage's port", ["192.168.9.156:8796"], last)
     switch()
     say("switched off: plain", ("http://192.168.9.156:8795;", ("200", "200")), (upstream(), answers()))
 

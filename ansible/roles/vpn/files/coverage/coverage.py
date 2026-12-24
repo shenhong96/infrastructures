@@ -1605,7 +1605,7 @@ def cmd_serve(a, _c):
     if a.mtls_port:
         try:
             threading.Thread(target=mtls_server((a.bind, a.mtls_port), H, allow).serve_forever, daemon=True).start()
-        except OSError as e:   # never at the cost of the plain port
+        except (OSError, OverflowError) as e:   # never at the cost of the plain port
             print("mtls port not opened:", e, file=sys.stderr, flush=True)
     ThreadingHTTPServer((a.bind, a.port), H).serve_forever()
 
