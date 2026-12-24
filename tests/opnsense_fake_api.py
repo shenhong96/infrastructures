@@ -162,8 +162,11 @@ class FakeApi:
             entries[uuid] = copy.deepcopy(template)
         entry = entries[uuid]
         for f, v in fields.items():
-            if isinstance(entry[f], dict):
-                values = [x for x in (re.split(r"[\n,]", v) if isinstance(v, str) else v) if x or "" in entry[f]]
+            values = re.split(r"[\n,]", v) if isinstance(v, str) else v
+            if (kind, f) == ("item", "content"):
+                entry[f] = {x: {"value": x, "selected": 1} for x in values if x}
+            elif isinstance(entry[f], dict):
+                values = [x for x in values if x or "" in entry[f]]
                 for k, o in entry[f].items():
                     o["selected"] = int(k in values)
                 for x in values:

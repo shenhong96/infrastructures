@@ -210,6 +210,42 @@ class Normalize(unittest.TestCase):
         srv["carp_depend_on"] = {"vip1": {"value": "[192.0.2.1]", "selected": 1}}
         self.assertNotEqual(quiet(state.normalize, "wireguard", fx)[0], 0)
 
+    def test_two_live_entries_with_the_same_identity_are_refused(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        peers = fx["/api/wireguard/client/get"]["client"]["clients"]["client"]
+        peers["3b8e0c2a-0000-4000-8000-000000000002"]["name"] = "example-peer-a"
+        code, out, err = quiet(state.normalize, "wireguard", fx)
+        self.assertNotEqual(code, 0)
+        self.assertIn("two peers entries are both example-peer-a", err)
+        self.assertNotIn("NOT-REAL", out + err)
+        with mock.patch.object(state, "decrypt", return_value=example("wireguard")), \
+                mock.patch.object(state, "fetch_area", return_value=fx):
+            code, out, err = quiet(state.main, ["diff", "wireguard", "--json"])
+        self.assertIn("both example-peer-a", json.loads(out)["problems"][0])
+        fx = json.loads(json.dumps(FIXTURE))
+        host = fx["/api/unbound/settings/get"]["unbound"]["hosts"]["host"]["2a7d9b1f-0000-4000-8000-000000000002"]
+        host["rr"] = {"A": {"value": "A", "selected": 1}}
+        self.assertIn("both app/example.lan/A", quiet(state.normalize, "unbound_hosts", fx)[2])
+
+    def test_a_selected_option_without_a_name_is_refused(self):
+        paths = {"client": ("/api/wireguard/client/get", ("client", "clients", "client"), "servers", "wireguard"),
+                 "server": ("/api/wireguard/server/get", ("server", "servers", "server"), "peers", "wireguard"),
+                 "tests": ("/api/monit/settings/get", ("monit", "service"), "tests", "monit"),
+                 "depends": ("/api/monit/settings/get", ("monit", "service"), "depends", "monit")}
+        for kind, (path, keys, field, area) in paths.items():
+            with self.subTest(kind):
+                fx = json.loads(json.dumps(FIXTURE))
+                node = fx[path]
+                for k in keys:
+                    node = node[k]
+                blank = {"0e4d6a5b-0000-4000-8000-0000000000ff": {"value": "", "selected": 1}}
+                next(iter(node.values()))[field] = blank
+                self.assertIn(f"malformed {field}", quiet(state.normalize, area, fx)[2])
+        fx = json.loads(json.dumps(FIXTURE))
+        next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))["interface"] = {
+            "": {"value": "", "selected": 1}}
+        self.assertEqual(norm("monit", fx)["services"][0]["interface"], "", "a blank single choice is fine")
+
 
 class Validate(unittest.TestCase):
     def test_examples_are_valid(self):
@@ -247,10 +283,39 @@ class Validate(unittest.TestCase):
             "depends cycle": broken("monit", lambda d: (d["services"][0].update(depends=["example_disk_check"]),
                                                         d["services"][1].update(depends=["ExampleHost"]))),
             "depends on itself": broken("monit", lambda d: d["services"][0].update(depends=["ExampleHost"])),
+            "duplicate peer": broken("wireguard", lambda d: d["peers"].append(dict(d["peers"][1]))),
+            "duplicate host": broken("unbound_hosts", lambda d: d["hosts"].append(dict(d["hosts"][0]))),
+            "custom test": broken("monit", lambda d: d["tests"][0].update(type="Custom")),
+            "hostname address": broken("monit", lambda d: d["services"][0].update(address="host.example.com")),
         }
         for name, errors in cases.items():
             with self.subTest(name):
                 self.assertTrue(errors)
+
+    def test_a_monit_address_must_be_an_ip(self):
+        doc = example("monit")
+        for ok in ("192.0.2.5", "2001:db8::5", "[2001:db8::5]", " "):
+            doc["services"][0]["address"] = ok
+            self.assertEqual(state.validate("monit", doc, ENV), [], ok)
+        fx = json.loads(json.dumps(FIXTURE))
+        next(iter(fx["/api/monit/settings/get"]["monit"]["service"].values()))["address"] = "host.example.com"
+        code, _, err = quiet(state.check, "monit", norm("monit", fx))
+        self.assertIn("address must be an IP", err)
+        self.assertNotIn("host.example.com", err)
+
+    def test_a_custom_test_stays_in_the_ui(self):
+        fx = json.loads(json.dumps(FIXTURE))
+        test = fx["/api/monit/settings/get"]["monit"]["test"]["5d0a2e4c-0000-4000-8000-000000000001"]
+        for o in test["type"].values():
+            o["selected"] = int(o["value"] == "Custom")
+        err = io.StringIO()
+        with mock.patch.object(state, "fetch_area", return_value=fx), contextlib.redirect_stderr(err):
+            doc = state.export("monit")
+        self.assertIn("skipped test ExampleCPU", err.getvalue())
+        self.assertEqual([t["name"] for t in doc["tests"]], ["example_disk_test"])
+        self.assertEqual(state.validate("monit", doc, ENV), [])
+        self.assertEqual(state.references("monit", norm("monit", fx), doc)[0], [],
+                         "a service may still name the test the router keeps")
 
     def test_services_come_after_what_they_depend_on(self):
         doc = example("monit")
@@ -413,6 +478,10 @@ class Export(unittest.TestCase):
         want["services"][1]["start"] = "/bin/sh -c 'curl -H \"X-Api: FAKE-TOKEN-456\" https://example.com'"
         lines = state.diff("monit", norm("monit"), want)
         self.assertEqual(lines, ["services: example_disk_check: start: (changed; value not shown)"])
+        want = example("monit")
+        want["services"][1]["match"] = "example-daemon --token FAKE-TOKEN-654"
+        lines = state.diff("monit", norm("monit"), want)
+        self.assertEqual(lines, ["services: example_disk_check: match: (changed; value not shown)"])
         want = example("monit")
         want["tests"][0]["condition"] = 'failed port 443 protocol https request "/x?token=FAKE-TOKEN-321"'
         lines = state.diff("monit", norm("monit"), want)

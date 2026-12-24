@@ -263,17 +263,39 @@ class Modules(unittest.TestCase):
     def test_a_monit_condition_never_reaches_the_output(self):
         doc = example("monit")
         doc["tests"][0]["condition"] = 'failed port 443 protocol https request "/health?token=FAKE-COND-TOKEN-1"'
+        doc["services"][1]["match"] = "example-daemon --token FAKE-COND-TOKEN-2"
         self.seal("monit", doc)
         out = subprocess.run([sys.executable, str(OPN / "tools/state.py"), "diff", "monit"], env=self.env,
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 1, out.stderr)
         self.assertIn(f"tests: {doc['tests'][0]['name']}: condition: (changed; value not shown)", out.stdout)
+        self.assertIn(f"services: {doc['services'][1]['name']}: match: (changed; value not shown)", out.stdout)
         self.assertNotIn("FAKE-COND-TOKEN", out.stdout + out.stderr)
         code, text = self.play("check.yml", "-e", "opnsense_area=monit")
         self.assertEqual(code, 0, text[-1500:])
         self.assertIn("condition: (changed; value not shown)", text)
-        writes = self.converge("monit", "-e", "confirm_wireguard=yes")
-        self.assertIn(("POST", "/api/monit/settings/set_test"), [(m, p.rsplit("/", 1)[0]) for m, p in writes])
+        self.assertIn("match: (changed; value not shown)", text)
+        writes = [(m, p.rsplit("/", 1)[0]) for m, p in self.converge("monit", "-e", "confirm_wireguard=yes")]
+        self.assertIn(("POST", "/api/monit/settings/set_test"), writes)
+        self.assertIn(("POST", "/api/monit/settings/set_service"), writes)
+
+    def test_two_peers_with_one_name_stop_the_check(self):
+        peers = self.api.fixture["/api/wireguard/client/get"]["client"]["clients"]["client"]
+        peers["3b8e0c2a-0000-4000-8000-000000000002"]["name"] = "example-peer-a"
+        code, text = self.play("check.yml", "-e", "opnsense_area=wireguard")
+        self.assertNotEqual(code, 0)
+        self.assertIn("both example-peer-a", text)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_removing_an_alias_address_converges(self):
+        doc = example("aliases")
+        doc["aliases"][0]["content"].pop()
+        self.seal("aliases", doc)
+        self.converge("aliases")
+        sys.path.insert(0, str(OPN / "tools"))
+        import state
+        self.assertEqual(state.normalize("aliases", self.api.fixture)["aliases"][0]["content"],
+                         doc["aliases"][0]["content"])
 
     def test_a_truncated_answer_stops_the_check(self):
         srv = next(iter(self.api.fixture["/api/wireguard/server/get"]["server"]["servers"]["server"].values()))

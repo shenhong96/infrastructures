@@ -3,6 +3,7 @@
 import argparse
 import base64
 import graphlib
+import ipaddress
 import json
 import os
 import re
@@ -26,13 +27,14 @@ ALIAS_TYPES = {"host", "network", "port", "url", "urltable", "urljson", "geoip",
                "dynipv6host"}
 URL_TYPES = {"url", "urltable", "urljson"}
 SECRET_FIELDS = {"private_key", "psk"}
-HIDDEN_VALUES = {("monit", "services"): {"path", "start", "stop"}, ("monit", "tests"): {"path", "condition"}}
+HIDDEN_VALUES = {("monit", "services"): {"path", "match", "start", "stop"}, ("monit", "tests"): {"path", "condition"}}
 CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
 SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
 BOOLS = {"enabled", "statistics", "add_ptr", "disable_routes", "not_on"}
 NUMBERS = {"port", "mtu", "keepalive", "prio", "service_timeout", "reminder"}
 LISTS = {"content", "categories", "allowed_ips", "dns_servers", "peers", "servers", "tests", "depends", "events",
          "unlink_peers", "unlink_servers"}
+NAMED = {"servers", "peers", "tests", "depends", "categories"}
 PATH_FIELDS = {("monit", "services"): ("path", "pidfile"), ("monit", "tests"): ("path",)}
 DEFAULTED_NUMBERS = {("wireguard", "servers"): ("mtu",), ("monit", "services"): ("service_timeout",),
                      ("monit", "alerts"): ("reminder",), ("unbound_hosts", "hosts"): ("prio",)}
@@ -65,7 +67,7 @@ def selected_keys(v):
 
 def selected_values(v):
     if isinstance(v, dict):
-        return sorted(o["value"] for o in v.values() if flag(o.get("selected")) and o.get("value"))
+        return sorted(o["value"] for o in v.values() if flag(o.get("selected")))
     return selected_keys(v)
 
 
@@ -252,7 +254,8 @@ def live_entries(area, name, responses):
         if missing := [f for f in spec["strings"] + spec["maps"] + spec["bools"] + spec["numbers"] if f not in raw]:
             sys.exit(f"{where}: entry {uuid} has no {', '.join(missing)}; nothing written")
         if bad := [f for f in spec["strings"] if not isinstance(raw[f], str)] + [
-                f for f in spec["maps"] if not option_map(raw[f])] + [
+                f for f in spec["maps"] if not option_map(raw[f]) or f in NAMED and raw[f] and any(
+                    flag(o["selected"]) and not o["value"] for o in raw[f].values())] + [
                 f for f in spec["bools"] if raw[f] not in ("0", "1")] + [
                 f for f in spec["numbers"] if not (isinstance(raw[f], str) and re.fullmatch(r"[0-9]*", raw[f]))]:
             sys.exit(f"{where}: entry {uuid} has a malformed {', '.join(bad)}; nothing written")
@@ -266,6 +269,13 @@ def normalize(area, responses):
         items = [i for i in map(spec["normalize"], live_entries(area, name, responses).values()) if i is not None]
         if any(malformed(i) for i in items):
             sys.exit(f"GET {spec['path']}: a {name} entry has a malformed field; nothing written")
+        seen = set()
+        for i in items:
+            key = "/".join(str(i[k]) for k in spec["key"])
+            if key in seen:
+                sys.exit(f"GET {spec['path']}: two {name} entries are both {key}, and the collection would change "
+                         "only the first; rename or remove one in the UI; nothing written")
+            seen.add(key)
         doc[name] = sorted(items, key=sort_key(area, name, spec))
     return doc
 
@@ -295,6 +305,17 @@ def dependency_order(services):
     names = {s["name"] for s in services}
     order = list(graphlib.TopologicalSorter({s["name"]: set(s["depends"]) & names for s in services}).static_order())
     return sorted(services, key=lambda s: order.index(s["name"]))
+
+
+def ip_or_blank(value):
+    """The collection's test for a Monit address: blank, or an IP, maybe in brackets."""
+    if not value.strip():
+        return True
+    try:
+        ipaddress.ip_address(value[1:-1] if value.startswith("[") else value)
+    except ValueError:
+        return False
+    return True
 
 
 def path_changes(value, env):
@@ -347,7 +368,7 @@ def validate(area, doc, env=None):
                 continue
             key = tuple(str(item.get(k)) for k in spec["key"])
             if key in seen:
-                errors.append(f"{where}: duplicate {'/'.join(spec['key'])}")
+                errors.append(f"{where}: duplicate {'/'.join(spec['key'])} {'/'.join(key)}")
             seen.add(key)
             if area == "aliases":
                 alias_name = str(item.get("name", ""))
@@ -360,6 +381,12 @@ def validate(area, doc, env=None):
                     and not str(item.get("updatefreq_days", "")).strip()):
                 errors.append(f"{where}: blank refresh frequency, and the module would send its own default; "
                               "set it in the UI, then export again")
+            if (area, name) == ("monit", "tests") and item.get("type") == "Custom":
+                errors.append(f"{where}: a Custom test never converges (the router translates it); "
+                              "keep it in the UI")
+            if (area, name) == ("monit", "services") and not ip_or_blank(item.get("address", "")):
+                errors.append(f"{where}: address must be an IP for the collection; set an IP in the UI, "
+                              "then export again")
             if area == "unbound_hosts" and item.get("record_type") not in ("A", "AAAA", "MX"):
                 errors.append(f"{where}: record_type must be A, AAAA or MX")
             for field in DEFAULTED_NUMBERS.get((area, name), ()):
@@ -512,7 +539,11 @@ def fetch_area(area, ca_file=None, insecure=False):
 
 
 def export(area, ca_file=None, insecure=False):
-    return normalize(area, fetch_area(area, ca_file, insecure))
+    doc = normalize(area, fetch_area(area, ca_file, insecure))
+    for t in [t for t in doc.get("tests", []) if t["type"] == "Custom"]:
+        print(f"skipped test {t['name']}: a Custom test never converges; it stays in the UI", file=sys.stderr)
+        doc["tests"].remove(t)
+    return doc
 
 
 def has_secrets(doc):
