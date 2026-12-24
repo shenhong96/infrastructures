@@ -1,5 +1,11 @@
+import io
+import os
 import re
+import subprocess
+import tarfile
+import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 
 try:
@@ -52,6 +58,8 @@ class Files(unittest.TestCase):
         rules = [r.removesuffix(" -log nolog") for r in text.split("[RULES]")[1].split("\n") if r.strip()]
         self.assertEqual([r for r in rules if not r.startswith("OUT ")], [
             "IN ACCEPT -source 192.168.9.152 -p tcp -dport 8200",
+            "IN ACCEPT -source 192.168.9.161 -p tcp -dport 8200",
+            "IN ACCEPT -source 192.168.9.2 -p tcp -dport 8200",
             "IN ACCEPT -source 192.168.9.162 -p tcp -dport 8202",
         ])
         self.assertLess(rules.index("OUT DROP -dest 192.168.9.0/24"), rules.index("OUT ACCEPT -p tcp -dport 80,443"))
@@ -65,6 +73,78 @@ class Files(unittest.TestCase):
             policy = (files / f"policies/{name}.hcl").read_text()
             self.assertEqual(set(re.findall(r"capabilities = (.*)", policy)), {'["read"]'})
             self.assertNotRegex(policy, r"[*+]")
+
+
+def archive(state=b"data", said=None):
+    """A snapshot as OpenBao writes it; `said` is the state whose checksum it carries."""
+    sums = "".join(f"{sha256(b).hexdigest()}  {n}\n" for n, b in (("meta.json", b"{}"), ("state.bin", said or state)))
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, body in (("meta.json", b"{}"), ("state.bin", state), ("SHA256SUMS", sums.encode())):
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    return out.getvalue()
+
+
+class Snapshot(unittest.TestCase):
+    SCRIPT = ROOT / "ansible/roles/proxmox_host/files/openbao-snapshot"
+    # curl: the login answers a token; the download writes $SNAP and exits $CURL_RC. age: a copy. ssh: $SSH_RC.
+    FAKES = {
+        "curl": """for a in "$@"; do case $a in *approle/login) cat >/dev/null; echo '{"auth":{"client_token":"t"}}'; exit;; esac; done
+while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "$SNAP" "$2"; shift; done; exit "$CURL_RC" """,
+        "age": """while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done; cp "$1" "$out" """,
+        "ssh": """for sum; do :; done; [ "$(sha256sum | cut -d' ' -f1)" = "$sum" ] || exit 9; exit "$SSH_RC" """,
+    }
+
+    def run_job(self, body, curl_rc=0, ssh_rc=0):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for d in ("bin", "etc", "backup"):
+                (tmp / d).mkdir()
+            for name, code in self.FAKES.items():
+                (tmp / "bin" / name).write_text("#!/bin/bash\n" + code + "\n")
+                (tmp / "bin" / name).chmod(0o755)
+            (tmp / "etc/secret_id").write_text("s\n")
+            (tmp / "snap").write_bytes(body)
+            old = [f"openbao-202601{d:02}T000000Z.snap.age" for d in range(1, 32)]
+            for name in old:
+                (tmp / "backup" / name).write_text("old")
+            script = self.SCRIPT.read_text().replace("/etc/openbao-snapshot", f"{tmp}/etc")
+            script = script.replace("/rpool/openbao-backup", f"{tmp}/backup")
+            env = {**os.environ, "PATH": f"{tmp}/bin:{os.environ['PATH']}", "SNAP": f"{tmp}/snap",
+                   "CURL_RC": str(curl_rc), "SSH_RC": str(ssh_rc)}
+            rc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True).returncode
+            left = sorted(p.name for p in (tmp / "backup").iterdir())
+            return rc, left, old
+
+    def test_a_good_snapshot_is_kept_and_the_oldest_go(self):
+        rc, left, old = self.run_job(archive())
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(left), 30)
+        self.assertEqual(left[:-1], old[2:])
+
+    def test_a_bad_snapshot_changes_nothing(self):
+        for body, curl_rc in ((b"", 22), (archive(), 18), (archive()[:-40], 0), (archive(b"data", b"other"), 0)):
+            with self.subTest(size=len(body), curl_rc=curl_rc):
+                rc, left, old = self.run_job(body, curl_rc)
+                self.assertNotIn(rc, (0, 20))
+                self.assertEqual(left, old)
+
+    def test_a_failed_copy_keeps_the_local_file(self):
+        rc, left, _ = self.run_job(archive(), ssh_rc=255)
+        self.assertEqual(rc, 20)
+        self.assertEqual(len(left), 30)
+
+    @unittest.skipIf(yaml is None, "needs PyYAML")
+    def test_only_the_admin_key_opens_it(self):
+        rules = yaml.safe_load((ROOT / ".sops.yaml").read_text())["creation_rules"]
+        self.assertEqual(re.findall(r"age1\w+", self.SCRIPT.read_text()), [rules[-1]["age"]])
+
+    def test_prometheus_trusts_the_same_ca(self):
+        ours = ROOT / "ansible/roles/openbao/files/ca.crt"
+        theirs = ROOT / "stacks/monitoring-server/openbao-ca.crt"
+        self.assertEqual(ours.exists() and ours.read_text(), theirs.exists() and theirs.read_text())
 
 
 if __name__ == "__main__":

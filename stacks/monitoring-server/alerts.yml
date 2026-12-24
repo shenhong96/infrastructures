@@ -97,17 +97,24 @@ groups:
         for: 1d
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
         annotations: {summary: "Guest {{ $labels.vmid }} has no vzdump backup on record"}
-      # Hard-coded guest ids and count (9): update both when a guest is added or removed.
+      # Hard-coded guest ids and count (10): update both when a guest is added or removed.
       - alert: ProxmoxGuestDown
-        expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122)"} == 0) * on (id) group_left (name) pve_guest_info
+        expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122|124)"} == 0) * on (id) group_left (name) pve_guest_info
         for: 5m
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: proxmox-guest}
         annotations: {summary: "Proxmox guest {{ $labels.id }} ({{ $labels.name }}) is not running"}
       - alert: ProxmoxGuestMissing
-        expr: count(pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122)"}) < 9
+        expr: count(pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122|124)"}) < 10
         for: 5m
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: proxmox-guest}
         annotations: {summary: "An expected Proxmox guest is missing from the API"}
+      - alert: OpenBaoDown
+        expr: |
+          up{job="openbao"} == 0 or absent(up{job="openbao"}) or
+          vault_core_unsealed{job="openbao"} == 0 or vault_core_active{job="openbao"} == 0
+        for: 5m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: openbao}
+        annotations: {summary: "OpenBao is down or sealed: no new reads or changes"}
       - alert: ProxmoxApiTelemetryLost
         expr: up{job="pve"} == 0 or absent(up{job="pve"})
         for: 5m
@@ -173,7 +180,8 @@ groups:
           time() - batch_job_last_success_timestamp_seconds{batch="snapraid"} > 8 * 86400 or
           (batch_job_last_start_timestamp_seconds{batch="snapraid"} unless batch_job_last_success_timestamp_seconds{batch="snapraid"}) or
           time() - batch_job_last_success_timestamp_seconds{batch="sanoid"} > 2 * 86400 or
-          time() - batch_job_last_success_timestamp_seconds{batch="apt-evidence"} > 2 * 86400
+          time() - batch_job_last_success_timestamp_seconds{batch="apt-evidence"} > 2 * 86400 or
+          time() - batch_job_last_success_timestamp_seconds{batch="openbao-snapshot"} > 30 * 3600
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }} has not succeeded within its allowed time"}
       # 9 days: only the weekly run writes parity, and not when there is nothing to sync.
@@ -192,6 +200,7 @@ groups:
           (absent(batch_job_last_start_timestamp_seconds{batch="snapraid"}) and absent(batch_job_last_exit_code{batch="snapraid"}))
           or absent(batch_job_last_exit_code{batch="sanoid"})
           or absent(batch_job_last_exit_code{batch="apt-evidence"})
+          or absent(batch_job_last_exit_code{batch="openbao-snapshot"})
         for: 1h
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: batch-jobs}
         annotations: {summary: "{{ $labels.batch }}: its result file is missing on the host"}

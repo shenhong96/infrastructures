@@ -16,6 +16,8 @@ radv: 0
 [RULES]
 
 IN ACCEPT -source 192.168.9.152 -p tcp -dport 8200 -log nolog
+IN ACCEPT -source 192.168.9.161 -p tcp -dport 8200 -log nolog
+IN ACCEPT -source 192.168.9.2 -p tcp -dport 8200 -log nolog
 IN ACCEPT -source 192.168.9.162 -p tcp -dport 8202 -log nolog
 OUT ACCEPT -dest 192.168.9.151 -p udp -dport 53 -log nolog
 OUT ACCEPT -dest 192.168.9.151 -p tcp -dport 53 -log nolog

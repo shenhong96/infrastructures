@@ -1,0 +1,29 @@
+#!/bin/bash
+# Exit 20: the snapshot is on this host, only the copy to the ARM failed. Other non-zero: no snapshot.
+set -euo pipefail
+umask 077
+bao=https://192.168.9.164:8200 etc=/etc/openbao-snapshot dir=/rpool/openbao-backup
+admin=age1wk8xfnvlt0avl0m9pnwd4f0q64qezvlh6d60yzcsm7yjj34mjyjs7udrhc
+api() { curl -fsS --cacert "$etc/ca.crt" --connect-timeout 10 --max-time 120 "$@"; }
+
+tmp=$(mktemp -d "$dir/.tmp.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+jq -n --rawfile s "$etc/secret_id" '{role_id: "snapshot", secret_id: ($s | rtrimstr("\n"))}' |
+  api -d @- "$bao/v1/auth/approle/login" |
+  jq -er '"X-Vault-Token: " + .auth.client_token' > "$tmp/token"
+api -H @"$tmp/token" -o "$tmp/snap" "$bao/v1/sys/storage/raft/snapshot"
+mkdir "$tmp/x"
+tar -xzf "$tmp/snap" -C "$tmp/x"
+grep -q ' state.bin$' "$tmp/x/SHA256SUMS"
+(cd "$tmp/x" && sha256sum -c SHA256SUMS >/dev/null)
+
+name=openbao-$(date -u +%Y%m%dT%H%M%SZ).snap.age
+age -r "$admin" -o "$tmp/$name" "$tmp/snap"
+mv "$tmp/$name" "$dir/"
+find "$dir" -maxdepth 1 -name 'openbao-*.age' | sort -r | tail -n +31 | xargs -r rm --
+
+sum=$(sha256sum < "$dir/$name" | cut -d' ' -f1)
+ssh -F /dev/null -T -i "$etc/id_ed25519" -o BatchMode=yes -o ConnectTimeout=20 \
+  -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$etc/known_hosts" \
+  bao-copy@10.0.96.1 "$sum" < "$dir/$name" || { echo "copy to the ARM failed" >&2; exit 20; }
+echo "stored $name here and on the ARM"

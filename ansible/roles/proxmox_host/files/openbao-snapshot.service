@@ -1,0 +1,7 @@
+[Unit]
+Description=Snapshot of OpenBao, here and on the ARM
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/job-prom openbao-snapshot /usr/local/sbin/openbao-snapshot
+TimeoutStartSec=15min
