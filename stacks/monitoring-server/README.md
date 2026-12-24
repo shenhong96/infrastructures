@@ -15,7 +15,7 @@
 
 ## Disk alerts
 
-The `Smart*` rules go to Hermes, one message per disk, repeated daily while the disk stays bad. Everything else except the heartbeat stays in the digest.
+The `Smart*` rules go to Hermes, batched per disk and repeated daily while the disk stays bad. The Oracle receiver sends the owner one message per alert, so a disk with two problems gives two; it drops a repeat within 3.9 hours. Everything else except the heartbeat stays in the digest.
 
 **Merge order:** the Oracle receiver refuses a whole batch if it holds an alert name it does not know. The oracle change that adds the `Smart*` names must be live before this route is merged. The same goes for any new rule named `Smart...`. The heartbeat has its own batch, so a refused one never silences it.
 
@@ -63,7 +63,7 @@ Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On:
 
 **Back:** `HERMES_MTLS: "off"`, merge. Held alerts go out on the plain path. This works only while 18864 is open.
 
-If the certificate is missing when Alertmanager starts, it stays plain and says so in its log. If it expires, or the receiver's does, nothing is delivered and the owner is paged after 15 minutes; alerts still firing are delivered once it is repaired.
+If Alertmanager cannot use the certificate files when it starts (missing, damaged, or a key that does not match), it stays plain and says why in its log. Start it again once they are repaired: it does not switch by itself. The check takes 3 seconds. If the certificate expires, or the receiver's does, nothing is delivered and the owner is paged after 15 minutes; alerts still firing are delivered once it is repaired.
 
 `tests/mtls_alertmanager_lab.py` runs this against the real Alertmanager. Run it before an Alertmanager upgrade: that a renewed certificate needs no reload is a property of the version.
 

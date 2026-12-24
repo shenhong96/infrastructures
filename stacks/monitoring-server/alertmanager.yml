@@ -11,8 +11,8 @@ route:
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 5m
-    # One message per disk, and again daily: a bad disk stays bad. The receiver refuses a whole batch
-    # that holds an alert name it does not know (README.md, "Disk alerts").
+    # One batch per disk, and again daily: a bad disk stays bad. The receiver sends the owner one message
+    # per alert, and refuses a whole batch that holds an alert name it does not know (README.md, "Disk alerts").
     - matchers: ['alertname=~"Smart.+"']
       receiver: hermes
       group_by: [disk]

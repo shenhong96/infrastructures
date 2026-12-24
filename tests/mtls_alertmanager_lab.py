@@ -138,8 +138,21 @@ def lab(tmp):
     say("starts without a certificate", True, start(tmp, HERMES_MTLS="on"))
     say("stays plain", 18864, (heartbeat() or {}).get("port"))
     say("and says so", re.compile("hermes stays plain"), docker("logs", AM).stderr)
+    for what in ("another key", *(f"{state} {f}" for f in ("root_ca.crt", "tls.crt", "tls.key") for state in ("empty", "garbage"))):
+        client()
+        if what == "another key":
+            ca.leaf(tmp / "spare", CALLER)
+            os.replace(tmp / "spare/tls.key", pki / "tls.key")
+            (pki / "tls.key").chmod(0o644)
+        else:
+            state, f = what.split()
+            (pki / f).write_text("" if state == "empty" else "garbage")
+        say(f"{what}: starts, plain, says so", (True, 18864, True),
+            (start(tmp, HERMES_MTLS="on"), (heartbeat() or {}).get("port"), bool(re.search("hermes stays plain: .*level=ERROR", docker("logs", AM).stderr))))
     client()
+    before = len(deliveries())
     say("starts with one", True, start(tmp, HERMES_MTLS="on"))
+    say("its trial start sent nothing", (before, ""), (len(deliveries()), "".join(re.findall("stays plain", docker("logs", AM).stderr))))
     d = heartbeat() or {}
     say("mTLS, the same path, bearer and receiver name", (18865, "/alertmanager", "Bearer t0ken", "hermes", [CALLER], "TLSv1.3"),
         tuple(d.get(k) for k in ("port", "path", "auth", "receiver", "client", "tls")))
