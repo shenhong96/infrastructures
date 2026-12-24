@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STACKS = ROOT / "stacks"
 DECRYPT = "/usr/local/sbin/komodo-decrypt-env"
+FETCH = "/usr/local/sbin/komodo-fetch-env"
 DECRYPT_FILES = "/usr/local/sbin/komodo-decrypt-files"
 REDACT = "/usr/local/sbin/komodo-redact-config"
 LAB = re.search(r"age: age1\w+,(age1\w+)", (ROOT / ".sops.yaml").read_text()).group(1)
@@ -53,21 +54,25 @@ class StackSecrets(unittest.TestCase):
     def test_every_secret_file_is_decrypted_before_deploy_and_tracked(self):
         for folder, name, config in stacks():
             sops = sorted(p.name for p in folder.glob("*.sops.env"))
+            baos = sorted(p.name for p in folder.glob("*.bao"))
             blobs = blobs_of(folder)
             with self.subTest(name):
-                if not sops and not blobs:
+                self.assertFalse(sops and baos, "a stack's env secrets come from SOPS or from OpenBao, not both")
+                if not sops and not baos and not blobs:
                     self.assertNotIn("pre_deploy", config)
                     continue
                 cmds = komodo_command(config["pre_deploy"]["command"])
-                self.assertEqual(len(cmds), bool(sops) + bool(blobs))
+                self.assertEqual(len(cmds), bool(sops) + len(baos) + bool(blobs))
                 if sops:
                     self.assertTrue(cmds[0].startswith(DECRYPT + " "))
                     self.assertEqual(sorted(cmds[0].split()[1:]), sops)
+                if baos:
+                    self.assertEqual(cmds[:len(baos)], [f"{FETCH} {b}" for b in baos])
                 if blobs:
                     self.assertTrue(cmds[-1].startswith(DECRYPT_FILES + " -m 0644 "), "the container's user must be able to read its own file")
                     self.assertEqual(sorted(cmds[-1].split()[3:]), blobs)  # every blob of the stack, in one call
                 tracked = {f["path"]: f for f in config["config_files"]}
-                for path in sops + blobs:
+                for path in sops + baos + blobs:
                     self.assertEqual(tracked[path]["requires"], "Redeploy")  # a secret-only edit is a changed stack
                 for path in blobs:
                     self.assertTrue(tracked[path]["services"], "a blob redeploys only the service that mounts it")
@@ -77,11 +82,25 @@ class StackSecrets(unittest.TestCase):
                     self.assertIn(env["path"], ("secrets.env", "files.env"))
                 if blobs:
                     self.assertIn({"path": "files.env", "track": False}, config["additional_env_files"])
-                if sops:
-                    plain = [s.replace(".sops.env", ".env") for s in sops]
+                if sops or baos:
+                    plain = [s.replace(".sops.env", ".env") for s in sops] + [b.replace(".bao", ".env") for b in baos]
                     self.assertEqual(sorted(config["compose_cmd_wrapper"].split()[6:]), sorted(plain))
                     self.assertTrue(config["compose_cmd_wrapper"].startswith(f"set -o pipefail; [[COMPOSE_COMMAND]] | {REDACT} "))
                     self.assertEqual(config["compose_cmd_wrapper_include"], ["config"])
+
+    def test_openbao_pins_name_a_version_of_their_own_stack(self):
+        logins = {}
+        for host in ("apps", "nextcloud"):
+            text = (ROOT / f"ansible/host_vars/{host}/main.yml").read_text()
+            logins[host] = re.search(r"^periphery_openbao_login: stacks-(\S+)$", text, re.M).group(1)
+        for folder, name, config in stacks():
+            for bao in folder.glob("*.bao"):
+                with self.subTest(name):
+                    first, *names = bao.read_text().splitlines()
+                    self.assertRegex(first, rf"^home/stacks/{logins[config['server']]}/{folder.name} [1-9]\d*$")
+                    self.assertTrue(names)
+                    for n in names:
+                        self.assertRegex(n, r"^[A-Za-z_][A-Za-z0-9_]*$")
 
     def test_every_file_mounted_from_the_clone_is_tracked(self):
         # A ./file bind needs a config_files entry that restarts or redeploys the services mounting it.
@@ -188,7 +207,7 @@ class StackSecrets(unittest.TestCase):
             uses_vars = re.search(r"\$\{[A-Z_]+", compose.read_text()) is not None
             envs = [e["path"] for e in config.get("additional_env_files", [])]
             with self.subTest(name):
-                if uses_vars and name not in ("immich",) and (folder / "secrets.sops.env").exists():
+                if uses_vars and name not in ("immich",) and any((folder / f).exists() for f in ("secrets.sops.env", "secrets.bao")):
                     self.assertEqual(envs, ["secrets.env"] + (["files.env"] if blobs_of(folder) else []))
 
     def test_vpn_compose_never_enters_git(self):
