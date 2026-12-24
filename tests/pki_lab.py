@@ -31,7 +31,7 @@ jwk() { rm -f c.crt; key=$1; name=$2; shift 2
 for n in svc.home.arpa svc.lan.ahlooii.com; do say "ACME $n" "TLS Web Server Authentication DNS:$n" "$(acme $n)"; done
 say "ACME address" "TLS Web Server Authentication IP Address:$CLIENT" "$(acme $CLIENT)"
 for n in github.com a.b.home.arpa client.home.arpa hermes.client.home.arpa mtls.home.arpa gateway.mtls.home.arpa \
-         GATEWAY.mtls.home.arpa $IMPOSTOR '*.home.arpa' '*.mtls.home.arpa'; do say "ACME refused $n" "" "$(acme "$n")"; done
+         GATEWAY.mtls.home.arpa gateway.mtls.home.arpa. 'gateway。mtls.home.arpa' 'ｇateway.mtls.home.arpa' $IMPOSTOR '*.home.arpa' '*.mtls.home.arpa'; do say "ACME refused $n" "" "$(acme "$n")"; done
 
 H="TLS Web Client Authentication DNS:hermes.client.home.arpa"
 G="TLS Web Server Authentication, TLS Web Client Authentication DNS:gateway.mtls.home.arpa"

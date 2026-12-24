@@ -183,7 +183,6 @@ class YubiKeyHandOver(unittest.TestCase):
         rules = [r.removesuffix(" -log nolog") for r in text.split("[RULES]")[1].split("\n") if r.strip()]
         self.assertEqual(rules, [
             "IN ACCEPT -source 192.168.9.0/24 -p tcp -dport 9000",
-            "IN ACCEPT -source 10.0.96.1 -p tcp -dport 9000",
             "OUT ACCEPT -dest 192.168.9.151 -p udp -dport 53",
             "OUT ACCEPT -dest 192.168.9.151 -p tcp -dport 53",
             "OUT ACCEPT -dest 192.168.9.0/24 -p tcp -dport 80",

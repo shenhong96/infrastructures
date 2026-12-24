@@ -29,7 +29,7 @@ The validity of service certificates is a dial: start at 30 days, and once cert-
 4. **The management key and the PUK live on paper, never on the key or in the container.** With `--protect`, the PIN would unlock the management key, and host root, holding the PIN, could overwrite any slot and destroy the root. Without it, the PIN signs but cannot change keys. The PUK resets a blocked or changed PIN. You need the management key for every intermediate renewal.
 5. **Which names the CA may sign.** `pki_permitted_domains` (`home.arpa` and `lan.ahlooii.com`) and `pki_permitted_ip_ranges` (`192.168.9.0/24`) in `ansible/roles/pki/defaults/main.yml`. They are enforced twice: step-ca refuses any other name, and the ceremony writes them into the intermediate certificate as name constraints, so even a stolen intermediate key cannot sign `github.com` for the devices that trust your root. step-ca's own check allows a domain and **one** label under it (`svc.home.arpa`, not `a.svc.home.arpa`): add a deeper zone such as `lab.home.arpa` as its own entry. **Set the lists before the ceremony.** Widening them later means a new intermediate (one touch of the key). The root is left unconstrained, so a later change of domain costs a new intermediate, not a new root.
 6. **CT 123's address.** `192.168.9.163` was the first choice, but on 2026-12-25 a phone held it: dnsmasq on OPNsense hands out `.10` to `.245`. `.246` is outside that range. The address is in `ansible/inventory.yml` and `ansible/roles/proxmox_host/files/123.fw`; a test compares the two.
-7. **Oracle's way in.** OPNsense lets the Oracle tunnel reach only chosen ports on the LAN. Hermes needs a rule there: `10.0.96.1` to `192.168.9.246`, TCP `9000`. CT 123's own firewall already allows it.
+7. **Oracle's way in.** OPNsense lets the Oracle tunnel reach only chosen ports on the LAN. Hermes needs a rule there: `10.0.96.1` to `192.168.9.246`, TCP `9000`. The router rewrites the source to its own `192.168.9.2`, so CT 123's firewall sees a LAN address and lets it in.
 
 ## First setup
 
@@ -191,14 +191,28 @@ step kms create --kty EC --crv P-256 --pin-policy once --touch-policy never 'yub
 rm /dev/shm/mk
 ```
 
-This replaces the old key, so the old intermediate stops working at once. Then repeat the ceremony's intermediate `step certificate create` (touch) and `ykman piv certificates import 9a` (asks for the management key). Then `systemctl start step-ca`. The CA is down for those minutes; client certificates ride it out. The same goes for a change to the permitted names: run `--tags pki` first so the template has them. Nothing that trusts the root changes. If the PIN is ever in doubt, change it (`ykman piv access change-pin`) and the file. If CT 123 or the host was broken into, change the PIN and make a new intermediate: the old one may have signed things while they were in.
+This replaces the old key, so the old intermediate stops working at once. Then sign the new intermediate (touch). Set `KMS` first: without it `step` tries the factory PIN and spends a PIN try.
+
+```sh
+cd /root/ceremony
+KMS='yubikey:pin-source=/etc/step-ca/secrets/yubikey_pin'
+step certificate create "Homelab Intermediate CA" /etc/step-ca/certs/intermediate_ca.crt \
+  --template /etc/step-ca/templates/intermediate.tpl --kms "$KMS" --key 'yubikey:slot-id=9a' \
+  --ca root_ca.crt --ca-kms "$KMS" --ca-key 'yubikey:slot-id=9c' --not-after 17520h --force
+ykman piv certificates import 9a /etc/step-ca/certs/intermediate_ca.crt   # asks for the management key
+```
+ Then `systemctl start step-ca`. The CA is down for those minutes; client certificates ride it out. The same goes for a change to the permitted names: run `--tags pki` first so the template has them. Nothing that trusts the root changes. If the PIN is ever in doubt, change it (`ykman piv access change-pin`) and the file. If CT 123 or the host was broken into, change the PIN and make a new intermediate: the old one may have signed things while they were in.
 
 ## Rollback
 
 - **Stop issuing:** `pct exec 123 -- systemctl disable --now step-ca`. Certificates already issued stay valid until they expire (at most 90 days).
 - **Take the key back from the container** (this stops the CA: the intermediate key goes with it): set `proxmox_host_ca_yubikey_product: ""`, run `--tags host_pki`, then unplug and replug the key (the rule's effect on a key already plugged in is not undone by deleting the rule alone).
-- **Remove the container:** `pct stop 123`, then `pct destroy 123 --purge` (yours to run: it is irreversible, and the intermediate key goes with it), then revert this PR.
+- **Remove the container:** `pct stop 123`, then `pct destroy 123 --purge` (yours to run: it is irreversible), then revert this PR. Both CA keys stay on the YubiKey; `ykman piv reset` erases them.
 - **If the root itself is compromised or lost:** make a new root on the key (`ykman piv reset` wipes it, after which the ceremony starts over) and replace trust everywhere. There is no shortcut, which is why the key needs both a PIN and a touch.
+
+## Limits
+
+Anyone on the LAN can open ACME orders without proving anything, and step-ca keeps each one. About 30,000 orders used 256 MB of memory in a test, so the unit gets 1 GB, and a flood can still fill the 8 GB disk. To recover: stop step-ca, empty `/etc/step-ca/db`, start it. Certificates already issued keep working.
 
 ## If step-ca will not start
 

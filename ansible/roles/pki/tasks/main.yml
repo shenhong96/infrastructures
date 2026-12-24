@@ -37,6 +37,7 @@
     name: pcscd.socket
     enabled: true
     state: started
+  when: not ansible_check_mode # a first --check has no pcscd yet
 
 - name: Smallstep packages downloaded (sha256 pinned)
   ansible.builtin.get_url:
