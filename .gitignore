@@ -8,6 +8,8 @@ secrets.env
 *.decrypted.*
 
 .decrypt*/
+.fetch.*/
+.*.stamp
 stacks/**/homepage/*.bak*
 stacks/**/smokeping/Targets
 stacks/**/smokeping/ssmtp.conf
