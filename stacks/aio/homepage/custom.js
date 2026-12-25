@@ -89,10 +89,8 @@
     const row = rowEl();
     const search = row && row.querySelector(".information-widget-search");
     if (!row || !search || root.classList.contains("hl-stuck")) return;
-    root.style.removeProperty("--hl-row-h"); // avoid ratcheting on our own min-height
     const rect = search.getBoundingClientRect();
     base = rect.top + scrollY();
-    root.style.setProperty("--hl-row-h", row.offsetHeight + "px");
     root.style.setProperty("--hl-s-left", Math.max(0, rect.left) + "px");
     root.style.setProperty("--hl-s-width", rect.width + "px");
   };
