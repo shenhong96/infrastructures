@@ -15,8 +15,10 @@ branch = "main"
 git_provider = "github.com"
 run_directory = "stacks/gymlog"
 file_paths = ["compose.yaml"]
+pre_deploy.command = "/usr/local/sbin/komodo-fetch-env secrets.bao"
 # The app is bind-mounted from this folder and read at start: a change restarts the service.
 config_files = [
+  { path = "secrets.bao", requires = "Redeploy" },
   { path = "server/server.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/index.html", services = ["gymlog"], requires = "Restart" },
   { path = "web/app.css", services = ["gymlog"], requires = "Restart" },
@@ -31,3 +33,7 @@ config_files = [
   { path = "web/vendor/hooks.umd.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/vendor/htm.umd.js", services = ["gymlog"], requires = "Restart" },
 ]
+additional_env_files = [{ path = "secrets.env", track = false }]
+# `docker compose config` output is stored in Core: keep the secret values out of it.
+compose_cmd_wrapper = "set -o pipefail; [[COMPOSE_COMMAND]] | /usr/local/sbin/komodo-redact-config secrets.env"
+compose_cmd_wrapper_include = ["config"]

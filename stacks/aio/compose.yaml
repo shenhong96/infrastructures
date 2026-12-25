@@ -119,28 +119,6 @@ services:
       gethomepage.icon: "smokeping.png"
       gethomepage.href: "http://192.168.9.151:81"
 
-  firefox:
-    image: lscr.io/linuxserver/firefox:latest
-    container_name: firefox
-    environment:
-      - PUID=1000
-      - PGID=117
-      - TZ=Asia/Kuala_Lumpur
-      - FILE__PASSWORD=/run/secret/password
-    volumes:
-      - /opt/aio/firefox:/config
-    ports:
-      - 3309:3000
-    shm_size: "2gb"
-    restart: unless-stopped
-    labels:
-      gethomepage.enable: "true"
-      gethomepage.name: "Firefox"
-      gethomepage.description: "Browser in the cloud"
-      gethomepage.group: "Tools"
-      gethomepage.icon: "firefox.png"
-      gethomepage.href: "http://192.168.9.151:3309"
-
   webtop:
     image: lscr.io/linuxserver/webtop:ubuntu-mate
     container_name: webtop
@@ -481,7 +459,7 @@ services:
       - PUID=1000
       - PGID=117
       - TZ=Etc/UTC
-      - PASSWORD=
+      - PASSWORD=${CALIBRE_PASSWORD}
       - CLI_ARGS=
     volumes:
       - /opt/aio/calibre/server:/config

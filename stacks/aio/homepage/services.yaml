@@ -378,13 +378,6 @@
         container: librespeed
 
 - Tools:
-    - Firefox:
-        icon: firefox.png
-        href: http://192.168.9.151:3309
-        description: Firefox Docker browser
-        siteMonitor: http://192.168.9.151:3309
-        server: my-docker
-        container: firefox
     - Webtop:
         icon: webtop.png
         href: http://192.168.9.151:1596
