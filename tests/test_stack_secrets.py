@@ -46,6 +46,14 @@ def stacks():
             yield toml.parent, stack["name"], stack["config"]
 
 
+def is_text(path):
+    try:
+        path.read_bytes().decode()
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 class StackSecrets(unittest.TestCase):
     def test_no_decrypted_file_in_the_repo(self):
         for path in STACKS.rglob("*.env"):
@@ -124,11 +132,14 @@ class StackSecrets(unittest.TestCase):
                     self.assertTrue(files, f"{rel} does not exist in the repo")
                     for f in files:
                         path = f.relative_to(folder).as_posix()
+                        if not is_text(f):
+                            continue
                         self.assertIn(path, tracked, f"{path} is mounted but not in config_files")
                         self.assertEqual(tracked[path]["requires"], "Restart")
                         self.assertTrue(tracked[path]["services"])
                 for path in tracked:
                     self.assertTrue((folder / path).is_file(), f"config_files names a missing file: {path}")
+                    self.assertTrue(is_text(folder / path), f"Komodo cannot deploy with a binary config file: {path}")
                 if "build:" in text:
                     for ctx in re.findall(r"^\s+context: (\./\S+)\s*$", text, re.M):
                         self.assertTrue((folder / ctx).is_dir())
