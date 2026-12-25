@@ -60,6 +60,7 @@ class Files(unittest.TestCase):
             "IN ACCEPT -source 192.168.9.152 -p tcp -dport 8200",
             "IN ACCEPT -source 192.168.9.151 -p tcp -dport 8200",
             "IN ACCEPT -source 192.168.9.157 -p tcp -dport 8200",
+            "IN ACCEPT -source 192.168.9.2 -p tcp -dport 8200",  # the ARM, through the router
             "IN ACCEPT -source 192.168.9.162 -p tcp -dport 8202",
         ])
         self.assertLess(rules.index("OUT DROP -dest 192.168.9.0/24"), rules.index("OUT ACCEPT -p tcp -dport 80,443"))

@@ -97,7 +97,7 @@ class StackSecrets(unittest.TestCase):
             for bao in folder.glob("*.bao"):
                 with self.subTest(name):
                     first, *names = bao.read_text().splitlines()
-                    self.assertRegex(first, rf"^home/stacks/{logins[config['server']]}/{folder.name} [1-9]\d*$")
+                    self.assertRegex(first, rf"^home/stacks/{logins[config['server']]}/{folder.name}{"" if bao.stem == "secrets" else "-" + bao.stem} [1-9]\d*$")
                     self.assertTrue(names)
                     for n in names:
                         self.assertRegex(n, r"^[A-Za-z_][A-Za-z0-9_]*$")

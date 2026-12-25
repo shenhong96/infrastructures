@@ -97,20 +97,21 @@ services:
   smokeping:
     image: lscr.io/linuxserver/smokeping:latest
     container_name: smokeping
+    environment:
+      - SMOKEPING_TARGETS_B64=${SMOKEPING_TARGETS_B64}
+      - SMOKEPING_SSMTP_B64=${SMOKEPING_SSMTP_B64}
     volumes:
       - /opt/aio/smokeping/config:/config
       - ./smokeping/General:/config/General:ro
       - ./smokeping/Alerts:/config/Alerts:ro
       - ./smokeping/Probes:/config/Probes:ro
       - ./smokeping/Presentation:/config/Presentation:ro
-      - ./.decrypted/smokeping/Targets.yaml:/config/Targets:ro
-      - ./.decrypted/smokeping/ssmtp.conf.yaml:/config/ssmtp.conf:ro
+      - ./smokeping/cont-init:/custom-cont-init.d:ro
       - /opt/aio/smokeping/data:/data
     ports:
       - 81:80
     restart: unless-stopped
     labels:
-      homelab.config-rev: "${BLOBS_SMOKEPING_SHA}"
       gethomepage.enable: "true"
       gethomepage.name: "SmokePing"
       gethomepage.description: "Network latency monitoring"
