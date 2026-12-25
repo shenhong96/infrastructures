@@ -4,6 +4,15 @@
   vars:
     opnsense_prepare: rules
 
+- name: rules | a WireGuard group rule change needs the second yes too
+  ansible.builtin.assert:
+    that: opnsense_dry_run or opnsense_plan.wireguard | length == 0 or opnsense_wireguard_confirmed
+    fail_msg: >-
+      the plan creates or changes a rule on the WireGuard interface group, which limits what the remote site may
+      reach: a bad write can cut the tunnel or open the LAN to it. Run it from the LAN with -e confirm_firewall=yes
+      -e confirm_wireguard=yes
+    quiet: true
+
 - name: rules | read the rules again just before writing
   oxlorg.opnsense.raw:
     firewall: "{{ opnsense_firewall }}"

@@ -822,7 +822,7 @@ class Modules(unittest.TestCase):
     def test_check_sees_each_rule_change_before_apply(self):
         changes = {
             "action": lambda d: d["rules"][1].update(action="reject"),
-            "on": lambda d: d["rules"][3].update(enabled=True),
+            "on": lambda d: d["rules"][4].update(enabled=True),
             "off": lambda d: d["rules"][0].update(enabled=False),
             "sequence": lambda d: d["rules"][1].update(sequence=150),
             "quick": lambda d: d["rules"][0].update(quick=False),
@@ -830,18 +830,18 @@ class Modules(unittest.TestCase):
             "interface inverted": lambda d: d["rules"][0].update(int_not=True),
             "direction": lambda d: d["rules"][0].update(direction="any"),
             "ip protocol": lambda d: d["rules"][0].update(ip_protocol="inet46"),
-            "protocol": lambda d: d["rules"][3].update(protocol="UDP"),
+            "protocol": lambda d: d["rules"][4].update(protocol="UDP"),
             "source": lambda d: d["rules"][1].update(source_invert=True),
-            "destination port": lambda d: d["rules"][3].update(destination_port="8443"),
+            "destination port": lambda d: d["rules"][4].update(destination_port="8443"),
             "gateway": lambda d: d["rules"][0].update(gateway="EXAMPLE_GW"),
             "log": lambda d: d["rules"][0].update(log=True),
             "state type": lambda d: d["rules"][0].update(state_type="sloppy"),
-            "state timeout": lambda d: d["rules"][3].update(state_timeout=None),
-            "max states": lambda d: d["rules"][3].update(max_states=200),
+            "state timeout": lambda d: d["rules"][4].update(state_timeout=None),
+            "max states": lambda d: d["rules"][4].update(max_states=200),
             "priority": lambda d: d["rules"][0].update(set_prio="3"),
-            "tcp flags": lambda d: d["rules"][3].update(tcp_flags=["fin"]),
+            "tcp flags": lambda d: d["rules"][4].update(tcp_flags=["fin"]),
             "icmpv6 types": lambda d: d["rules"][2].update(icmpv6_type=["echoreq"]),
-            "categories": lambda d: d["rules"][3].update(categories=["Office"]),
+            "categories": lambda d: d["rules"][4].update(categories=["Office"]),
             "tos": lambda d: d["rules"][0].update(tos="lowdelay"),
             "tag": lambda d: d["rules"][0].update(tag="example"),
         }
@@ -856,9 +856,9 @@ class Modules(unittest.TestCase):
                 self.assertEqual(self.recap(text)["changed"], "1", "check mode must see the change, and only it")
                 self.assertEqual(self.api.writes(), [])
 
-    def rules_converge(self, doc):
+    def rules_converge(self, doc, *extra):
         self.seal("rules", doc)
-        writes = self.converge("rules", "-e", "confirm_firewall=yes")
+        writes = self.converge("rules", "-e", "confirm_firewall=yes", *extra)
         sys.path.insert(0, str(OPN / "tools"))
         import state
         self.assertEqual(state.normalize("rules", {**self.api.fixture, RULE_ROWS: self.api.rule_rows()}),
@@ -874,9 +874,9 @@ class Modules(unittest.TestCase):
                                set_prio="3", tos="lowdelay", state_type="sloppy", quick=False)
         doc["rules"][1].update(action="reject", categories=["Example", "Office"], log=False)
         doc["rules"][2].update(icmpv6_type=["echoreq", "neighbradv", "neighbrsol"])
-        doc["rules"][3].update(max_states=None, max_src_conn_rate=None, max_src_conn_rates=None, overload="",
+        doc["rules"][4].update(max_states=None, max_src_conn_rate=None, max_src_conn_rates=None, overload="",
                                tcp_flags=[], tcp_flags_clear=[], state_timeout=None, destination_port="8443")
-        doc["rules"].append(dict(doc["rules"][3], description="New web rule", sequence=310, max_states=50,
+        doc["rules"].append(dict(doc["rules"][4], description="New web rule", sequence=310, max_states=50,
                                  max_src_conn_rate=5, max_src_conn_rates=10, overload="EXAMPLE_TABLE",
                                  tcp_flags=["syn"], tcp_flags_clear=["ack", "syn"], categories=["Office"],
                                  adaptive_start=60, adaptive_end=120, enabled=True))
@@ -884,33 +884,34 @@ class Modules(unittest.TestCase):
         self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
                          ["/api/firewall/filter/add_rule", "/api/firewall/filter/apply"]
                          + ["/api/firewall/filter/set_rule"] * 4)
-        self.assertEqual(rules[VPN_DNS], vpn, "the WireGuard group rule stays as it was")
+        self.assertEqual(rules[VPN_DNS], vpn, "an unchanged rule stays as it was")
         self.assertEqual(rules[GUESTS]["audit"]["created"], "kept")
 
     def test_a_live_shaped_rule_with_display_copies_converges(self):
         rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
         rules[WEB_IN].update({"%source_net": "EXAMPLE_ANY", "%destination_net": "Web server"})
         doc = example("rules")
-        doc["rules"][3].update(source_net="198.51.100.0/24", destination_port="8443")
+        doc["rules"][4].update(source_net="198.51.100.0/24", destination_port="8443")
         writes = self.rules_converge(doc)
         self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
                          ["/api/firewall/filter/apply", "/api/firewall/filter/set_rule"])
 
     def test_a_write_that_did_not_take_or_touched_another_rule_stops_before_the_reload(self):
-        def wireguard_rule_changes():
+        def unnamed_rule_changes():
             self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"][VPN_DNS].update(log="1")
         def extra_rule():
             rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
             rules.setdefault(LAN_ANY[:-1] + "9", json.loads(json.dumps(rules[GUESTS])))
         cases = {"an empty answer": (lambda: (200, {}), "a write didn't take"),
                  "a failed status": (lambda: (200, {"status": "failed"}), "a write didn't take"),
-                 "a WireGuard group rule changed": (wireguard_rule_changes,
-                                                    "doesn't hold exactly the planned rules"),
+                 "a rule the state doesn't name changed": (unnamed_rule_changes,
+                                                           "doesn't hold exactly the planned rules"),
                  "an extra rule of a managed name": (extra_rule, "doesn't hold exactly the planned rules")}
         for name, (hook, message) in cases.items():
             with self.subTest(name):
                 self.setUp()
                 doc = example("rules")
+                doc["rules"] = [r for r in doc["rules"] if r["description"] != "VPN clients to DNS"]
                 doc["rules"][0]["source_net"] = "198.51.100.0/24"
                 self.seal("rules", doc)
                 self.api.on_write = hook
@@ -936,6 +937,7 @@ class Modules(unittest.TestCase):
         rules = self.api.fixture["/api/firewall/filter/get"]["filter"]["rules"]["rule"]
         rules.pop(VPN_DNS)
         doc = example("rules")
+        doc["rules"] = [r for r in doc["rules"] if r["description"] != "VPN clients to DNS"]
         doc["rules"][3]["log"] = False
         self.seal("rules", doc)
         gets = []
@@ -972,9 +974,25 @@ class Modules(unittest.TestCase):
         self.assertIn("changed after the plan read them", text)
         self.assertEqual(self.api.writes(), [])
 
+    def test_a_wireguard_group_rule_change_needs_both_yeses(self):
+        doc = example("rules")
+        next(r for r in doc["rules"] if r["description"] == "VPN clients to DNS")["log"] = True
+        self.seal("rules", doc)
+        code, text = self.play("check.yml", "-e", "opnsense_area=rules")
+        self.assertEqual(code, 0, text[-2500:])
+        self.assertIn("rules: VPN clients to DNS: WireGuard group rule: created or changed", text)
+        code, text = self.play("apply.yml", "-e", "opnsense_area=rules", "-e", "confirm_firewall=yes")
+        self.assertNotEqual(code, 0)
+        self.assertIn("a bad write can cut the tunnel or open the LAN to it", text)
+        self.assertEqual(self.api.writes(), [])
+        writes = self.rules_converge(doc, "-e", "confirm_wireguard=yes")
+        self.assertEqual(sorted(re.sub(r"/[0-9a-f-]{36}$", "", p) for _, p in writes),
+                         ["/api/firewall/filter/apply", "/api/firewall/filter/set_rule"])
+        self.assertIn(VPN_DNS, writes[0][1])
+
     def test_check_shows_traffic_that_would_newly_pass(self):
         doc = example("rules")
-        doc["rules"][3]["enabled"] = True
+        doc["rules"][4]["enabled"] = True
         doc["rules"][1]["action"] = "pass"
         self.seal("rules", doc)
         code, text = self.play("check.yml", "-e", "opnsense_area=rules")
@@ -984,11 +1002,7 @@ class Modules(unittest.TestCase):
         self.assertEqual(self.api.writes(), [])
 
     def test_a_rules_state_the_plan_refuses_stops_before_any_write(self):
-        cases = {"WireGuard group": (lambda d: d["rules"][0].update(interface=["wireguard"]),
-                                     "a rule on the WireGuard interface group stays in the UI"),
-                 "WireGuard rule's name": (lambda d: d["rules"][0].update(description="VPN clients to DNS"),
-                                           "a rule on the WireGuard interface group has this description"),
-                 "automatic name": (lambda d: d["rules"][0].update(description="Block bogon networks"),
+        cases = {"automatic name": (lambda d: d["rules"][0].update(description="Block bogon networks"),
                                     "an automatic rule on the router has this description"),
                  "interface": (lambda d: d["rules"][0].update(interface=["opt9"]),
                                "interface: a value it names is not on the router"),

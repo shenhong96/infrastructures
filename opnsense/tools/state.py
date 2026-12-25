@@ -857,16 +857,8 @@ def wireguard_ids(interfaces):
             if "wireguard" in f"{k} {o.get('value') if isinstance(o, dict) else o}".lower()}
 
 
-def on_wireguard(raw):
-    """A rule on the WireGuard interface group: it stays in the UI."""
-    v = raw.get("interface")
-    return isinstance(v, dict) and any(flag(v[k].get("selected")) for k in wireguard_ids(v))
-
-
 def filter_rule(raw):
-    """A filter rule as the rule module reads it from the model; one on the WireGuard group is skipped."""
-    if on_wireguard(raw):
-        return None
+    """A filter rule as the rule module reads it from the model."""
     out = {f: raw[f] for f in RULE_TEXTS}
     out.update({f: flag(raw[a]) for f, a in RULE_BOOLS.items()})
     out.update({f: number(raw[a]) for f, a in RULE_NUMBERS.items()})
@@ -904,8 +896,6 @@ def rule_errors(item):
         errors.append("tcp_flags and tcp_flags_clear must be set together (the module refuses one alone)")
     if not item["protocol"]:
         errors.append("blank protocol, and the router names every protocol any")
-    if any("wireguard" in i.lower() for i in item["interface"]):
-        errors.append("a rule on the WireGuard interface group stays in the UI")
     return errors
 
 
@@ -930,9 +920,8 @@ def rule_rows(responses):
 
 
 def rule_names(responses):
-    """({API field: {option key: name}} every rule lists alike, or None with no rule; automatic rules' descriptions;
-    WireGuard group rules' descriptions, as the collection reads them). The search rows' manual rules must be the
-    model's, as named there."""
+    """({API field: {option key: name}} every rule lists alike, or None with no rule; automatic rules' descriptions).
+    The search rows' manual rules must be the model's, as named there."""
     entries = live_entries("rules", "rules", responses, automatic=True)
     if any(flag(e.get("is_automatic")) for e in entries.values()):
         sys.exit(f"GET {AREAS['rules']['rules']['path']}: an automatic rule in the filter model, which the module "
@@ -954,13 +943,13 @@ def rule_names(responses):
                      "split when it sends it; nothing written")
     if len(wireguard_ids(options["interface"])) > 1:
         sys.exit(f"GET {AREAS['rules']['rules']['path']}: more than one interface option is named like the WireGuard "
-                 "group, so the rules that stay in the UI can't be told apart; nothing written")
+                 "group, so the rules that need -e confirm_wireguard=yes can't be told apart; nothing written")
     names = list((options["categories"] or {}).values())
     if any(not n.strip() for n in names) or len(set(names)) != len(names):
         sys.exit(f"GET {AREAS['rules']['rules']['path']}: two categories share a name, or one has none, and the module "
                  "finds a category by its name; nothing written")
     automatic = {r.get("description") or "" for r in rows.values() if r.get("is_automatic")} - {""}
-    return options, automatic, {collection_text(e["description"]) for e in entries.values() if on_wireguard(e)}
+    return options, automatic
 
 
 def rule_live_checks(entries):
@@ -971,8 +960,6 @@ def rule_live_checks(entries):
         if any(isinstance(v, str) and collection_text(v) is None for v in raw.values()):
             sys.exit(f"{where}: rule {uuid} has digits the collection can't read as a number; fix it in the UI; "
                      "nothing written")
-        if on_wireguard(raw):
-            continue
         if any(k not in RULE_ICMP6 and flag(o["selected"]) for k, o in (raw["icmp6type"] or {}).items()):
             sys.exit(f"{where}: rule {uuid} selects an ICMPv6 type the module has no name for; nothing written")
         if bad := [a for f, a in RULE_MAPS.items() if f not in RULE_LISTS
@@ -997,7 +984,7 @@ def rule_live_checks(entries):
                      "would lose it; it stays in the UI; nothing written")
 
 
-def rule_link_errors(doc, options, automatic, wireguard):
+def rule_link_errors(doc, options, automatic):
     """What the router or the module would refuse at the write, after earlier writes went through, and descriptions
     the module would find on a rule it must not change."""
     errors = []
@@ -1006,11 +993,6 @@ def rule_link_errors(doc, options, automatic, wireguard):
         if d in automatic:
             errors.append(f"rules: {d}: an automatic rule on the router has this description; give the rule another "
                           "one")
-        if set(i["interface"]) & wireguard_ids(options["interface"]):
-            errors.append(f"rules: {d}: a rule on the WireGuard interface group stays in the UI")
-        if d in wireguard:
-            errors.append(f"rules: {d}: a rule on the WireGuard interface group has this description, and the module "
-                          "would change that rule; those stay in the UI")
         for f, a in RULE_MAPS.items():
             if options[a] is None:
                 errors.append(f"rules: {d}: no rule on the router lists the options to check it against; create the "
@@ -1024,13 +1006,24 @@ def rule_link_errors(doc, options, automatic, wireguard):
     return errors
 
 
-def rule_baseline(responses, want):
-    """The model as the plan read it, and the rules the apply must leave byte for byte as they are (WireGuard group
-    rules and rules the state doesn't name), for the playbook to compare before and after its writes."""
+def rule_baseline(responses, live, want, options):
+    """The model as the plan read it, the rules the apply must leave byte for byte as they are (those the state
+    doesn't name), for the playbook to compare before and after its writes, and the rules it creates or changes that
+    match on the WireGuard group, before or after (any interface or every one but others counts), which need
+    -e confirm_wireguard=yes."""
     model = responses[AREAS["rules"]["rules"]["path"]]["filter"]["rules"]["rule"]
     named = {i["description"] for i in want["rules"]}
+    have, ids = keyed("rules", "rules", live["rules"]), wireguard_ids(options["interface"])
+
+    def flat(r):
+        return {f: sorted(v) if isinstance(v, list) else v for f, v in r.items() if f not in LOCAL_FIELDS}
+
+    def reaches(r):
+        return not r["interface"] or bool(ids & set(r["interface"])) != r["int_not"]
     return {"model": model, "creates": len(named - {r["description"] for r in (model or {}).values()}),
-            "untouched": {u: r for u, r in (model or {}).items() if on_wireguard(r) or r["description"] not in named}}
+            "untouched": {u: r for u, r in (model or {}).items() if r["description"] not in named},
+            "wireguard": [i["description"] for i in want["rules"] if flat(old := have.get(i["description"]) or {})
+                          != flat(i) and (reaches(i) or old and reaches(old))]}
 
 
 def rule_summary(r):
@@ -1737,8 +1730,6 @@ def export(area, ca_file=None, insecure=False):
     for t in [t for t in doc.get("tests", []) if t["type"] == "Custom"]:
         print(f"skipped test {t['name']}: a Custom test never converges; it stays in the UI", file=sys.stderr)
         doc["tests"].remove(t)
-    if area == "rules" and (skipped := sum(map(on_wireguard, live_entries(area, "rules", responses).values()))):
-        print(f"skipped {skipped} rules on the WireGuard interface group: they stay in the UI", file=sys.stderr)
     return doc
 
 
@@ -1855,11 +1846,14 @@ def plan(area, want, ca_file=None, insecure=False):
         names = rule_names(responses)
     problems, deferred = references(area, live, want)
     notes = {"nat": nat_notes, "rules": rule_notes}.get(area)
-    return {"changes": diff(area, live, want) + (notes(live, want) if notes else []),
+    baseline = rule_baseline(responses, live, want, names[0]) if area == "rules" else {}
+    return {"changes": diff(area, live, want) + (notes(live, want) if notes else [])
+            + [f"rules: {d}: WireGuard group rule: created or changed; the apply needs -e confirm_wireguard=yes too"
+               for d in baseline.get("wireguard", [])],
             "problems": problems + live_problems(area, live, want, unmanaged, names)
             + (nat_row_room(responses, live, want) if area == "nat" else []),
             "servers": [s["name"] for s in live.get("servers", [])], "deferred": deferred,
-            **(rule_baseline(responses, want) if area == "rules" else {})}
+            **baseline}
 
 
 def feed(area):

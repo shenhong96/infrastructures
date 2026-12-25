@@ -1484,7 +1484,8 @@ class Rules(unittest.TestCase):
     def test_rules_come_from_the_model_the_module_reads(self):
         doc = norm("rules")
         self.assertEqual([r["description"] for r in doc["rules"]],
-                         ["Allow LAN to any", "Block guests to LAN", "ICMPv6 echo", "Web from WAN"])
+                         ["Allow LAN to any", "Block guests to LAN", "ICMPv6 echo", "VPN clients to DNS",
+                      "Web from WAN"])
         web, icmp6 = self.rule(doc, "Web from WAN"), self.rule(doc, "ICMPv6 echo")
         self.assertEqual((web["enabled"], web["categories"], web["tcp_flags"], web["tcp_flags_clear"]),
                          (False, ["Example", "Office"], ["syn"], ["ack", "syn"]), "categories by name")
@@ -1494,18 +1495,33 @@ class Rules(unittest.TestCase):
         self.assertEqual({p for spec in state.AREAS["rules"].values() for p in (spec["path"], *spec["extra"])},
                          {RULES, RULE_ROWS})
 
-    def test_wireguard_group_rules_and_automatic_rules_are_never_exported(self):
+    def test_automatic_rules_are_never_exported_and_wireguard_group_rules_are(self):
         text = json.dumps(norm("rules"))
-        for gone in ("VPN clients to DNS", "Default deny", "bogon"):
+        for gone in ("Default deny", "bogon"):
             self.assertNotIn(gone, text)
-        doc = example("rules")
-        doc["rules"][0]["interface"] = ["wireguard"]
-        self.assertIn("rules[0]: a rule on the WireGuard interface group stays in the UI",
-                      state.validate("rules", doc, ENV))
-        problems = self.plan(lambda d: d["rules"].append(dict(d["rules"][0], description="VPN clients to DNS")))[
-            "problems"]
-        self.assertTrue(any("a rule on the WireGuard interface group has this description" in p for p in problems),
-                        problems)
+        self.assertIn("VPN clients to DNS", text)
+
+    def test_a_wireguard_group_rule_change_is_named_for_the_second_yes(self):
+        note = "rules: {}: WireGuard group rule: created or changed; the apply needs -e confirm_wireguard=yes too"
+        cases = {"no change": (lambda d: None, []),
+                 "a change on the group": (lambda d: self.rule(d, "VPN clients to DNS").update(log=True),
+                                           ["VPN clients to DNS"]),
+                 "moved off the group": (lambda d: self.rule(d, "VPN clients to DNS").update(interface=["lan"]),
+                                         ["VPN clients to DNS"]),
+                 "a new rule on the group": (lambda d: d["rules"].append(dict(d["rules"][0], description="New",
+                                                                              interface=["wireguard"])), ["New"]),
+                 "every interface but the LAN": (lambda d: d["rules"][0].update(int_not=True), ["Allow LAN to any"]),
+                 "any interface": (lambda d: d["rules"][0].update(interface=[]), ["Allow LAN to any"]),
+                 "every interface but the group": (lambda d: self.rule(d, "VPN clients to DNS").update(int_not=True),
+                                                   ["VPN clients to DNS"]),
+                 "a change off the group": (lambda d: d["rules"][0].update(log=True), [])}
+        for name, (change, named) in cases.items():
+            with self.subTest(name):
+                result = self.plan(change)
+                self.assertEqual(result["wireguard"], named)
+                self.assertEqual([c for c in result["changes"] if "WireGuard group rule" in c],
+                                 [note.format(d) for d in named])
+                self.assertEqual(result["problems"], [])
 
     def test_a_rule_or_row_the_module_would_misread_is_refused(self):
         cases = {"two actions": (lambda fx: model(fx)[LAN_ANY]["action"]["block"].update(selected=1),
@@ -1590,10 +1606,14 @@ class Rules(unittest.TestCase):
             for r in model(fx).values():
                 r["interface"] = {("wg_group" if k == "wireguard" else k): o for k, o in r["interface"].items()}
         fx = self.raw(rename)
-        self.assertEqual(norm("rules", fx), example("rules"))
-        problems = self.plan(lambda d: d["rules"][0].update(interface=["wg_group"]), fx)["problems"]
-        self.assertIn("rules: Allow LAN to any: a rule on the WireGuard interface group stays in the UI", problems)
-        self.assertEqual(sorted(self.plan(lambda d: None, fx)["untouched"]), [VPN_DNS])
+        want = example("rules")
+        self.rule(want, "VPN clients to DNS")["interface"] = ["wg_group"]
+        self.assertEqual(norm("rules", fx), want)
+        with mock.patch.object(state, "fetch_area", return_value=fx):
+            want["rules"][0]["log"] = True
+            self.assertEqual(state.plan("rules", want)["wireguard"], [])
+            want["rules"][0]["interface"] = ["wg_group"]
+            self.assertEqual(state.plan("rules", want)["wireguard"], ["Allow LAN to any"])
 
     def test_what_automatic_rows_carry_is_tolerated(self):
         fx = self.raw(lambda fx: (fx[RULE_ROWS]["rows"][0].update(quick=None, action="", ipprotocol="", description=None),
@@ -1644,7 +1664,7 @@ class Rules(unittest.TestCase):
                 self.assertNotIn("007", "".join(errors))
         doc = example("rules")
         doc["rules"].append(dict(doc["rules"][0]))
-        self.assertIn("rules[4]: same description as rules[0]", state.validate("rules", doc, ENV))
+        self.assertIn("rules[5]: same description as rules[0]", state.validate("rules", doc, ENV))
         fx = self.raw(lambda fx: model(fx)[GUESTS].update(description="Allow LAN to any") or row_of(
             fx, GUESTS).update(description="Allow LAN to any"))
         self.assertIn("both Allow LAN to any", quiet(state.normalize, "rules", fx)[2])
@@ -1665,10 +1685,10 @@ class Rules(unittest.TestCase):
         result = self.plan(lambda d: None)
         self.assertEqual((result["changes"], result["problems"]), ([], []))
         self.assertEqual(result["model"], model(FIXTURE))
-        self.assertEqual(sorted(result["untouched"]), [VPN_DNS], "the WireGuard group rule")
+        self.assertEqual((result["untouched"], result["wireguard"]), ({}, []))
         self.assertEqual(result["creates"], 0)
         self.assertEqual(self.plan(lambda d: d["rules"].append(dict(d["rules"][0], description="New")))["creates"], 1)
-        self.assertEqual(sorted(self.plan(lambda d: d["rules"].pop(0))["untouched"]), [LAN_ANY, VPN_DNS])
+        self.assertEqual(sorted(self.plan(lambda d: d["rules"].pop(0))["untouched"]), [LAN_ANY])
 
     def test_a_reordered_list_is_no_change(self):
         result = self.plan(lambda d: (d["rules"].reverse(), self.rule(d, "Web from WAN").update(
@@ -1741,7 +1761,7 @@ class Rules(unittest.TestCase):
             fx[RULE_ROWS].update(rows=[r for r in fx[RULE_ROWS]["rows"] if r.get("is_automatic")], total=4)
         self.assertEqual(norm("rules", self.raw(empty))["rules"], [])
         problems = self.plan(lambda d: None, self.raw(empty))["problems"]
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 5, problems)
         self.assertTrue(all("no rule on the router lists the options to check it against" in p for p in problems))
 
 
@@ -1828,8 +1848,8 @@ class Export(unittest.TestCase):
             code, out, err = self.run_tool("export", "rules")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(sealed["rules.sops.yaml"]), example("rules"))
-        self.assertIn("4 rules encrypted", err)
-        self.assertIn("skipped 1 rules on the WireGuard interface group", err)
+        self.assertIn("5 rules encrypted", err)
+        self.assertNotIn("skipped", err)
         self.assertNotIn("VPN clients to DNS", out + err)
         self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "rules", "--stdout")[2])
         self.assertEqual({(m, u) for m, u, _ in self.calls},
