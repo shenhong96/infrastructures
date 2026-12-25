@@ -1,7 +1,9 @@
 #!/bin/bash
 # Logs in to OpenBao as owner and points this shell at it: eval "$(tools/bao-login)"
+# Opens the web UI in the browser, which has its own login: tools/bao-login ui
 # Opens the tunnel if it is closed, and keeps a login that is still valid. Needs bao and jq.
 set -euo pipefail
+[ $# = 0 ] || [ "$*" = ui ] || { echo 'usage: eval "$(tools/bao-login)", or tools/bao-login ui' >&2; exit 2; }
 default=https://127.0.0.1:8200
 ca=$(cd "$(dirname "$0")/../ansible/roles/openbao/files" && pwd)/ca.crt
 export BAO_ADDR=${BAO_ADDR:-$default} BAO_CACERT=${BAO_CACERT:-$ca}
@@ -10,6 +12,11 @@ unset BAO_TOKEN VAULT_TOKEN
 rc=0; bao status >/dev/null 2>&1 || rc=$?
 if [ "$rc" = 1 ] && [ "$BAO_ADDR" = "$default" ]; then
   ssh -fN -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L 8200:192.168.9.164:8200 proxmox >/dev/null
+fi
+
+if [ "${1-}" = ui ]; then
+  curl -fsS -o /dev/null --cacert "$BAO_CACERT" "$BAO_ADDR/ui/" || { echo "no web UI at $BAO_ADDR: is it turned on?" >&2; exit 1; }
+  exec open "$BAO_ADDR/ui/"
 fi
 
 login() { bao token lookup -format=json 2>/dev/null | jq -er '.data | select(.display_name == "userpass-owner") | "owner, \(.ttl / 60 | floor) minutes left"'; }

@@ -161,12 +161,14 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "$SNAP" "$2"; shift; done; exit "$CUR
 
 
 class Login(unittest.TestCase):
-    def login(self, reachable, valid, **extra):
+    def login(self, reachable, valid, *args, rc=0, **extra):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "token").write_text("userpass-owner" if valid else "approle")
             fakes = {
                 "ssh": 'echo "ssh $*" >> "$T/calls"',
+                "curl": 'exit "${CURL-0}"',
+                "open": 'echo "open $*" >> "$T/calls"',
                 "bao": """echo "bao $1 ${BAO_TOKEN-}" >> "$T/calls"
 case $1 in
   status) exit "$STATUS" ;;
@@ -179,10 +181,11 @@ esac""",
                 (tmp / name).chmod(0o755)
             env = {k: v for k, v in os.environ.items() if not k.startswith(("BAO_", "VAULT_"))}
             env |= {"PATH": f"{tmp}:{env['PATH']}", "T": str(tmp), "STATUS": "0" if reachable else "1", "BAO_TOKEN": "stale"}
-            out = subprocess.run([ROOT / "tools/bao-login"], env=env | extra, capture_output=True, text=True)
-            self.assertEqual(out.returncode, 0, out.stderr)
-            calls = (tmp / "calls").read_text()
+            out = subprocess.run([ROOT / "tools/bao-login", *args], env=env | extra, capture_output=True, text=True)
+            self.assertEqual(out.returncode, rc, out.stderr)
+            calls = (tmp / "calls").read_text() if (tmp / "calls").exists() else ""
             self.assertNotIn("stale", calls)
+            self.opened = re.findall(r"^open (.*)$", calls, re.M)
             return out, "ssh " in calls, "bao login" in calls
 
     def test_prompts_stay_out_of_what_the_shell_evaluates(self):
@@ -198,6 +201,16 @@ esac""",
         out, tunnel, _ = self.login(reachable=False, valid=False, BAO_ADDR="https://127.0.0.1:18200")
         self.assertFalse(tunnel)
         self.assertIn("BAO_ADDR=https://127.0.0.1:18200 ", out.stdout)
+
+    def test_ui_opens_the_tunnel_and_the_page_without_a_login(self):
+        _, tunnel, login = self.login(False, False, "ui")
+        self.assertEqual((tunnel, login, self.opened), (True, False, ["https://127.0.0.1:8200/ui/"]))
+
+    def test_ui_opens_nothing_when_it_is_off_or_misspelt(self):
+        for arg, curl, rc in (("ui", "22", 1), ("iu", "0", 2)):
+            with self.subTest(arg):
+                self.login(True, True, arg, rc=rc, CURL=curl)
+                self.assertEqual(self.opened, [])
 
 
 if __name__ == "__main__":

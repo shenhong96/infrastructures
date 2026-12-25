@@ -62,7 +62,7 @@ Two age keys, set in `.sops.yaml` (the first matching rule wins):
 
 **Whole config files in OpenBao:** SmokePing's two are base64 values in the `aio` entry. `stacks/aio/smokeping/cont-init/secret-files` decodes them inside the container. AdGuard's config is only a recovery copy at `home/stacks/apps/adguard`; no deploy reads it.
 
-**Log in to OpenBao:** `eval "$(tools/bao-login)"` opens the tunnel, asks for the owner's password and code, and sets up this shell for `bao`. A login lasts an hour; run it again to see what is left or to renew it. The tunnel stays open in the background; `pkill -f 8200:192.168.9.164` closes it.
+**Log in to OpenBao:** `eval "$(tools/bao-login)"` opens the tunnel, asks for the owner's password and code, and sets up this shell for `bao`. A login lasts an hour; run it again to see what is left or to renew it. The tunnel stays open in the background; `pkill -f 8200:192.168.9.164` closes it. `tools/bao-login ui` opens the tunnel and the web UI in your browser instead; you log in there.
 
 **Machine secrets and Komodo's own are in OpenBao too:** `ansible/host_vars/<host>/bao.yml` names the KV path and the variables, and Ansible reads a value when a task uses it. A new value needs no PR: change it with `bao kv patch`, then run the tag. Merges use the runner's own login, which opens only `home/ansible/shared/`. A laptop run that needs a secret needs, once, `ansible-galaxy collection install -r requirements.yml -p collections` and `hvac` in Ansible's Python, and each time `tools/bao-login`, and on macOS `export no_proxy='*'` (without it macOS kills Ansible's workers). If OpenBao is down, such a run stops and changes nothing.
 
