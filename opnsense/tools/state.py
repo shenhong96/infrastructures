@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The router's desired state, one encrypted blob per area: export it from the API, or diff it against the router."""
+"""The router's desired state, one OpenBao entry per area: export it from the API, or diff it against the router."""
 import argparse
 import base64
 import graphlib
@@ -17,8 +17,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import yaml
-
 HERE = Path(__file__).resolve().parent.parent
 REPO = HERE.parent
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -33,7 +31,6 @@ LOCAL_FIELDS = {"unlink_peers", "unlink_servers"}
 HIDDEN_VALUES = {("monit", "services"): {"path", "match", "start", "stop"}, ("monit", "tests"): {"path", "condition"},
                  ("dnsmasq", "options"): {"value"}}
 CREDENTIAL = re.compile(r"token|key|secret|pass|auth|sig|cred|session", re.I)
-SOPS_PROVIDERS = ("kms", "gcp_kms", "azure_kv", "hc_vault", "pgp", "key_groups", "shamir_threshold")
 DNSMASQ_FLAGS = ("regdhcp", "regdhcpstatic", "dhcpfirst", "strict_order", "domain_needed", "log_queries", "strictbind",
                  "dnssec", "add_subnet")
 DNSMASQ_DHCP_FLAGS = ("fqdn", "local", "authoritative", "default_fw_rules", "enable_ra")
@@ -144,11 +141,6 @@ RULE_ROWS = "/api/firewall/filter/search_rule"
 # What a section names in another section: (area, section, field) -> (target section, check-mode defers it).
 REFS = {("wireguard", "peers", "servers"): ("servers", False), ("wireguard", "servers", "peers"): ("peers", True),
         ("monit", "services", "tests"): ("tests", True), ("monit", "services", "depends"): ("services", True)}
-
-
-def state_dir():
-    """Exports always go here; reading may point elsewhere (tests) with OPNSENSE_STATE_DIR."""
-    return Path(os.environ.get("OPNSENSE_STATE_DIR") or HERE / "state")
 
 
 def flag(v):
@@ -1737,76 +1729,34 @@ def has_secrets(doc):
     return any(item.get(f) for k, v in doc.items() if isinstance(v, list) for item in v for f in SECRET_FIELDS)
 
 
-def sealed_for(text, recipient):
-    """Only one key opens it: exactly this age recipient, and no other SOPS key provider."""
+def bao(*args, text=None):
+    env = {"BAO_ADDR": "https://127.0.0.1:8200", "BAO_CACERT": str(REPO / "ansible/roles/openbao/files/ca.crt"),
+           **os.environ}
     try:
-        meta = yaml.safe_load(text)["sops"]
-    except (yaml.YAMLError, TypeError, KeyError):
-        return False
-    if not isinstance(meta, dict):
-        return False
-    age = meta.get("age")
-    others = [k for k, v in meta.items() if k != "age" and v and (k in SOPS_PROVIDERS or isinstance(v, (list, dict)))]
-    return (not others and isinstance(age, list) and len(age) == 1 and isinstance(age[0], dict)
-            and age[0].get("recipient") == recipient)
+        return subprocess.run(["bao", "kv", *args], input=text, capture_output=True, text=True, env=env)
+    except FileNotFoundError:
+        sys.exit("needs the bao command")
 
 
-def expected_recipient(path):
-    """The admin key for opnsense/state; a read from OPNSENSE_STATE_DIR (tests) names its own."""
-    if Path(path).resolve().parent == (HERE / "state").resolve():
-        return admin_recipient()
-    return os.environ.get("OPNSENSE_STATE_RECIPIENT") or sys.exit("set OPNSENSE_STATE_RECIPIENT with OPNSENSE_STATE_DIR")
-
-
-def check_sealed(path):
-    try:
-        text = Path(path).read_text()
-    except OSError:
-        sys.exit(f"{path}: no such file")
-    if not sealed_for(text, expected_recipient(path)):
-        sys.exit(f"{path}: not encrypted to exactly the expected age key (and no other key); refusing to read it")
-
-
-def decrypt(path):
-    check_sealed(path)
-    out = subprocess.run(["sops", "-d", "--input-type", "yaml", "--output-type", "binary", str(path)],
-                         capture_output=True)
+def load(area, missing_ok=False):
+    """The stored state and its version."""
+    path = f"home/opnsense/{area}"
+    out = bao("get", "-mount=kv", "-format=json", path)
     if out.returncode:
-        sys.exit(f"{path}: sops could not decrypt it")
+        if missing_ok and "No value found" in out.stderr:
+            return {}, 0
+        sys.exit(f"cannot read kv/{path} from OpenBao: is the tunnel open, and are you logged in?")
     try:
-        return json.loads(out.stdout)
-    except ValueError:
-        sys.exit(f"{path}: the decrypted blob is not JSON")
+        entry = json.loads(out.stdout)["data"]
+        return json.loads(entry["data"]["state"]), entry["metadata"]["version"]
+    except (ValueError, KeyError, TypeError):
+        sys.exit(f"kv/{path} holds no state")
 
 
-def admin_recipient():
-    """The default rule (the one without a path_regex) in the repo's .sops.yaml."""
-    rules = re.findall(r"^  - (path_regex: \S+.*\n    )?age: (\S+)", (REPO / ".sops.yaml").read_text(), re.M)
-    return next(age for path, age in rules if not path)
-
-
-def export_target(area):
-    target = HERE / "state" / f"{area}.sops.yaml"
-    if target.parent.is_symlink() or target.is_symlink() or target.parent.resolve() != HERE.resolve() / "state":
-        sys.exit(f"{target}: state/ and its files must be plain files inside opnsense/")
-    return target
-
-
-def encrypt(path, text):
-    """Encrypt in memory, check the result, and only then replace the target."""
-    out = subprocess.run(["sops", "-e", "--filename-override", os.path.relpath(path, REPO), "--input-type", "binary",
-                          "--output-type", "yaml", "/dev/stdin"], input=text.encode(), cwd=REPO, capture_output=True)
-    if out.returncode:
-        sys.exit(f"{path}: sops could not encrypt it; nothing changed")
-    if not sealed_for(out.stdout.decode(), admin_recipient()):
-        sys.exit(f"{path}: the new blob is not encrypted to exactly the admin key; nothing changed")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_name(f".new-{path.name}")
-    try:
-        new.write_bytes(out.stdout)
-        os.replace(new, path)
-    finally:
-        new.unlink(missing_ok=True)
+def save(area, text, version):
+    """Only on top of the version that was read, so a change made meanwhile is never overwritten."""
+    if bao("put", "-mount=kv", f"-cas={version}", f"home/opnsense/{area}", "state=-", text=text).returncode:
+        sys.exit(f"kv/home/opnsense/{area}: not written: no access, or no longer at version {version}")
 
 
 def check(area, doc):
@@ -1816,7 +1766,7 @@ def check(area, doc):
 
 
 def read_state(area):
-    return check(area, decrypt(state_dir() / f"{area}.sops.yaml"))
+    return check(area, load(area)[0])
 
 
 def plan(area, want, ca_file=None, insecure=False):
@@ -1880,11 +1830,11 @@ def feed(area):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="{export,diff}")
-    ex = sub.add_parser("export", help="read the area from the router (GET only) and encrypt it into state/")
-    df = sub.add_parser("diff", help="compare the router with the encrypted state; secrets are never shown")
+    ex = sub.add_parser("export", help="read the area from the router (GET only) and store it in OpenBao")
+    df = sub.add_parser("diff", help="compare the router with the stored state; secrets are never shown")
     fd = sub.add_parser("feed")
-    sealed = sub.add_parser("sealed")
-    reseal = sub.add_parser("reseal")
+    version = sub.add_parser("version")
+    store = sub.add_parser("store")
     for p in (ex, df):
         p.add_argument("area", choices=sorted(AREAS))
         p.add_argument("--ca-file", help="CA bundle to trust (default: OPNSENSE_CA_FILE, else the system's)")
@@ -1892,24 +1842,25 @@ def main(argv=None):
     ex.add_argument("--stdout", action="store_true",
                     help="the Unbound areas only: print the plaintext instead; never redirect it into the repo")
     ex.add_argument("--with-keys", action="store_true",
-                    help="include WireGuard private keys and PSKs (only into the encrypted file)")
+                    help="include WireGuard private keys and PSKs (only into OpenBao)")
     ex.add_argument("--allow-empty", action="store_true", help="let an empty section replace a non-empty one")
-    for p in (fd, sealed, reseal):
+    for p in (fd, version, store):
         p.add_argument("area", choices=sorted(AREAS))
+    store.add_argument("version", type=int)
     a = ap.parse_args(argv)
 
     if a.cmd == "feed":
         return feed(a.area)
-    if a.cmd == "sealed":
-        return check_sealed(export_target(a.area))
-    if a.cmd == "reseal":
+    if a.cmd == "version":
+        return print(load(a.area)[1])
+    if a.cmd == "store":
         text = sys.stdin.read()
         try:
             doc = json.loads(text)
         except ValueError:
             sys.exit("STOP: not JSON, nothing written")
         check(a.area, doc)
-        return encrypt(export_target(a.area), text)
+        return save(a.area, text, a.version)
     if a.cmd == "diff":
         result = plan(a.area, read_state(a.area), a.ca_file, a.insecure)
         lines = result["changes"] + [f"PROBLEM: {p}" for p in result["problems"]]
@@ -1919,20 +1870,22 @@ def main(argv=None):
         sys.exit(f"--stdout is only for the Unbound areas: {a.area} can hold keys, scripts or URLs with a token")
     live = export(a.area, a.ca_file, a.insecure)
     if has_secrets(live) and not a.with_keys:
-        sys.exit(f"{a.area} holds private keys or PSKs: re-run with --with-keys (they go only into the encrypted file)")
+        sys.exit(f"{a.area} holds private keys or PSKs: re-run with --with-keys (they go only into OpenBao)")
     text = json.dumps(check(a.area, live), indent=2, sort_keys=True) + "\n"
     if a.stdout:
         sys.stdout.write(text)
         return
-    target = export_target(a.area)
-    if target.exists() and not a.allow_empty:
-        old = decrypt(target)
-        if emptied := [n for n in AREAS[a.area] if old.get(n) and not live[n]]:
-            sys.exit(f"{a.area}: the router has no {', '.join(emptied)} but the state does; "
-                     "re-run with --allow-empty if that is right")
-    encrypt(target, text)
+    old, version = load(a.area, missing_ok=True)
+    emptied = [n for n in AREAS[a.area] if old.get(n) and not live[n]]
+    if emptied and not a.allow_empty:
+        sys.exit(f"{a.area}: the router has no {', '.join(emptied)} but the state does; "
+                 "re-run with --allow-empty if that is right")
+    if live == old:
+        print(f"{a.area}: unchanged, still version {version}", file=sys.stderr)
+        return
+    save(a.area, text, version)
     counts = ", ".join(f"{len(v)} {k}" for k, v in live.items() if isinstance(v, list))
-    print(f"{a.area}: {counts} encrypted into {target}", file=sys.stderr)
+    print(f"{a.area}: {counts} stored as version {version + 1}", file=sys.stderr)
 
 
 if __name__ == "__main__":

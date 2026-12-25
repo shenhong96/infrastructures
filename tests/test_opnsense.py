@@ -28,7 +28,9 @@ TOOL = OPN / "tools/state.py"
 FIXTURE = json.loads((ROOT / "tests/fixtures/opnsense-api.json").read_text())
 sys.path.insert(0, str(OPN / "tools"))
 sys.path.insert(0, str(ROOT / "policy"))
+sys.path.insert(0, str(ROOT / "tests"))
 import gate  # noqa: E402
+import opnsense_fake_bao as fake_bao  # noqa: E402
 import state  # noqa: E402
 
 ENV = {"HOME": "/home/x", "PATH": "/bin"}
@@ -1786,13 +1788,13 @@ class Export(unittest.TestCase):
             return quiet(state.main, list(argv))
 
     def test_reads_with_get_only_and_never_prints_the_api_key(self):
-        sealed = {}
-        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
-                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+        stored = {}
+        with mock.patch.object(state, "load", lambda area, missing_ok: ({}, 0)), \
+                mock.patch.object(state, "save", lambda area, text, version: stored.update({area: text})):
             for area in ("aliases", "unbound_hosts", "monit"):
                 code, out, err = self.run_tool("export", area)
                 self.assertEqual(code, 0, err)
-                self.assertEqual(json.loads(sealed[f"{area}.sops.yaml"]), example(area))
+                self.assertEqual(json.loads(stored[area]), example(area))
                 self.assertNotIn("FAKE-API", out + err)
         for area in ("unbound_hosts", "unbound_aliases", "unbound_forwards"):
             code, out, err = self.run_tool("export", area, "--stdout")
@@ -1818,37 +1820,37 @@ class Export(unittest.TestCase):
                 self.assertNotIn("FAKE-TOKEN", out + err)
         self.assertEqual(self.calls, [])
 
-    def test_dnsmasq_exports_into_the_encrypted_file_only(self):
-        sealed = {}
-        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
-                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+    def test_dnsmasq_exports_into_openbao_only(self):
+        stored = {}
+        with mock.patch.object(state, "load", lambda area, missing_ok: ({}, 0)), \
+                mock.patch.object(state, "save", lambda area, text, version: stored.update({area: text})):
             code, out, err = self.run_tool("export", "dnsmasq")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(sealed["dnsmasq.sops.yaml"]), example("dnsmasq"))
+        self.assertEqual(json.loads(stored["dnsmasq"]), example("dnsmasq"))
         self.assertIn("3 ranges, 2 options", err)
         self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "dnsmasq", "--stdout")[2])
         self.assertEqual({(m, u) for m, u, _ in self.calls}, {("GET", "https://fw.example.lan:443/api/dnsmasq/settings/get")})
 
-    def test_nat_exports_into_the_encrypted_file_only(self):
-        sealed = {}
-        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
-                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+    def test_nat_exports_into_openbao_only(self):
+        stored = {}
+        with mock.patch.object(state, "load", lambda area, missing_ok: ({}, 0)), \
+                mock.patch.object(state, "save", lambda area, text, version: stored.update({area: text})):
             code, out, err = self.run_tool("export", "nat")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(sealed["nat.sops.yaml"]), example("nat"))
+        self.assertEqual(json.loads(stored["nat"]), example("nat"))
         self.assertIn("3 destination, 2 source", err)
         self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "nat", "--stdout")[2])
         self.assertEqual({(m, u) for m, u, _ in self.calls}, {("GET", f"https://fw.example.lan:443{p}") for p in (
             DNAT, DNAT_ROWS, SNAT_ROWS, SNAT_GET, SNAT_DETAIL, SNAT_DETAIL[:-1] + "2")})
 
-    def test_rules_export_into_the_encrypted_file_only(self):
-        sealed = {}
-        with mock.patch.object(state, "export_target", lambda area: self.tmp / f"{area}.sops.yaml"), \
-                mock.patch.object(state, "encrypt", lambda path, text: sealed.update({path.name: text})):
+    def test_rules_export_into_openbao_only(self):
+        stored = {}
+        with mock.patch.object(state, "load", lambda area, missing_ok: ({}, 0)), \
+                mock.patch.object(state, "save", lambda area, text, version: stored.update({area: text})):
             code, out, err = self.run_tool("export", "rules")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(sealed["rules.sops.yaml"]), example("rules"))
-        self.assertIn("5 rules encrypted", err)
+        self.assertEqual(json.loads(stored["rules"]), example("rules"))
+        self.assertIn("5 rules stored", err)
         self.assertNotIn("skipped", err)
         self.assertNotIn("VPN clients to DNS", out + err)
         self.assertIn("--stdout is only for the Unbound areas", self.run_tool("export", "rules", "--stdout")[2])
@@ -1954,31 +1956,27 @@ class Export(unittest.TestCase):
         self.assertEqual([p for p, _ in hits], [first.server_port])
 
 
-@unittest.skipUnless(shutil.which("sops") and shutil.which("age-keygen"), "sops and age-keygen are needed")
-class Blobs(unittest.TestCase):
+class Storage(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        key = self.tmp / "key.txt"
-        subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, check=True)
-        self.pub = re.search(r"age1\w+", key.read_text()).group(0)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("OPNSENSE_")}
-        self.env["SOPS_AGE_KEY_FILE"] = str(key)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("OPNSENSE_")} | fake_bao.install(self.tmp)
 
-    def seal(self, area, doc):
-        out = subprocess.run(["sops", "-e", "--age", self.pub, "--input-type", "binary", "--output-type", "yaml",
-                              "/dev/stdin"], input=json.dumps(doc, indent=2).encode(), capture_output=True, check=True)
-        (self.tmp / f"{area}.sops.yaml").write_bytes(out.stdout)
+    def put(self, area, doc, version=1):
+        fake_bao.put(self.tmp, area, json.dumps(doc, indent=2), version)
 
-    def feed(self, area, redirect="3>&1 >/dev/null"):
-        env = {**self.env, "OPNSENSE_STATE_DIR": str(self.tmp), "OPNSENSE_STATE_RECIPIENT": self.pub}
+    def tool(self, *argv, stdin="", **env):
+        with mock.patch.dict(os.environ, {**self.env, **env}), mock.patch("sys.stdin", io.StringIO(stdin)):
+            return quiet(state.main, list(argv))
+
+    def feed(self, area, redirect="3>&1 >/dev/null", **env):
         return subprocess.run(["/bin/sh", "-c", f'"$0" "$1" feed {area} {redirect}', sys.executable, str(TOOL)],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, env={**self.env, **env})
 
     def test_feed_round_trips_every_example(self):
         for area in state.AREAS:
             with self.subTest(area):
-                self.seal(area, example(area))
+                self.put(area, example(area))
                 out = self.feed(area)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 fed = json.loads(out.stdout)
@@ -1987,29 +1985,28 @@ class Blobs(unittest.TestCase):
                                                            "gave you"], "a failed plan is a problem, not a crash")
 
     def test_the_plan_checks_the_state_feed_returns(self):
-        """One decrypt per run: replacing the blob while the plan reads the router changes nothing fed."""
-        self.seal("wireguard", example("wireguard"))
+        """One read per run: replacing the entry while the plan reads the router changes nothing fed."""
+        self.put("wireguard", example("wireguard"))
         script = ("import sys, state\n"
-                  "real, calls = state.decrypt, []\n"
-                  "state.decrypt = lambda p: calls.append(p) or real(p)\n"
+                  "real, calls = state.load, []\n"
+                  "state.load = lambda a: calls.append(a) or real(a)\n"
                   "def plan(area, want):\n"
                   "    open(sys.argv[1], 'w').write('x')\n"
                   "    return {'changes': [], 'problems': [], 'servers': [], 'deferred': {}, 'saw': want}\n"
                   "state.plan = plan\n"
                   "state.main(['feed', 'wireguard'])\n"
-                  "print('decrypts', len(calls), file=sys.stderr)\n")
-        env = {**self.env, "OPNSENSE_STATE_DIR": str(self.tmp), "OPNSENSE_STATE_RECIPIENT": self.pub,
-               "PYTHONPATH": str(OPN / "tools")}
+                  "print('loads', len(calls), file=sys.stderr)\n")
+        env = {**self.env, "PYTHONPATH": str(OPN / "tools")}
         out = subprocess.run(["/bin/sh", "-c", '"$0" -c "$1" "$2" 3>&1 >/dev/null', sys.executable, script,
-                              str(self.tmp / "wireguard.sops.yaml")], capture_output=True, text=True, env=env)
+                              str(self.tmp / "kv/wireguard")], capture_output=True, text=True, env=env)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("decrypts 1", out.stderr)
+        self.assertIn("loads 1", out.stderr)
         fed = json.loads(out.stdout)
         self.assertEqual(fed["desired"], example("wireguard"))
         self.assertEqual(fed["plan"]["saw"], fed["desired"])
 
     def test_feed_never_prints_to_a_terminal_or_a_file(self):
-        self.seal("wireguard", example("wireguard"))
+        self.put("wireguard", example("wireguard"))
         tty, other = os.openpty()
         self.addCleanup(os.close, tty)
         self.addCleanup(os.close, other)
@@ -2027,151 +2024,84 @@ class Blobs(unittest.TestCase):
                   "\n# it's | fine'\t\\n")
         doc = example("monit")
         doc["services"][1]["path"] = doc["services"][1]["start"] = script
-        self.seal("monit", doc)
+        self.put("monit", doc)
         out = json.loads(self.feed("monit").stdout)["desired"]
         self.assertEqual(out["services"][1]["path"].encode(), script.encode())
         self.assertEqual(out["services"][1]["start"], script)
 
-    def test_a_blob_another_key_can_open_is_refused(self):
-        self.seal("aliases", example("aliases"))
-        blob = self.tmp / "aliases.sops.yaml"
-        good = blob.read_text()
-        self.assertTrue(state.sealed_for(good, self.pub))
-        self.assertFalse(state.sealed_for(good, "age1other"))
-        two = good.replace("    age:\n", "    age:\n        - recipient: age1extra\n          enc: x\n", 1)
-        enc_first = good.replace("    age:\n", "    age:\n        - enc: x\n          recipient: age1extra\n", 1)
-        flow = good.replace("    age:\n", "    age:\n        - {enc: x, recipient: age1extra}\n", 1)
-        pgp = good.replace("    age:\n", "    pgp:\n        - fp: ABCDEF\n    age:\n", 1)
-        vault = good.replace("    age:\n", "    hc_vault:\n        - vault_address: https://vault.example.com\n    age:\n", 1)
-        for text in (two, enc_first, flow, pgp, vault, "sops: [x]\n", "not: sops\n", "{"):
-            self.assertFalse(state.sealed_for(text, self.pub), text[-300:])
-        for text in (two, enc_first, pgp):
-            self.assertFalse(state.sealed_for(text, self.pub))
-            blob.write_text(text)
-            fed = json.loads(self.feed("aliases").stdout)
-            self.assertIsNone(fed["desired"])
-            self.assertIn("not encrypted to exactly", fed["plan"]["problems"][0])
-
-    def test_a_tampered_or_invalid_blob_fails_closed(self):
-        self.seal("aliases", example("aliases"))
-        blob = self.tmp / "aliases.sops.yaml"
-        blob.write_text(blob.read_text().replace("data: ENC[", "data: ENC[x", 1))
-        out = self.feed("aliases")
-        problem = f"{self.tmp}/aliases.sops.yaml: sops could not decrypt it"
-        self.assertEqual(json.loads(out.stdout), {"desired": None, "plan": {
-            "changes": [], "problems": [problem], "servers": [], "deferred": {}}})
-        self.assertNotIn("EXAMPLE_", out.stdout + out.stderr)
+    def test_no_answer_no_entry_or_a_bad_state_fails_closed(self):
         bad = example("aliases")
         bad["aliases"][0]["name"] = "crowdsec_example"
-        self.seal("aliases", bad)
-        fed = json.loads(self.feed("aliases").stdout)
-        self.assertIsNone(fed["desired"])
-        self.assertIn("built in or owned by a plugin", fed["plan"]["problems"][0])
+        for text, env, problem in ((None, {}, "cannot read kv/home/opnsense/aliases"),
+                                   (json.dumps(example("aliases")), {"FAKE_BAO_DOWN": "1"}, "cannot read"),
+                                   ("not json", {}, "holds no state"),
+                                   (json.dumps(bad), {}, "built in or owned by a plugin")):
+            with self.subTest(problem):
+                if text is not None:
+                    fake_bao.put(self.tmp, "aliases", text)
+                out = self.feed("aliases", **env)
+                fed = json.loads(out.stdout)
+                self.assertIsNone(fed["desired"])
+                self.assertIn(problem, fed["plan"]["problems"][0])
+                self.assertNotIn("EXAMPLE_", out.stdout + out.stderr)
 
-    def test_export_encrypts_to_exactly_the_admin_key_and_leaves_no_plaintext(self):
-        target = self.tmp / "out" / "wireguard.sops.yaml"
-        state.encrypt(target, json.dumps(example("wireguard")))
-        blob = target.read_text()
-        self.assertIn("ENC[", blob)
-        self.assertEqual(re.findall(r"recipient: (age1\w+)", blob), [state.admin_recipient()])
-        self.assertTrue(state.admin_recipient().startswith("age1wk8x"))
-        self.assertNotIn("NOT-REAL", blob)
-        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["wireguard.sops.yaml"])
-        with mock.patch.object(state, "admin_recipient", lambda: "age1other"):
-            self.assertNotEqual(quiet(state.encrypt, target, "{}")[0], 0)
-        self.assertEqual(target.read_text(), blob, "a wrongly encrypted blob is rolled back")
+    def test_store_refuses_a_bad_state_and_a_newer_version(self):
+        good = json.dumps(example("aliases"))
+        fake_bao.put(self.tmp, "aliases", good, 4)
+        self.assertEqual(self.tool("version", "aliases")[1], "4\n")
+        bad = example("aliases")
+        bad["aliases"][0].pop("type")
+        for text in ("not json", "{}", "[]", json.dumps(example("monit")), json.dumps(bad)):
+            with self.subTest(text[:40]):
+                self.assertNotEqual(self.tool("store", "aliases", "4", stdin=text)[0], 0)
+        self.assertIn("no longer at version 3", self.tool("store", "aliases", "3", stdin=good)[2])
+        self.assertEqual(fake_bao.get(self.tmp, "aliases"), (good, 4))
+        self.assertEqual(self.tool("store", "aliases", "4", stdin=good + "\n")[0], 0)
+        self.assertEqual(fake_bao.get(self.tmp, "aliases"), (good + "\n", 5))
 
-    def test_edit_state_checks_the_blob_before_and_after(self):
-        here = self.tmp / "opnsense"
-        (here / "state").mkdir(parents=True)
-        self.tmp, saved = here / "state", self.tmp
-        self.seal("aliases", example("aliases"))
-        self.tmp = saved
-        blob = here / "state/aliases.sops.yaml"
-        good = blob.read_text()
-        with mock.patch.object(state, "HERE", here), mock.patch.object(state, "admin_recipient", lambda: self.pub):
-            self.assertEqual(quiet(state.main, ["sealed", "aliases"])[0], 0)
-            blob.write_text(good.replace("    age:\n", "    age:\n        - enc: x\n          recipient: age1extra\n", 1))
-            self.assertIn("not encrypted to exactly", quiet(state.main, ["sealed", "aliases"])[2])
-            blob.write_text(good)
-            with mock.patch("sys.stdin", io.StringIO("not json")):
-                self.assertIn("not JSON", quiet(state.main, ["reseal", "aliases"])[2])
-            bad = example("aliases")
-            bad["aliases"][0].pop("type")
-            for text in ("{}", "[]", json.dumps(example("monit")), json.dumps(bad)):
-                with self.subTest(text[:40]), mock.patch("sys.stdin", io.StringIO(text)):
-                    self.assertNotEqual(quiet(state.main, ["reseal", "aliases"])[0], 0)
-            self.assertEqual(blob.read_text(), good)
-            with mock.patch("sys.stdin", io.StringIO(json.dumps(example("aliases")))), \
-                    mock.patch.object(state, "encrypt") as enc:
-                self.assertEqual(quiet(state.main, ["reseal", "aliases"])[0], 0)
-            enc.assert_called_once_with(here / "state/aliases.sops.yaml", json.dumps(example("aliases")))
+    def test_export_stores_a_new_version_only_when_something_changed(self):
+        live = example("wireguard")
+        with mock.patch.object(state, "export", lambda *a: live):
+            self.assertIn("--with-keys", self.tool("export", "wireguard")[2])
+            self.assertFalse((self.tmp / "kv/wireguard").exists())
+            code, out, err = self.tool("export", "wireguard", "--with-keys")
+            self.assertEqual((code, out), (0, ""), err)
+            self.assertIn("stored as version 1", err)
+            self.assertNotIn("NOT-REAL", err)
+            self.assertIn("unchanged, still version 1", self.tool("export", "wireguard", "--with-keys")[2])
+            live["peers"][0]["keepalive"] = 30
+            self.assertIn("stored as version 2", self.tool("export", "wireguard", "--with-keys")[2])
+        text, version = fake_bao.get(self.tmp, "wireguard")
+        self.assertEqual((json.loads(text), version), (live, 2))
 
-    def test_export_goes_only_into_opnsense_state(self):
-        here = self.tmp / "opnsense"
-        (here / "elsewhere").mkdir(parents=True)
-        (here / "state").symlink_to(here / "elsewhere")
-        with mock.patch.object(state, "HERE", here):
-            self.assertIn("plain files", quiet(state.export_target, "aliases")[2])
-        (here / "state").unlink()
-        (here / "state").mkdir()
-        with mock.patch.object(state, "HERE", here):
-            self.assertEqual(state.export_target("aliases"), here / "state/aliases.sops.yaml")
+    def test_export_writes_nothing_when_openbao_does_not_answer(self):
+        with mock.patch.object(state, "export", lambda *a: example("aliases")), \
+                mock.patch.object(state, "save") as save:
+            self.assertIn("cannot read", self.tool("export", "aliases", FAKE_BAO_DOWN="1")[2])
+        save.assert_not_called()
 
     def test_an_empty_router_does_not_wipe_the_state(self):
-        here = self.tmp / "opnsense"
-        (here / "state").mkdir(parents=True)
-        self.tmp, saved = here / "state", self.tmp
-        self.seal("aliases", example("aliases"))
-        self.tmp = saved
+        self.put("aliases", example("aliases"))
         empty = {"area": "aliases", "aliases": []}
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(state, "HERE", here), \
-                mock.patch.object(state, "admin_recipient", lambda: self.pub), \
-                mock.patch.object(state, "export", lambda *a: empty), mock.patch.object(state, "encrypt") as enc:
-            self.assertIn("--allow-empty", quiet(state.main, ["export", "aliases"])[2])
-            enc.assert_not_called()
-            quiet(state.main, ["export", "aliases", "--allow-empty"])
-            enc.assert_called_once()
-
-
-class Encrypt(unittest.TestCase):
-    def test_a_failed_encryption_keeps_the_old_state(self):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
-        target = tmp / "aliases.sops.yaml"
-        target.write_text("old")
-        failed = subprocess.CompletedProcess([], 1, b"partial", b"")
-        with mock.patch.object(state.subprocess, "run", return_value=failed):
-            code, out, err = quiet(state.encrypt, target, '{"area": "aliases", "aliases": []}')
-        self.assertNotEqual(code, 0)
-        self.assertIn("could not encrypt", err)
-        self.assertEqual(target.read_text(), "old")
-        self.assertEqual(sorted(p.name for p in tmp.iterdir()), ["aliases.sops.yaml"])
+        with mock.patch.object(state, "export", lambda *a: empty):
+            self.assertIn("--allow-empty", self.tool("export", "aliases")[2])
+            self.assertEqual(fake_bao.get(self.tmp, "aliases")[1], 1)
+            self.assertEqual(self.tool("export", "aliases", "--allow-empty")[0], 0)
+        self.assertEqual(json.loads(fake_bao.get(self.tmp, "aliases")[0]), empty)
 
 
 class Invariants(unittest.TestCase):
-    def test_edit_state_takes_only_the_canonical_path(self):
+    def test_edit_state_takes_only_an_area_name(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
-        here = tmp / "opnsense"
-        (here / "tools").mkdir(parents=True)
-        (here / "state/sub").mkdir(parents=True)
-        shutil.copy(OPN / "tools/edit-state", here / "tools/edit-state")
-        for f in ("state/wireguard.sops.yaml", "state/sub/wireguard.sops.yaml", "state/Wireguard.sops.yaml"):
-            (here / f).write_text("x")
-        (here / "state/aliases.sops.yaml").symlink_to(here / "state/wireguard.sops.yaml")
-        for cwd, args in ((here, ["state/sub/wireguard.sops.yaml"]), (here, ["./state/wireguard.sops.yaml"]),
-                          (here, ["state/sub/../wireguard.sops.yaml"]), (here, [str(here / "state/wireguard.sops.yaml")]),
-                          (here, ["state/Wireguard.sops.yaml"]), (here, ["state/aliases.sops.yaml"]),
-                          (here, ["state/wireguard.sops.yaml", "state/wireguard.sops.yaml"]),
-                          (tmp, ["opnsense/state/wireguard.sops.yaml"]), (here / "state", ["sub/wireguard.sops.yaml"])):
-            with self.subTest(f"{cwd.name}: {args}"):
-                out = subprocess.run(["bash", str(here / "tools/edit-state"), *args], cwd=cwd, capture_output=True,
-                                     text=True)
-                self.assertEqual(out.returncode, 2, out.stderr)
-        out = subprocess.run(["bash", str(here / "tools/edit-state"), "state/wireguard.sops.yaml"], cwd=here,
-                             capture_output=True, text=True)
-        self.assertIn("needs opnsense/.venv", out.stderr, "the canonical path gets past the path check")
+        (tmp / "tools").mkdir()
+        shutil.copy(OPN / "tools/edit-state", tmp / "tools/edit-state")
+        for args, code, message in (([], 2, "usage"), (["../stacks/x"], 2, "usage"), (["a", "b"], 2, "usage"),
+                                    (["-field=x"], 2, "usage"), (["wireguard"], 1, "needs opnsense/.venv")):
+            with self.subTest(args):
+                out = subprocess.run(["bash", str(tmp / "tools/edit-state"), *args], capture_output=True, text=True)
+                self.assertEqual(out.returncode, code, out.stderr)
+                self.assertIn(message, out.stderr)
 
     def test_area_files_match_the_tool(self):
         self.assertEqual({p.stem for p in (OPN / "tasks/areas").glob("*.yml")}, set(state.AREAS))
@@ -2243,14 +2173,13 @@ class Invariants(unittest.TestCase):
                                capture_output=True, text=True, check=True).stdout.split()
         self.assertTrue(files)
         self.assertEqual([f for f in files if gate.is_gate_file(f)], [])
-        self.assertEqual([f for f in files if f.startswith("opnsense/state/") and not f.endswith(".sops.yaml")], [])
+        self.assertEqual([f for f in files if f.startswith("opnsense/state/")], [])
 
     def test_gitignore_keeps_collections_and_plaintext_out(self):
         def ignored(path):
             return subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT).returncode == 0
         self.assertTrue(ignored("opnsense/collections/ansible_collections/oxlorg/opnsense/plugins/module_utils/a.py"))
         self.assertTrue(ignored("opnsense/state/aliases.json"))
-        self.assertFalse(ignored("opnsense/state/aliases.sops.yaml"))
 
     def test_example_data_is_documentation_only(self):
         docs = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
