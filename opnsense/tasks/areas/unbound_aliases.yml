@@ -1,0 +1,66 @@
+---
+- name: Unbound host aliases | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: unbound_aliases
+
+- name: Unbound host aliases | converge
+  oxlorg.opnsense.unbound_host_alias:
+    firewall: "{{ opnsense_firewall }}"
+    alias: "{{ item.alias }}"
+    domain: "{{ item.domain }}"
+    target: "{{ item.target }}"
+    description: "{{ item.description }}"
+    enabled: "{{ item.enabled }}"
+    match_fields: [alias, domain]
+    reload: false
+  loop: "{{ opnsense_desired.host_aliases }}"
+  register: opnsense_unbound_aliases
+  loop_control:
+    break_when: opnsense_unbound_aliases.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: Unbound host aliases | converge went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_unbound_aliases.results | default([opnsense_unbound_aliases])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      converge failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Unbound host aliases | reload once
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: unbound
+    controller: service
+    command: reconfigure
+    action: post
+  when: (opnsense_unbound_aliases is changed or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: Unbound host aliases | reload once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: Unbound host aliases | names that changed
+  ansible.builtin.set_fact:
+    opnsense_changed: >-
+      {{ (((opnsense_unbound_aliases.results | default([])) | selectattr('changed') | map(attribute='item.alias') | list)) }}
+  no_log: true
+
+- name: Unbound host aliases | what changed (names only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"

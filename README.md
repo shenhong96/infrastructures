@@ -10,7 +10,7 @@ Config-as-code for the homelab: Ansible for the machines, Komodo for the apps, S
 |---|---|
 | `ansible/` | The Proxmox host, the containers, the OS inside each one, and the three apps that aren't in Docker (GitLab, Jellyfin, Nextcloud). Runs from your Mac. |
 | `komodo/` | Komodo's own settings: servers, the resource sync, the 5-minute deploy job. |
-| `opnsense/` | The router's aliases, Unbound host overrides, WireGuard and Monit, as encrypted state applied through its API. You run it from your Mac on the LAN; a merge applies nothing. See `opnsense/README.md`. |
+| `opnsense/` | The router's aliases, Unbound host overrides and their aliases, Unbound query forwards and DNS over TLS, WireGuard, Monit, dnsmasq DHCP (ranges, options, general settings), NAT (port forwards, outbound rules) and firewall filter rules, as encrypted state applied through its API. You run it from your Mac on the LAN; a merge applies nothing. See `opnsense/README.md`. |
 | `cloudflare/` | The Cloudflare zone: DNS, the geoblock rule, the tunnel and Access. Terraform Cloud plans it after a merge that touches it; you confirm the apply there. |
 | `stacks/<project>/` | One folder per Compose project as it runs today: `compose.yaml`, `komodo.toml`, and `secrets.bao` where it has secrets. Flat, not grouped by machine. |
 

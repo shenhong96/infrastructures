@@ -17,10 +17,20 @@
         fail_msg: "pick one area: -e opnsense_area=<{{ opnsense_areas | join('|') }}>"
         quiet: true
 
-    - name: OPNsense | WireGuard and Monit can cut a tunnel or run commands
+    - name: OPNsense | WireGuard, Monit, dnsmasq and NAT can cut a tunnel, run commands, stop DHCP or open ports
       ansible.builtin.assert:
-        that: opnsense_area not in ['wireguard', 'monit'] or opnsense_wireguard_confirmed
-        fail_msg: "{{ opnsense_area }} can cut a tunnel or run commands: run it from the LAN with -e confirm_wireguard=yes"
+        that: opnsense_area not in ['wireguard', 'monit', 'dnsmasq', 'nat'] or opnsense_wireguard_confirmed
+        fail_msg: >-
+          {{ opnsense_area }} can cut a tunnel, run commands, stop DHCP or open ports: run it from the LAN with
+          -e confirm_wireguard=yes
+        quiet: true
+
+    - name: OPNsense | firewall rules have no automatic rollback
+      ansible.builtin.assert:
+        that: opnsense_area != 'rules' or opnsense_firewall_confirmed
+        fail_msg: >-
+          rules changes the firewall filter, and OPNsense 26.7 has no automatic rollback for it: take a backup, keep
+          the web UI open from the LAN, then run with -e confirm_firewall=yes
         quiet: true
 
     - name: OPNsense | preflight
