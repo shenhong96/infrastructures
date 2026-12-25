@@ -235,7 +235,7 @@ services:
 
   influxdb:
     restart: always
-    image: influxdb:1.8
+    image: influxdb:1.13
     ports:
       - "8086:8086"
     volumes:
@@ -246,7 +246,7 @@ services:
       - "INFLUXDB_DB=speedtest"
 
   wallabag:
-    image: wallabag/wallabag:2.5.2
+    image: wallabag/wallabag:2.6.19
     restart: unless-stopped
     container_name: wallabag
     environment:
@@ -294,7 +294,7 @@ services:
     container_name: wallabag_redis
 
   syncthing:
-    image: ghcr.io/linuxserver/syncthing:2.1.5
+    image: ghcr.io/linuxserver/syncthing:2.2.0
     container_name: syncthing
     volumes:
       - /opt/aio/syncthing/config:/config
