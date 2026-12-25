@@ -62,13 +62,14 @@ Two age keys, set in `.sops.yaml` (the first matching rule wins):
 
 **Whole config files in OpenBao:** SmokePing's two are base64 values in the `aio` entry. `stacks/aio/smokeping/cont-init/secret-files` decodes them inside the container. AdGuard's config is only a recovery copy at `home/stacks/apps/adguard`; no deploy reads it.
 
-**Log in to OpenBao:** needs [`just`](https://github.com/casey/just), `bao` and `jq`. Each command opens the tunnel if it is closed; it stays open in the background, and `pkill -f 8200:192.168.9.164` closes it.
+**Log in to OpenBao:** needs [`just`](https://github.com/casey/just), `bao` and `jq`. Each command opens the tunnel if it is closed; it stays open in the background until `just bao-logout`.
 
 | Command | What it does |
 |---|---|
 | `just bao-login` | Asks for the owner's password and code, or shows how long the login still lasts (one hour at most). Ansible and the router tools then use it |
 | `just bao kv list -mount=kv home` | Runs any `bao` command, and logs in first if needed |
-| `just bao-ui` | Opens the web UI in your browser; you log in there |
+| `just bao-ui` | Opens the web UI in your browser; you log in there, and sign out there |
+| `just bao-logout` | Revokes the command line's login and closes the tunnel |
 
 **Machine secrets and Komodo's own are in OpenBao too:** `ansible/host_vars/<host>/bao.yml` names the KV path and the variables, and Ansible reads a value when a task uses it. A new value needs no PR: change it with `bao kv patch`, then run the tag. Merges use the runner's own login, which opens only `home/ansible/shared/`. A laptop run that needs a secret needs, once, `ansible-galaxy collection install -r requirements.yml -p collections` and `hvac` in Ansible's Python, and each time `just bao-login`, and on macOS `export no_proxy='*'` (without it macOS kills Ansible's workers). If OpenBao is down, such a run stops and changes nothing.
 

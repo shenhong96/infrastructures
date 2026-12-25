@@ -1,4 +1,5 @@
 tunnel_addr := 'https://127.0.0.1:8200'
+forward := '8200:192.168.9.164:8200'
 export BAO_ADDR := env('BAO_ADDR', tunnel_addr)
 export BAO_CACERT := env('BAO_CACERT', justfile_directory() / 'ansible/roles/openbao/files/ca.crt')
 stale_token := if env('BAO_TOKEN', '') + env('VAULT_TOKEN', '') == '' { '' } else { 'yes' }
@@ -22,6 +23,15 @@ bao-login: _bao-tunnel
     echo "OpenBao: $who" >&2
     [ -z '{{ stale_token }}' ] || echo "This shell sets BAO_TOKEN or VAULT_TOKEN, which other tools use instead of this login: unset BAO_TOKEN VAULT_TOKEN" >&2
 
+# Revoke the command line's login and close the tunnel; the web UI has its own sign-out
+[group('openbao')]
+bao-logout: _bao-tunnel
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bao status >/dev/null
+    if bao token lookup >/dev/null 2>&1; then bao token revoke -self >&2; else echo "OpenBao: no valid login to revoke" >&2; fi
+    [ "$BAO_ADDR" != '{{ tunnel_addr }}' ] || pkill -f '^ssh .*-L {{ forward }} proxmox' || true
+
 # Open OpenBao's web UI in the browser, which has its own login
 [group('openbao')]
 bao-ui: _bao-tunnel
@@ -42,5 +52,5 @@ _bao-tunnel:
     set -euo pipefail
     rc=0; bao status >/dev/null 2>&1 || rc=$?
     if [ "$rc" = 1 ] && [ "$BAO_ADDR" = '{{ tunnel_addr }}' ]; then
-      ssh -fN -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L 8200:192.168.9.164:8200 proxmox >/dev/null
+      ssh -fN -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L {{ forward }} proxmox >/dev/null
     fi

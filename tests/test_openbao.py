@@ -166,15 +166,17 @@ class Login(unittest.TestCase):
     def just(self, *args, reachable=True, valid=True, rc=0, **extra):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / "token").write_text("userpass-owner" if valid else "approle")
+            (tmp / "token").write_text({True: "userpass-owner", False: "approle"}.get(valid, valid))
             fakes = {
                 "ssh": 'echo "ssh $*" >> "$T/calls"',
                 "curl": 'exit "${CURL-0}"',
+                "pkill": 'echo "pkill" >> "$T/calls"',
                 "open": 'echo "open $*" >> "$T/calls"',
                 "bao": """echo "bao $* ${BAO_TOKEN-}" >> "$T/calls"
 case $1 in
   status) exit "$STATUS" ;;
-  token) printf '{"data": {"display_name": "%s", "ttl": 3600}}' "$(cat "$T/token")" ;;
+  token) [ "$(cat "$T/token")" != none ] || exit 2
+         printf '{"data": {"display_name": "%s", "ttl": 3600}}' "$(cat "$T/token")" ;;
   login) printf userpass-owner > "$T/token" ;;
   kv) printf '<%s>' "$@"; cat ;;
 esac""",
@@ -193,6 +195,7 @@ esac""",
             calls = (tmp / "calls").read_text() if (tmp / "calls").exists() else ""
             self.assertNotIn("stale", calls)
             self.opened = re.findall(r"^open (.*)$", calls, re.M)
+            self.calls = calls
             self.tunnel, self.login = "ssh " in calls, "bao login" in calls
             return out
 
@@ -212,6 +215,19 @@ esac""",
     def test_bao_gets_its_arguments_and_piped_value_unchanged(self):
         out = self.just("bao", "kv", "patch", "-mount=kv", "a b", "x=-", piped="secret $value")
         self.assertEqual(out.stdout, "<kv><patch><-mount=kv><a b><x=->secret $value")
+
+    def test_logout_revokes_then_closes_the_tunnel_and_never_logs_in(self):
+        self.just("bao-logout")
+        self.assertRegex(self.calls, r"bao token revoke -self \npkill\n\Z")
+        self.just("bao-logout", valid="none")
+        self.assertNotRegex(self.calls, "revoke|bao login")
+        self.assertIn("pkill", self.calls)
+
+    def test_logout_elsewhere_or_without_an_answer_leaves_the_tunnel(self):
+        self.just("bao-logout", BAO_ADDR="https://127.0.0.1:18200")
+        self.assertNotIn("pkill", self.calls)
+        self.just("bao-logout", reachable=False, rc=1)
+        self.assertNotRegex(self.calls, "revoke|pkill")
 
     def test_ui_opens_the_tunnel_and_the_page_without_a_login(self):
         self.just("bao-ui", reachable=False, valid=False)
