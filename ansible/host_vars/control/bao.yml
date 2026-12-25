@@ -1,0 +1,4 @@
+bao_path: home/ansible/owner/control
+semaphore_admin_password: "{{ bao_secrets.semaphore_admin_password }}"
+reporter_gotify_token: "{{ bao_secrets.reporter_gotify_token }}"
+reporter_github_token: "{{ bao_secrets.reporter_github_token }}"

@@ -9,8 +9,7 @@ except ImportError:
     yaml = None
 
 ROOT = Path(__file__).resolve().parent.parent
-OPS_FILES = {"ansible/group_vars/all/secrets.sops.yml"} | {
-    f"ansible/host_vars/{h}/secrets.sops.yml" for h in ("fileserver", "gitlab", "monitoring", "proxy", "vpn")}
+OPS_FILES = {"ansible/group_vars/all/secrets.sops.yml"}
 
 
 def recipients(rules, path):
@@ -28,7 +27,7 @@ class SopsRules(unittest.TestCase):
         admin = recipients(self.rules, "no/rule/matches/this")  # the catch-all
         self.ops = recipients(self.rules, "ansible/group_vars/all/secrets.sops.yml") - admin
 
-    def test_ops_opens_exactly_the_six_files(self):
+    def test_ops_opens_only_the_shared_file(self):
         self.assertEqual(len(self.ops), 1)
         self.assertEqual({f for f in self.files if self.ops <= recipients(self.rules, f)}, OPS_FILES)
 

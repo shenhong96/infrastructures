@@ -3,8 +3,7 @@ komodo_ip: "{{ pct.net0 | regex_search('ip=([0-9.]+)/', '\\1') | first }}"
 komodo_url: http://{{ komodo_ip }}:9120
 
 komodo_compose_src: "{{ playbook_dir }}/../stacks/komodo/compose.yaml"
-# Decrypted on the Mac only, never on a machine.
-komodo_secrets_file: "{{ playbook_dir }}/../stacks/komodo/secrets.sops.env"
+bao_path: home/ansible/owner/komodo # only the owner can read it
 komodo_secret_names:
   - KOMODO_DATABASE_USERNAME
   - KOMODO_DATABASE_PASSWORD

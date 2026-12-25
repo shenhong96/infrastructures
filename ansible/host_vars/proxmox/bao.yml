@@ -1,0 +1,5 @@
+bao_path: home/ansible/owner/proxmox
+cryptkey_b64: "{{ bao_secrets.cryptkey_b64 }}"
+snapraid_runner_conf: "{{ bao_secrets.snapraid_runner_conf }}"
+secret_files_b64: "{{ bao_secrets.secret_files_b64 }}"
+secret_crontabs_b64: "{{ bao_secrets.secret_crontabs_b64 }}"
