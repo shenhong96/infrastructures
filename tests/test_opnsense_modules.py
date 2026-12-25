@@ -1,5 +1,5 @@
 """The playbooks and the pinned collection against a fake API. Needs opnsense/.venv and opnsense/collections (see
-opnsense/README.md), sops, age-keygen and openssl; skipped otherwise, as in CI."""
+opnsense/README.md) and openssl; skipped otherwise, as in CI."""
 import json
 import os
 import re
@@ -15,10 +15,10 @@ OPN = ROOT / "opnsense"
 PLAYBOOK = OPN / ".venv/bin/ansible-playbook"
 FIXTURE = json.loads((ROOT / "tests/fixtures/opnsense-api.json").read_text())
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import opnsense_fake_bao as fake_bao  # noqa: E402
 from opnsense_fake_api import RELOADS, FakeApi, make_tls  # noqa: E402
 
-READY = PLAYBOOK.exists() and (OPN / "collections/ansible_collections/oxlorg/opnsense").is_dir() and all(
-    shutil.which(t) for t in ("sops", "age-keygen", "openssl"))
+READY = PLAYBOOK.exists() and (OPN / "collections/ansible_collections/oxlorg/opnsense").is_dir() and shutil.which("openssl")
 
 
 def example(area):
@@ -46,23 +46,18 @@ RELOAD_OF = {"aliases": "/api/firewall/alias/reconfigure", "unbound_hosts": "/ap
              "rules": "/api/firewall/filter/apply"}
 
 
-@unittest.skipUnless(READY, "needs opnsense/.venv, opnsense/collections, sops, age-keygen and openssl")
+@unittest.skipUnless(READY, "needs opnsense/.venv, opnsense/collections and openssl")
 class Modules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
         ca, cert, key = make_tls(cls.tmp)
         cls.api = FakeApi(str(cert), str(key))
-        subprocess.run(["age-keygen", "-o", str(cls.tmp / "age.txt")], capture_output=True, check=True)
-        cls.pub = re.search(r"age1\w+", (cls.tmp / "age.txt").read_text()).group(0)
         apikey = cls.tmp / "apikey.txt"
         apikey.write_text("key=FAKE-API-KEY-VALUE\nsecret=FAKE-API-SECRET-VALUE\n")
         apikey.chmod(0o600)
-        (cls.tmp / "state").mkdir()
-        cls.env = {**os.environ, "OPNSENSE_HOST": "localhost", "OPNSENSE_PORT": str(cls.api.port),
+        cls.env = {**os.environ, **fake_bao.install(cls.tmp), "OPNSENSE_HOST": "localhost", "OPNSENSE_PORT": str(cls.api.port),
                    "OPNSENSE_CA_FILE": str(ca), "OPNSENSE_API_KEY_FILE": str(apikey),
-                   "OPNSENSE_STATE_DIR": str(cls.tmp / "state"), "SOPS_AGE_KEY_FILE": str(cls.tmp / "age.txt"),
-                   "OPNSENSE_STATE_RECIPIENT": cls.pub,
                    "PYTHONWARNINGS": "ignore", "ANSIBLE_LOCAL_TEMP": str(cls.tmp / "ansible-tmp"),
                    "ANSIBLE_NOCOLOR": "1"}
         for k in ("ANSIBLE_KEEP_REMOTE_FILES", "ANSIBLE_LOG_PATH", "ANSIBLE_CONFIG", "ANSIBLE_DEBUG"):
@@ -86,9 +81,7 @@ class Modules(unittest.TestCase):
             self.seal(area, example(area))
 
     def seal(self, area, doc):
-        out = subprocess.run(["sops", "-e", "--age", self.pub, "--input-type", "binary", "--output-type", "yaml",
-                              "/dev/stdin"], input=json.dumps(doc).encode(), capture_output=True, check=True)
-        (self.tmp / "state" / f"{area}.sops.yaml").write_bytes(out.stdout)
+        fake_bao.put(self.tmp, area, json.dumps(doc))
 
     def play(self, name, *extra):
         out = subprocess.run([str(PLAYBOOK), "-i", "inventory.yml", name, "-vvv", *extra], cwd=OPN, env=self.env,

@@ -1,17 +1,15 @@
 #!/bin/bash
-# Edit one encrypted state with its plaintext only on a RAM disk made for this run, and vim keeping nothing.
-# (tools/sops-blob edit can't be pointed there: macOS mktemp ignores TMPDIR.)
+# Edit one state from OpenBao with its plaintext only on a RAM disk made for this run, and vim keeping nothing.
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")/.." && pwd -P)
-[[ $# -eq 1 && "$1" =~ ^state/([a-z_]+)\.sops\.yaml$ && "$PWD" -ef "$here" ]] || { echo "usage: tools/edit-state state/<area>.sops.yaml (run in opnsense/)" >&2; exit 2; }
-area=${BASH_REMATCH[1]}
-f=$here/state/$area.sops.yaml
-[[ -f "$f" && ! -L "$f" ]] || { echo "STOP: $f is not a plain file" >&2; exit 2; }
+[[ $# -eq 1 && "$1" =~ ^[a-z_]+$ ]] || { echo "usage: tools/edit-state <area>" >&2; exit 2; }
+area=$1
 py=$here/.venv/bin/python
 [[ -x "$py" ]] || { echo "STOP: needs opnsense/.venv (see the README's Setup)" >&2; exit 1; }
 command -v vim >/dev/null || { echo "STOP: needs vim" >&2; exit 1; }
-"$py" "$here/tools/state.py" sealed "$area"
+export BAO_ADDR=${BAO_ADDR:-https://127.0.0.1:8200} BAO_CACERT=${BAO_CACERT:-$here/../ansible/roles/openbao/files/ca.crt}
+version=$("$py" "$here/tools/state.py" version "$area")
 dev=$(hdiutil attach -nomount ram://65536 2>/dev/null | awk '{print $1}')
 [[ "$dev" == /dev/disk* ]] || { echo "STOP: no RAM disk" >&2; exit 1; }
 trap 'hdiutil detach "$dev" -force >/dev/null 2>&1' EXIT
@@ -19,9 +17,9 @@ name=opnsense-ram-$$
 diskutil erasevolume HFS+ "$name" "$dev" >/dev/null
 mnt=/Volumes/$name
 [[ "$(df -P "$mnt" | awk 'NR==2 {print $1}')" == "$dev" ]] || { echo "STOP: $mnt is not the RAM disk" >&2; exit 1; }
-sops -d --input-type yaml --output-type binary "$f" > "$mnt/f"
+bao kv get -mount=kv -version="$version" -field=state "home/opnsense/$area" > "$mnt/f"
 cp "$mnt/f" "$mnt/orig"
 vim -u NONE -i NONE -n "$mnt/f"
 if cmp -s "$mnt/f" "$mnt/orig"; then echo "unchanged"; exit 0; fi
-"$py" "$here/tools/state.py" reseal "$area" < "$mnt/f"
-echo "$f updated; run check.yml"
+"$py" "$here/tools/state.py" store "$area" "$version" < "$mnt/f"
+echo "$area updated; run check.yml"
