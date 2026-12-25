@@ -118,6 +118,7 @@ class CaConfig(unittest.TestCase):
     def test_unit_will_not_spend_pin_tries(self):
         # Unreadable PIN file: the YubiKey KMS falls back to the factory PIN.
         self.assertIn("ExecStartPre=/usr/bin/test -r " + self.defaults["pki_yubikey_pin_file"], self.unit)
+        self.assertIn("Environment=XDG_DATA_HOME=/tmp\n", self.unit)  # ykman exits 1 where it cannot write
         check = re.search(r"^ExecStartPre=/bin/sh -c '(.*)'$", self.unit, re.M).group(1)
         pattern = re.search(r'grep -Eq "(.*)"', check).group(1).replace("\\\\", "\\")  # systemd unescapes \\
         full, spent = "PIN tries remaining:      3/3", "PIN tries remaining:      2/3"

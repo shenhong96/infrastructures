@@ -18,6 +18,8 @@ StartLimitBurst=3
 User=step
 Group=step
 Environment=STEPPATH=/etc/step-ca
+# ykman (below) writes a settings file or fails; everything but the private /tmp is read-only.
+Environment=XDG_DATA_HOME=/tmp
 # step-ca signs its own TLS cert at start, so a wrong PIN costs one try per start, and an
 # unreadable PIN file makes it try the factory PIN. Start only with every PIN try left
 # (3 wrong ones block the PIN; the PUK unblocks it).

@@ -1,6 +1,6 @@
 # Private CA: a YubiKey root and step-ca as the online intermediate
 
-One small LXC (CT 123, `pki`) runs [step-ca](https://smallstep.com/docs/step-ca/) as the **online intermediate CA**. The **root CA key lives on a YubiKey 5C NFC** plugged into the Proxmox host, handed to that container. Its main job is **mutual TLS for the paths Hermes uses**: Hermes on the Oracle ARM and the home services it talks to each get a short certificate, so a service can tell Hermes from any other machine on the LAN or the tunnel ([mTLS client identities](#mtls-client-identities-hermes)). ACME clients (Caddy, cert-manager if a cluster ever appears) can get server certificates from it too.
+One small LXC (CT 123, `pki`) runs [step-ca](https://smallstep.com/docs/step-ca/) as the **online intermediate CA**. The **root CA key lives on a YubiKey 5C Nano** plugged into the Proxmox host, handed to that container. Its main job is **mutual TLS for the paths Hermes uses**: Hermes on the Oracle ARM and the home services it talks to each get a short certificate, so a service can tell Hermes from any other machine on the LAN or the tunnel ([mTLS client identities](#mtls-client-identities-hermes)). ACME clients (Caddy, cert-manager if a cluster ever appears) can get server certificates from it too.
 
 | Certificate | Validity | Private key | Renewed by |
 |---|---|---|---|
@@ -50,7 +50,7 @@ Before you start, check that CT 123 and `192.168.9.246` are free: `pct list` and
 3. **Check the key is visible inside the container** (on the host):
    ```sh
    pct exec 123 -- ls -l /dev/bus/usb/*/      # the YubiKey's node is owned by root; the others show nobody, read-only
-   pct exec 123 -- ykman list                 # YubiKey 5C NFC and its serial
+   pct exec 123 -- ykman list                 # YubiKey 5C Nano and its serial
    ```
    If `ykman list` is empty, `pct exec 123 -- systemctl restart pcscd`; if it still is, restart the container (`pct reboot 123`). pcscd inside a container may not notice a key that was unplugged and replugged, since it gets no udev events there.
 4. **The ceremony.** `pct enter 123` on the host, then:
@@ -97,7 +97,8 @@ Before you start, check that CT 123 and `192.168.9.246` are free: `pct list` and
    step certificate inspect /etc/step-ca/certs/intermediate_ca.crt | grep -A3 'Name Constraints'   # your domains
    step certificate fingerprint root_ca.crt     # write this down: it is how clients pin the root
    ```
-   No step above has run against a real YubiKey (the earlier test used SoftHSM). Firmware 5.7 has an AES-192 factory management key with the same value; that `step` and `ykman` accept it is not tested either. Run it once on a spare key, or after `ykman piv reset`, before trusting it.
+   Rehearsed on 2026-12-25 in CT 123 with throwaway keys on this YubiKey (firmware 5.7.4, AES-192 management key), which was then erased with `ykman piv reset`. Every command worked as written. The one difference: the test root had no touch policy, so the touch itself is not tested.
+   `ykman` cannot open the key while step-ca runs: stop step-ca first.
    Save `root_ca.crt` (public, safe to put anywhere) off the container, for example into the repo in a follow-up PR.
 5. **Start step-ca** (laptop): `ansible-playbook site.yml --tags pki`. Then from any machine on the LAN with `root_ca.crt`:
    ```sh
@@ -183,7 +184,7 @@ Edge cases:
 
 ## Renewing the intermediate (every two years at most)
 
-`systemctl stop step-ca` first: it keeps the card open. `step kms create` never asks for the management key: without one it tries the factory key and fails. Hand it over in memory:
+Rehearsed on 2026-12-25. `systemctl stop step-ca` first: it keeps the card open. `step kms create` never asks for the management key: without one it tries the factory key and fails. Hand it over in memory:
 
 ```sh
 read -rsp 'Management key: ' MK; (umask 077; printf %s "$MK" > /dev/shm/mk); unset MK
@@ -216,10 +217,10 @@ Anyone on the LAN can open ACME orders without proving anything, and step-ca kee
 
 ## If step-ca will not start
 
-- **Fails at start with every condition met:** the `ExecStartPre` check found fewer than all PIN tries left. A wrong PIN in `/etc/step-ca/secrets/yubikey_pin` spends one try per start, and an unreadable file makes the YubiKey KMS try the factory PIN, so the unit refuses to start once a try is gone instead of blocking the PIN. Fix the file, then `ykman piv access unblock-pin` with the PUK if needed (it also resets the counter). A key with firmware older than 5.3 prints no `3/3` total and never passes: drop the check if that is yours.
+- **Fails at start with every condition met:** the `ExecStartPre` check found fewer than all PIN tries left. A wrong PIN in `/etc/step-ca/secrets/yubikey_pin` spends one try per start, and an unreadable file makes the YubiKey KMS try the factory PIN, so the unit refuses to start once a try is gone instead of blocking the PIN. One wrong start costs one try, seen in the rehearsal. Fix the file, then use the right PIN once to reset the counter: `ykman piv access change-pin`, with the same PIN as old and new. If the PIN is blocked, `ykman piv access unblock-pin` with the PUK. Then `systemctl reset-failed step-ca`, since systemd refuses a fourth start within 10 minutes, and start it. A key with firmware older than 5.3 prints no `3/3` total and never passes: drop the check if that is yours.
 - **`pcscd` refuses step-ca:** Debian's pcscd asks polkit, which refuses services; the role runs it with `--disable-polkit` (`/etc/default/pcscd`).
 
-The unit's hardening has not been tried inside an unprivileged container. `journalctl -u step-ca` in the container names the restriction; the least necessary ones are `ProtectKernelLogs`, `ProtectClock` and `RestrictNamespaces`. step-ca also refuses to start if its own names (`pki_dns_names`) fall outside the permitted names: `DNS name "..." is not permitted by any constraint`.
+The unit's hardening works inside the unprivileged container (rehearsal). step-ca also refuses to start if its own names (`pki_dns_names`) fall outside the permitted names: `DNS name "..." is not permitted by any constraint`.
 
 ## Not done yet
 

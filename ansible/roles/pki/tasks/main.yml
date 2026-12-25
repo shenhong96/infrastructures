@@ -81,11 +81,15 @@
 - name: Step-ca from source, with YubiKey support (cgo)
   when: not pki_step_ca_bin.stat.exists and not ansible_check_mode
   block:
+    # Its own task: apt refuses a default_release it has no package list for yet.
+    - name: Backports package list
+      ansible.builtin.apt:
+        update_cache: true
+
     - name: Build packages
       ansible.builtin.apt:
         name: "{{ pki_build_packages }}"
         default_release: trixie-backports
-        update_cache: true
 
     - name: Source (sha256 pinned)
       ansible.builtin.get_url:
@@ -109,6 +113,19 @@
         mode: "0755"
 
     # go.sum pins every module; GOTOOLCHAIN=local refuses to fetch a different Go.
+    - name: Modules
+      ansible.builtin.command:
+        cmd: /usr/lib/go-1.25/bin/go mod download
+        chdir: /root/certificates-{{ pki_step_ca_version }}
+      environment:
+        GOTOOLCHAIN: local
+        GOPATH: /root/go-build
+      register: pki_modules
+      until: pki_modules is succeeded
+      retries: 4
+      delay: 10
+      changed_when: false
+
     - name: Build
       ansible.builtin.command:
         cmd: >-
@@ -232,7 +249,7 @@
     name: step-ca.service
     enabled: true
     state: "{{ 'started' if pki_ceremony_done else omit }}"
-    daemon_reload: "{{ pki_unit is changed }}"
+    daemon_reload: true # an interrupted run leaves an unread unit behind
   when: not (ansible_check_mode and pki_unit is changed)
 
 - name: Not started yet
