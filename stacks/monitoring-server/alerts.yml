@@ -97,14 +97,14 @@ groups:
         for: 1d
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: backup}
         annotations: {summary: "Guest {{ $labels.vmid }} has no vzdump backup on record"}
-      # Hard-coded guest ids and count (10): update both when a guest is added or removed.
+      # Hard-coded guest ids and count (11): update both when a guest is added or removed.
       - alert: ProxmoxGuestDown
-        expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122|124)"} == 0) * on (id) group_left (name) pve_guest_info
+        expr: (pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122|123|124)"} == 0) * on (id) group_left (name) pve_guest_info
         for: 5m
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: proxmox-guest}
         annotations: {summary: "Proxmox guest {{ $labels.id }} ({{ $labels.name }}) is not running"}
       - alert: ProxmoxGuestMissing
-        expr: count(pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122|124)"}) < 10
+        expr: count(pve_up{id=~"lxc/(101|104|110|111|112|116|118|120|122|123|124)"}) < 11
         for: 5m
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: proxmox-guest}
         annotations: {summary: "An expected Proxmox guest is missing from the API"}

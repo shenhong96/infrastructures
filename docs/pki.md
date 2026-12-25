@@ -7,7 +7,7 @@ One small LXC (CT 123, `pki`) runs [step-ca](https://smallstep.com/docs/step-ca/
 | Root CA | 10 years (`87600h`) | YubiKey PIV slot `9c`, EC P-384, generated on the key and not exportable. **PIN and touch on every use.** | You, in about year 9 (a new root means re-distributing trust) |
 | Intermediate CA | 2 years (`17520h`; the plan allows 1 to 3) | **The same YubiKey, PIV slot `9a`**, EC P-256, generated on the key. PIN once per session, no touch, so step-ca signs unattended | You, by the ceremony below, a month or two before it expires |
 | Service certificates | **30 days by default; 24 h minimum, 90 days maximum** (step-ca refuses anything outside that) | Whoever asked | The ACME client, automatically |
-| Client certificates (mTLS) | **7 days by default; 1 h minimum, 30 days maximum** | The client (Hermes, Alertmanager...) | `step ca renew --daemon` on the client, with the certificate itself |
+| Client certificates (mTLS) | **7 days by default; 1 h minimum, 30 days maximum** | The client (Hermes, Alertmanager...) | An hourly timer on the client, with the certificate itself |
 
 The validity of service certificates is a dial: start at 30 days, and once cert-manager renewals have run cleanly for a while, lower `pki_cert_default_duration` toward `24h`. Short certificates mean a leaked key expires on its own; they depend on the renewal automation being reliable, which is why the default is not 24 h on day one.
 
@@ -176,7 +176,7 @@ step ca renew --daemon hermes.crt hermes.key --ca-url https://192.168.9.246:9000
 Edge cases:
 
 - **Renewal needs a live certificate.** If the client is off for longer than the certificate's life (7 days), `renew` fails; mint a new one with the JWK key (the step above). A client timer should do that on its own when `step certificate verify` fails.
-- **A CA outage longer than the certificate's life breaks every mTLS path.** Renewal starts at two thirds of the life, so 7-day certificates give about 2 days of warning with the CA down. Lower the life only once the CA is watched.
+- **A CA outage longer than the certificate's life breaks every mTLS path.** The clients' timers renew once 34% of the life is used, so a healthy 7-day certificate survives an outage of at least 4.6 days. (`step ca renew --daemon` waits for two thirds, which leaves about 2 days.) Lower the life only once the CA is watched.
 - **Clocks.** Tokens live 5 minutes and certificates are back-dated 1 minute; a client clock that is minutes off fails to mint. Both ends run NTP (the CT uses the host's clock).
 - **The Oracle ARM reaches the CA over WireGuard** (`192.168.9.0/24` is routed through `wg0`). See "Oracle's way in" above.
 - **IP SANs.** Client certificates carry DNS names only. The Oracle tunnel address (`10.0.96.1`) is outside `pki_permitted_ip_ranges` and would be refused anyway.
@@ -224,5 +224,5 @@ The unit's hardening has not been tried inside an unprivileged container. `journ
 ## Not done yet
 
 - **Backups.** The agreed backup design (the-homelab, decision `backups-restic-and-vzdump`) dumps **all** guests, so CT 123 will be in the weekly dump and, once restic is built, off-site. No key is in it, but the PIN file is; it is useless without the YubiKey. Excluding CT 123 off-site is still tidy: a rebuild is the ceremony's file steps, not a restore.
-- Monitoring: no agent runs in CT 123 (no `base` role), so step-ca's logs stay in its journal. Once step-ca runs, a blackbox probe of `https://192.168.9.246:9000/health` would show the CA down before certificates start to expire. It cannot show the intermediate's expiry: step-ca's own 24-hour server certificate is always the earliest in the chain.
-- The mTLS consumers themselves (Hermes' gateway, Alertmanager to the Hermes receiver, the gateway to Prometheus and coverage): proposed in the-homelab, `docs/research/2026-12-11-hermes-mtls-audit.md`.
+- **Monitoring of the CA itself.** No agent runs in CT 123, so step-ca's logs stay in its journal and a failed unit there does not alert. `ProxmoxGuestDown` covers the container only. After the ceremony, add a blackbox probe of `https://192.168.9.246:9000/health`; before it, the probe would alert all the time. It cannot show the intermediate's expiry: step-ca's own 24-hour server certificate is always the earliest in the chain.
+- **The mTLS consumers.** They are in their own PRs, off by default. The order and the switches are in the-homelab, `wiki/services/private-ca.md`.

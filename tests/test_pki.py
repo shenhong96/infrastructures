@@ -191,5 +191,28 @@ class YubiKeyHandOver(unittest.TestCase):
         ])
 
 
+@unittest.skipIf(yaml is None, "needs PyYAML and Jinja2")
+class Monitoring(unittest.TestCase):
+    def setUp(self):
+        self.hosts = yaml.safe_load((ROOT / "ansible/inventory.yml").read_text())["all"]["children"]["containers"]["hosts"]
+
+    def test_the_guest_alerts_cover_every_container_but_diag(self):
+        rules = (ROOT / "stacks/monitoring-server/alerts.yml").read_text()
+        want = sorted(str(h["vmid"]) for name, h in self.hosts.items() if name != "diag")
+        lists = [sorted(ids.split("|")) for ids in re.findall(r'pve_up\{id=~"lxc/\(([0-9|]+)\)"\}', rules)]
+        self.assertEqual(lists, [want, want])
+        self.assertIn(f"}}) < {len(want)}\n", rules)
+
+    def test_no_telemetry_or_backup_is_expected_from_ct_123(self):
+        """Nothing in it sends any, so expecting it would alert for good."""
+        tasks = yaml.safe_load((HOST / "tasks/monitoring.yml").read_text())
+        content = next(t for t in tasks if t["name"] == "Expected machines and backups")["ansible.builtin.copy"]["content"]
+        # Ansible turns a filter's generator into a list, plain Jinja does not.
+        out = Environment().from_string(content.replace(") %}", ") | list %}")).render(groups={"containers": list(self.hosts)}, hostvars=self.hosts)
+        self.assertIn('host="monitoring"', out)
+        self.assertNotIn('"pki"', out)
+        self.assertNotIn('"123"', out)
+
+
 if __name__ == "__main__":
     unittest.main()
