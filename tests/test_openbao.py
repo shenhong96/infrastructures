@@ -160,5 +160,45 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "$SNAP" "$2"; shift; done; exit "$CUR
         self.assertEqual(ours.exists() and ours.read_text(), theirs.exists() and theirs.read_text())
 
 
+class Login(unittest.TestCase):
+    def login(self, reachable, valid, **extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "token").write_text("userpass-owner" if valid else "approle")
+            fakes = {
+                "ssh": 'echo "ssh $*" >> "$T/calls"',
+                "bao": """echo "bao $1 ${BAO_TOKEN-}" >> "$T/calls"
+case $1 in
+  status) exit "$STATUS" ;;
+  token) printf '{"data": {"display_name": "%s", "ttl": 3600}}' "$(cat "$T/token")" ;;
+  login) echo "Enter the passphrase"; printf userpass-owner > "$T/token" ;;
+esac""",
+            }
+            for name, body in fakes.items():
+                (tmp / name).write_text(f"#!/bin/bash\n{body}\n")
+                (tmp / name).chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("BAO_", "VAULT_"))}
+            env |= {"PATH": f"{tmp}:{env['PATH']}", "T": str(tmp), "STATUS": "0" if reachable else "1", "BAO_TOKEN": "stale"}
+            out = subprocess.run([ROOT / "tools/bao-login"], env=env | extra, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            calls = (tmp / "calls").read_text()
+            self.assertNotIn("stale", calls)
+            return out, "ssh " in calls, "bao login" in calls
+
+    def test_prompts_stay_out_of_what_the_shell_evaluates(self):
+        out, tunnel, login = self.login(reachable=False, valid=False)
+        self.assertEqual((tunnel, login), (True, True))
+        self.assertRegex(out.stdout, r"\Aunset BAO_TOKEN VAULT_TOKEN; export BAO_ADDR=\S+ BAO_CACERT=\S+/ca\.crt\n\Z")
+        self.assertIn("Enter the passphrase", out.stderr)
+
+    def test_an_open_tunnel_and_a_valid_login_are_kept(self):
+        self.assertEqual(self.login(reachable=True, valid=True)[1:], (False, False))
+
+    def test_another_address_gets_no_tunnel(self):
+        out, tunnel, _ = self.login(reachable=False, valid=False, BAO_ADDR="https://127.0.0.1:18200")
+        self.assertFalse(tunnel)
+        self.assertIn("BAO_ADDR=https://127.0.0.1:18200 ", out.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

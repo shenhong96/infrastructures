@@ -56,7 +56,7 @@ python3.13 -m venv .venv          # ansible-core 2.20 doesn't run on Python 3.15
 - `collections/` is gitignored: never commit it (its `module_utils` and plugin folders would be gate files). Ansible finds it next to the playbooks by itself, so there is no `ansible.cfg` (a gate file anywhere in the repo).
 - **API key:** create one for a dedicated OPNsense user in the UI and keep the downloaded file (`key=...` and `secret=...` lines) outside the repo, `chmod 600`. Point `OPNSENSE_API_KEY_FILE` at it. The playbooks and the exporter refuse anything but a regular file with mode exactly `0600` whose real path is outside the repo. The key never goes in git, the state or a log.
 - **TLS:** both verify the router's certificate for the name in `OPNSENSE_HOST` against the system trust store. If Python's store doesn't know the issuer, point `OPNSENSE_CA_FILE` at a CA bundle. `OPNSENSE_HOST` (required, no default: the repo doesn't name the router) is the name on the router's certificate; `OPNSENSE_PORT` defaults to 443. Verification is never off by default; only the exporter has `--insecure`, and it warns.
-- **OpenBao:** the `bao` command, the tunnel to port 8200 open and your `bao login`, before every command below. If OpenBao is down, the tools stop and change nothing; change the router in its UI then, and export later.
+- **OpenBao:** the `bao` command and a login (`eval "$(../tools/bao-login)"`), before the commands below. If OpenBao is down, the tools stop and change nothing; change the router in its UI then, and export later.
 
 ## The workflow
 
