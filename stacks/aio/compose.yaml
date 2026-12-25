@@ -466,7 +466,6 @@ services:
     ports:
       - 8082:8080
       - 8181:8181
-      - 8081:8081
     restart: unless-stopped
     labels:
       gethomepage.enable: "true"
