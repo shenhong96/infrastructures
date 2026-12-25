@@ -202,9 +202,9 @@
           refreshInterval: 30000
     - Calibre:
         icon: calibre.png
-        href: http://192.168.9.151:8082
+        href: https://192.168.9.151:8181
         description: Ebook library manager
-        siteMonitor: http://192.168.9.151:8082
+        siteMonitor: https://192.168.9.151:8181
         server: my-docker
         container: calibre
     - Calibre-Web:
@@ -378,13 +378,6 @@
         container: librespeed
 
 - Tools:
-    - Webtop:
-        icon: webtop.png
-        href: http://192.168.9.151:1596
-        description: Ubuntu desktop in browser
-        siteMonitor: http://192.168.9.151:1596
-        server: my-docker
-        container: webtop
     - SillyTavern:
         icon: sillytavern.png
         href: http://{{HOMEPAGE_VAR_TAILNET_HOST_1}}:8000

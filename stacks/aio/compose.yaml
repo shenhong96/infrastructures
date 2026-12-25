@@ -119,29 +119,6 @@ services:
       gethomepage.icon: "smokeping.png"
       gethomepage.href: "http://192.168.9.151:81"
 
-  webtop:
-    image: lscr.io/linuxserver/webtop:ubuntu-mate
-    container_name: webtop
-    security_opt:
-      - seccomp:unconfined
-    volumes:
-      - /opt/aio/webtop:/config
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /opt/aio/homepage/images:/app/public/images
-      - /mnt/appdata:/mnt/appdata:ro
-      - /mnt/ssd:/mnt/ssd:ro
-    ports:
-      - 1596:3000
-    shm_size: "4gb"
-    restart: unless-stopped
-    labels:
-      gethomepage.enable: "true"
-      gethomepage.name: "Webtop"
-      gethomepage.description: "Ubuntu MATE desktop"
-      gethomepage.group: "Tools"
-      gethomepage.icon: "webtop.png"
-      gethomepage.href: "http://192.168.9.151:1596"
-
   healthchecks:
     image: lscr.io/linuxserver/healthchecks:latest
     container_name: healthchecks
@@ -464,7 +441,6 @@ services:
     volumes:
       - /opt/aio/calibre/server:/config
     ports:
-      - 8082:8080
       - 8181:8181
     restart: unless-stopped
     labels:
@@ -473,7 +449,7 @@ services:
       gethomepage.description: "E-book management"
       gethomepage.group: "Media"
       gethomepage.icon: "calibre.png"
-      gethomepage.href: "http://192.168.9.151:8082"
+      gethomepage.href: "https://192.168.9.151:8181"
 
   calibre-web:
     image: lscr.io/linuxserver/calibre-web:latest
