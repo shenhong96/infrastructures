@@ -34,10 +34,14 @@ semaphore_runner_env:
   ANSIBLE_HOME: /home/runner/tmp/ansible
   ANSIBLE_SSH_CONTROL_PATH_DIR: /home/runner/tmp/ansible/cp # its default is a literal ~/.ansible/cp
   SOPS_AGE_KEY_FILE: /home/runner/.config/sops/age/keys.txt
+  ANSIBLE_HASHI_VAULT_ADDR: https://192.168.9.164:8200
+  ANSIBLE_HASHI_VAULT_AUTH_METHOD: approle
+  ANSIBLE_HASHI_VAULT_ROLE_ID: semaphore
+  BAO_SECRET_ID_FILE: /home/runner/.config/openbao/secret_id # placed by hand (roles/openbao/README.md)
 
 # Every site.yml tag not in policy/gate.py's LAPTOP_TAGS (tests/test_apply_scope.py checks).
 semaphore_apply_tags: [base, samba, gitlab, jellyfin, nextcloud, proxy]
-# Excludes hosts whose SOPS vars the runner's key can't decrypt: loading them aborts the run.
+# Excludes hosts whose secrets the runner's login can't read.
 semaphore_apply_limit: all:!proxmox:!control:!diag:!bao_pve
 # Switching the schedule off in the UI doesn't stop it (2.19.12): the emergency stop is the runner.
 semaphore_apply_on_merge: true

@@ -1,0 +1,2 @@
+bao_path: home/ansible/shared/monitoring
+secret_files_b64: "{{ bao_secrets.secret_files_b64 }}"

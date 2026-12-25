@@ -5,7 +5,6 @@
       - diag_transport_pki_dir | default('') | length > 0
     fail_msg: Use diag-security.yml activate after prepare; diag never falls back to plaintext LAN
 
-# Outside ansible/ the SOPS vars plugin doesn't load and keys arrive as ciphertext.
 - name: App keys are decrypted
   ansible.builtin.assert:
     that:
@@ -13,7 +12,7 @@
       - diag_keys[item] | length >= 16
       - diag_keys[item] | length <= 128
       - "'ENC[' not in diag_keys[item]"
-    fail_msg: diag_keys.{{ item }} is missing or still encrypted; run from ansible/ so the SOPS vars plugin loads
+    fail_msg: diag_keys.{{ item }} is missing in OpenBao, home/ansible/owner/diag
     quiet: true
   loop: [qui, jellyfin, sonarr, radarr, prowlarr, seerr, bazarr]
 

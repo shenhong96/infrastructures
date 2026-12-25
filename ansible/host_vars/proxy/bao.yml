@@ -1,0 +1,3 @@
+bao_path: home/ansible/shared/proxy
+secret_files_b64: "{{ bao_secrets.secret_files_b64 }}"
+proxy_private_caddy_b64: "{{ bao_secrets.proxy_private_caddy_b64 }}"

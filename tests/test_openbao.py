@@ -61,6 +61,7 @@ class Files(unittest.TestCase):
             "IN ACCEPT -source 192.168.9.151 -p tcp -dport 8200",
             "IN ACCEPT -source 192.168.9.157 -p tcp -dport 8200",
             "IN ACCEPT -source 192.168.9.2 -p tcp -dport 8200",  # the ARM, through the router
+            "IN ACCEPT -source 192.168.9.161 -p tcp -dport 8200",  # the runner
             "IN ACCEPT -source 192.168.9.162 -p tcp -dport 8202",
         ])
         self.assertLess(rules.index("OUT DROP -dest 192.168.9.0/24"), rules.index("OUT ACCEPT -p tcp -dport 80,443"))
@@ -75,8 +76,16 @@ class Files(unittest.TestCase):
             self.assertEqual(set(re.findall(r"capabilities = (.*)", policy)), {'["read"]'})
             if name.startswith("stacks-"):
                 self.assertEqual(re.findall(r'path "(.*)"', policy), [f"kv/data/home/stacks/{name.removeprefix('stacks-')}/*"])
+            elif name == "semaphore":
+                self.assertEqual(re.findall(r'path "(.*)"', policy), ["kv/data/home/ansible/shared/*"])
             else:
                 self.assertNotRegex(policy, r"[*+]")
+
+    def test_the_runner_reaches_only_hosts_whose_secrets_it_may_read(self):
+        limit = yaml.safe_load((ROOT / "ansible/roles/semaphore/defaults/main.yml").read_text())["semaphore_apply_limit"].split(":")
+        for path in (ROOT / "ansible/host_vars").glob("*/bao.yml"):
+            shared = yaml.safe_load(path.read_text())["bao_path"] == f"home/ansible/shared/{path.parent.name}"
+            self.assertEqual(shared, f"!{path.parent.name}" not in limit, path.parent.name)
 
 
 def archive(state=b"data", said=None):
