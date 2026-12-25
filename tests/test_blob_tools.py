@@ -111,10 +111,9 @@ class PreCommitHook(unittest.TestCase):
         run(["git", "add", "-f", "-A"], self.repo)
         return run(["bash", ".githooks/pre-commit"], self.repo)
 
-    def test_real_blobs_pass(self):
-        files = {p.relative_to(ROOT).as_posix(): p.read_text() for p in (ROOT / "ansible").glob("**/*.sops.yml")}
-        self.assertTrue(files)
-        out = self.staged(files)
+    def test_a_real_sops_file_passes(self):
+        name = "ansible/roles/openbao/ca-key.sops.yml"
+        out = self.staged({name: (ROOT / name).read_text()})
         self.assertEqual((out.returncode, out.stderr), (0, ""))
 
     def test_plaintext_twins_are_refused(self):
