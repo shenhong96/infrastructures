@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -158,6 +159,83 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "$SNAP" "$2"; shift; done; exit "$CUR
         ours = ROOT / "ansible/roles/openbao/files/ca.crt"
         theirs = ROOT / "stacks/monitoring-server/openbao-ca.crt"
         self.assertEqual(ours.exists() and ours.read_text(), theirs.exists() and theirs.read_text())
+
+
+@unittest.skipUnless(shutil.which("just") and shutil.which("jq"), "just and jq are needed")
+class Login(unittest.TestCase):
+    def just(self, *args, reachable=True, valid=True, rc=0, **extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "token").write_text({True: "userpass-owner", False: "approle"}.get(valid, valid))
+            fakes = {
+                "ssh": 'echo "ssh $*" >> "$T/calls"',
+                "curl": 'exit "${CURL-0}"',
+                "pkill": 'echo "pkill" >> "$T/calls"',
+                "open": 'echo "open $*" >> "$T/calls"',
+                "bao": """echo "bao $* ${BAO_TOKEN-}" >> "$T/calls"
+case $1 in
+  status) exit "$STATUS" ;;
+  token) [ "$(cat "$T/token")" != none ] || exit 2
+         printf '{"data": {"display_name": "%s", "ttl": 3600}}' "$(cat "$T/token")" ;;
+  login) printf userpass-owner > "$T/token" ;;
+  kv) printf '<%s>' "$@"; cat ;;
+esac""",
+            }
+            for name, body in fakes.items():
+                (tmp / name).write_text(f"#!/bin/bash\n{body}\n")
+                (tmp / name).chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("BAO_", "VAULT_"))}
+            env |= {"PATH": f"{tmp}:{env['PATH']}", "T": str(tmp), "STATUS": "0" if reachable else "1", "BAO_TOKEN": "stale"}
+            main, terminal = os.openpty()
+            self.addCleanup(os.close, main)
+            self.addCleanup(os.close, terminal)
+            feed = {"input": extra.pop("piped")} if "piped" in extra else {"stdin": terminal}
+            out = subprocess.run(["just", "--justfile", ROOT / "justfile", *args], env=env | extra, capture_output=True, text=True, **feed)
+            self.assertEqual(out.returncode, rc, out.stderr)
+            calls = (tmp / "calls").read_text() if (tmp / "calls").exists() else ""
+            self.assertNotIn("stale", calls)
+            self.opened = re.findall(r"^open (.*)$", calls, re.M)
+            self.calls = calls
+            self.tunnel, self.login = "ssh " in calls, "bao login" in calls
+            return out
+
+    def test_login_opens_the_tunnel_and_names_a_stale_token(self):
+        out = self.just("bao-login", reachable=False, valid=False)
+        self.assertEqual((self.tunnel, self.login), (True, True))
+        self.assertIn("unset BAO_TOKEN", out.stderr)
+
+    def test_an_open_tunnel_and_a_valid_login_are_kept(self):
+        self.just("bao-login")
+        self.assertEqual((self.tunnel, self.login), (False, False))
+
+    def test_another_address_gets_no_tunnel(self):
+        self.just("bao-login", reachable=False, BAO_ADDR="https://127.0.0.1:18200")
+        self.assertFalse(self.tunnel)
+
+    def test_bao_gets_its_arguments_and_piped_value_unchanged(self):
+        out = self.just("bao", "kv", "patch", "-mount=kv", "a b", "x=-", piped="secret $value")
+        self.assertEqual(out.stdout, "<kv><patch><-mount=kv><a b><x=->secret $value")
+
+    def test_logout_revokes_then_closes_the_tunnel_and_never_logs_in(self):
+        self.just("bao-logout")
+        self.assertRegex(self.calls, r"bao token revoke -self \npkill\n\Z")
+        self.just("bao-logout", valid="none")
+        self.assertNotRegex(self.calls, "revoke|bao login")
+        self.assertIn("pkill", self.calls)
+
+    def test_logout_elsewhere_or_without_an_answer_leaves_the_tunnel(self):
+        self.just("bao-logout", BAO_ADDR="https://127.0.0.1:18200")
+        self.assertNotIn("pkill", self.calls)
+        self.just("bao-logout", reachable=False, rc=1)
+        self.assertNotRegex(self.calls, "revoke|pkill")
+
+    def test_ui_opens_the_tunnel_and_the_page_without_a_login(self):
+        self.just("bao-ui", reachable=False, valid=False)
+        self.assertEqual((self.tunnel, self.login, self.opened), (True, False, ["https://127.0.0.1:8200/ui/"]))
+
+    def test_ui_opens_nothing_when_it_is_off(self):
+        self.just("bao-ui", rc=1, CURL="22")
+        self.assertEqual(self.opened, [])
 
 
 if __name__ == "__main__":
