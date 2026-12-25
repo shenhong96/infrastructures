@@ -119,51 +119,6 @@ services:
       gethomepage.icon: "smokeping.png"
       gethomepage.href: "http://192.168.9.151:81"
 
-  firefox:
-    image: lscr.io/linuxserver/firefox:latest
-    container_name: firefox
-    environment:
-      - PUID=1000
-      - PGID=117
-      - TZ=Asia/Kuala_Lumpur
-      - FILE__PASSWORD=/run/secret/password
-    volumes:
-      - /opt/aio/firefox:/config
-    ports:
-      - 3309:3000
-    shm_size: "2gb"
-    restart: unless-stopped
-    labels:
-      gethomepage.enable: "true"
-      gethomepage.name: "Firefox"
-      gethomepage.description: "Browser in the cloud"
-      gethomepage.group: "Tools"
-      gethomepage.icon: "firefox.png"
-      gethomepage.href: "http://192.168.9.151:3309"
-
-  webtop:
-    image: lscr.io/linuxserver/webtop:ubuntu-mate
-    container_name: webtop
-    security_opt:
-      - seccomp:unconfined
-    volumes:
-      - /opt/aio/webtop:/config
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /opt/aio/homepage/images:/app/public/images
-      - /mnt/appdata:/mnt/appdata:ro
-      - /mnt/ssd:/mnt/ssd:ro
-    ports:
-      - 1596:3000
-    shm_size: "4gb"
-    restart: unless-stopped
-    labels:
-      gethomepage.enable: "true"
-      gethomepage.name: "Webtop"
-      gethomepage.description: "Ubuntu MATE desktop"
-      gethomepage.group: "Tools"
-      gethomepage.icon: "webtop.png"
-      gethomepage.href: "http://192.168.9.151:1596"
-
   healthchecks:
     image: lscr.io/linuxserver/healthchecks:latest
     container_name: healthchecks
@@ -481,14 +436,12 @@ services:
       - PUID=1000
       - PGID=117
       - TZ=Etc/UTC
-      - PASSWORD=
+      - PASSWORD=${CALIBRE_PASSWORD}
       - CLI_ARGS=
     volumes:
       - /opt/aio/calibre/server:/config
     ports:
-      - 8082:8080
       - 8181:8181
-      - 8081:8081
     restart: unless-stopped
     labels:
       gethomepage.enable: "true"
@@ -496,7 +449,7 @@ services:
       gethomepage.description: "E-book management"
       gethomepage.group: "Media"
       gethomepage.icon: "calibre.png"
-      gethomepage.href: "http://192.168.9.151:8082"
+      gethomepage.href: "https://192.168.9.151:8181"
 
   calibre-web:
     image: lscr.io/linuxserver/calibre-web:latest
