@@ -24,10 +24,10 @@ The consumer is reloaded only when the certificate changed; a failed reload is t
 Needs: the root ceremony done, step-ca running, and the `host-monitoring` stack deployed with port 9443's files.
 
 1. Commit the root certificate as `ansible/roles/pki_identity/files/root_ca.crt`.
-2. Make the key pair (`docs/pki.md`, "Making one") for the provisioner `gateway`. The public half goes into `pki_server_provisioners`; run `--tags pki`. The private half goes into OpenBao, then delete the file. `just bao` logs in first if needed. The patch keeps the entry's other names and keys:
+2. Make the key pair (`docs/pki.md`, "Making one") for the provisioner `gateway`. The public half goes into `pki_server_provisioners`; run `--tags pki`. The private half goes into OpenBao, then delete the file. `just bao` logs in first if needed. The patch keeps the entry's other names and keys; without `-method=patch`, a login that may not patch falls back to a write that drops the other names:
 
    ```sh
-   jq '{pki_identity_jwks: {"gateway": tojson}}' gateway.key.json | just bao kv patch -mount=kv home/ansible/owner/proxmox -
+   jq '{pki_identity_jwks: {"gateway": tojson}}' gateway.key.json | just bao kv patch -method=patch -mount=kv home/ansible/owner/proxmox -
    ```
 
 3. Add to `ansible/host_vars/proxmox/main.yml`:
@@ -52,8 +52,8 @@ Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795
 1. Key pairs for the provisioners `coverage` (in `pki_server_provisioners`, name `coverage.mtls.home.arpa`) and `gateway-client` (in `pki_client_provisioners`, name `gateway.client.home.arpa`). Private halves, in OpenBao:
 
    ```sh
-   jq '{pki_identity_jwks: {"coverage": tojson}}' coverage.key.json | just bao kv patch -mount=kv home/ansible/shared/vpn -
-   jq '{pki_identity_jwks: {"gateway-client": tojson}}' gateway-client.key.json | just bao kv patch -mount=kv home/ansible/owner/proxmox -
+   jq '{pki_identity_jwks: {"coverage": tojson}}' coverage.key.json | just bao kv patch -method=patch -mount=kv home/ansible/shared/vpn -
+   jq '{pki_identity_jwks: {"gateway-client": tojson}}' gateway-client.key.json | just bao kv patch -method=patch -mount=kv home/ansible/owner/proxmox -
    ```
 
 2. A new file `ansible/host_vars/vpn/main.yml`. Coverage reads its certificate for every connection, so there is nothing to reload:
@@ -75,7 +75,7 @@ Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795
        check: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh check
    ```
 
-4. Run `--tags pki_identity`, then `--tags vpn`.
+4. Run `--tags pki`, `--tags pki_identity`, then `--tags vpn`.
 5. Set `COVERAGE_MTLS: "on"` in `stacks/host-monitoring/compose.yaml` and merge. Check: `docker exec hermes-homelab-gateway cat /etc/nginx/upstream/coverage.conf` names port 8796, and `/coverage/` paths answer.
 
 The gateway falls back to 8795 only when it starts or reloads with no usable certificate of its own. It says so in the container's log at a start, and in `journalctl -u pki-identity@gateway-client` after a reload. That unit then fails, and tries again every hour.
@@ -95,7 +95,7 @@ rm /etc/pki-identity/gateway/tls.* /etc/pki-identity/gateway.*   # keep the fold
 docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload   # closes 9443
 ```
 
-Empty `pki_identity_list` too, or the next run turns it on again.
+Take `gateway` out of `pki_identity_list` too, or the next run turns it on again.
 
 ## Tests
 
