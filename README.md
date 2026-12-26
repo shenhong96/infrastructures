@@ -1,6 +1,6 @@
 # infrastructures
 
-Config-as-code for the homelab: Ansible for the machines, Komodo for the apps, SOPS with age for secrets.
+Config-as-code for the homelab: Ansible for the machines, Komodo for the apps, OpenBao for secrets (SOPS with age for the few that create it).
 
 > **Status:** a merge to `main` deploys (see [Deploys](#deploys-results-and-the-emergency-stop)). Rebuild and restore steps are added as they start working; until then they're marked pending.
 
@@ -10,11 +10,11 @@ Config-as-code for the homelab: Ansible for the machines, Komodo for the apps, S
 |---|---|
 | `ansible/` | The Proxmox host, the containers, the OS inside each one, and the three apps that aren't in Docker (GitLab, Jellyfin, Nextcloud). Runs from your Mac. |
 | `komodo/` | Komodo's own settings: servers, the resource sync, the 5-minute deploy job. |
-| `opnsense/` | The router's aliases, Unbound host overrides, WireGuard and Monit, as encrypted state applied through its API. You run it from your Mac on the LAN; a merge applies nothing. See `opnsense/README.md`. |
+| `opnsense/` | The router's aliases, Unbound host overrides and their aliases, Unbound query forwards and DNS over TLS, WireGuard, Monit, dnsmasq DHCP (ranges, options, general settings), NAT (port forwards, outbound rules) and firewall filter rules, as encrypted state applied through its API. You run it from your Mac on the LAN; a merge applies nothing. See `opnsense/README.md`. |
 | `cloudflare/` | The Cloudflare zone: DNS, the geoblock rule, the tunnel and Access. Terraform Cloud plans it after a merge that touches it; you confirm the apply there. |
-| `stacks/<project>/` | One folder per Compose project as it runs today: `compose.yaml`, `komodo.toml`, and `secrets.sops.env` where it has secrets. Flat, not grouped by machine. |
+| `stacks/<project>/` | One folder per Compose project as it runs today: `compose.yaml`, `komodo.toml`, and `secrets.bao` where it has secrets. Flat, not grouped by machine. |
 
-This repo is public. Every secret in it is SOPS-encrypted; nothing secret is ever committed in plain text.
+This repo is public. Its secrets are in OpenBao, and the few in the repo are SOPS-encrypted; nothing secret is ever committed in plain text.
 
 ## Setup on a fresh clone
 
@@ -58,11 +58,22 @@ Two age keys, set in `.sops.yaml` (the first matching rule wins):
 
 **Editing a secret:** `sops <file>` opens it decrypted in your editor and encrypts it again on save. Create a new secrets file the same way, at its final path, so the right rule picks its keys.
 
-**Opaque config files:** a whole config file that names things or holds keys is committed as one encrypted value, `NAME.sops.yaml` (`tools/sops-blob new|edit`). The Komodo agent decrypts it before a deploy (`komodo-decrypt-files`) into `.decrypted/`, which the compose file bind-mounts read-only. The hook and the tests refuse the plaintext twin. Change a blob with `tools/sops-blob edit FILE.sops.yaml`, not `sops`; `tools/sops-blob new FILE.sops.yaml` reads the plaintext on stdin. The generated `files.env` carries a `BLOBS_<FOLDER>_SHA` value: put it in a label on the container that mounts the blob, so a changed blob recreates it.
+**App secrets are in OpenBao:** a stack names them in `secrets.bao`: the KV path and version on the first line, then one variable name per line. Before a deploy `komodo-fetch-env` writes `secrets.env` from exactly that version. If it can't, the deploy stops and the running service keeps its old values. A new value needs a new version in OpenBao and a PR with its number. A second file `<name>.bao` becomes `<name>.env` and reads the path `<stack>-<name>` (firefly has one). A value can't be empty: put a blank setting in `compose.yaml` as `NAME=`.
 
-**Env secrets in stacks:** before every deploy `komodo-decrypt-env` writes `secrets.env` next to the compose file, and a failed decrypt stops the deploy. The encrypted file is tracked, so a secret-only change redeploys the stack.
+**Whole config files in OpenBao:** SmokePing's two are base64 values in the `aio` entry. `stacks/aio/smokeping/cont-init/secret-files` decodes them inside the container. AdGuard's config is only a recovery copy at `home/stacks/apps/adguard`; no deploy reads it.
 
-**Env secrets from OpenBao:** a stack can name them in `secrets.bao` instead: the KV path and version on the first line, then one variable name per line. Before a deploy `komodo-fetch-env` writes `secrets.env` from exactly that version. If it can't, the deploy stops and the running service keeps its old values. A new value needs a PR with the new version number.
+**Log in to OpenBao:** needs [`just`](https://github.com/casey/just), `bao` and `jq`. Each command opens the tunnel if it is closed; it stays open in the background until `just bao-logout`.
+
+| Command | What it does |
+|---|---|
+| `just bao-login` | Asks for the owner's password and code, or shows how long the login still lasts (one hour at most). Ansible and the router tools then use it |
+| `just bao kv list -mount=kv home` | Runs any `bao` command, and logs in first if needed |
+| `just bao-ui` | Opens the web UI in your browser; you log in there, and sign out there |
+| `just bao-logout` | Revokes the command line's login and closes the tunnel |
+
+**Machine secrets and Komodo's own are in OpenBao too:** `ansible/host_vars/<host>/bao.yml` names the KV path and the variables, and Ansible reads a value when a task uses it. A new value needs no PR: change it with `bao kv patch`, then run the tag. Merges use the runner's own login, which opens only `home/ansible/shared/`. A laptop run that needs a secret needs, once, `ansible-galaxy collection install -r requirements.yml -p collections` and `hvac` in Ansible's Python, and each time `just bao-login`, and on macOS `export no_proxy='*'` (without it macOS kills Ansible's workers). If OpenBao is down, such a run stops and changes nothing.
+
+**Still in SOPS:** what creates OpenBao, and the `lab` key with some unused names in `group_vars/all`. The router's state is in OpenBao too, see `opnsense/README.md`. No stack uses `komodo-decrypt-env`, `komodo-decrypt-files` or `tools/sops-blob` any more; they stay for now so that a revert works.
 
 **Where the secrets came from:** moved from ansible-vault on 2026-09-29, with values unchanged: 58 keys, the disk key (`cryptkey_b64`, base64), AdGuard's config (encrypted) and `crypttab` (plaintext: device paths and a key-file path only). 33 keys weren't carried over: Oracle-Arm, the workstation, thanos and kubernetes groups, `mysql_db`, and values nothing uses or that belong to guests that no longer exist. App values are provisional until Phase 3 compares them with what's running.
 
@@ -83,8 +94,8 @@ The `gitlab`, `jellyfin` and `nextcloud` roles put the software and its config f
 
 The `proxy` and `base` roles put the files Caddy reads back; Komodo runs the stack (`stacks/proxy/compose.yaml` and `Dockerfile`, from its own clone), so Ansible places neither. A deploy never builds, because the image already exists: rebuilding it is a deliberate `docker compose build`. The `caddy2-filter` plugin is what injects the theme-park CSS.
 
-- **What Ansible delivers:** under `/opt/caddy/` the `conf/Caddyfile` from `stacks/proxy/`, the empty `data/` and `config/` folders, and `.env` (from `host_vars/proxy/secrets.sops.yml`, root-only). The Caddyfile holds no secret: the Cloudflare token and the ACME email come from `.env` as `{env.CF_API_TOKEN}` and `{env.ACME_EMAIL}`.
-- **Private sites:** extra sites that don't belong in a public file come from the SOPS value `proxy_private_caddy_b64`, written to `conf/private.caddy`.
+- **What Ansible delivers:** under `/opt/caddy/` the `conf/Caddyfile` from `stacks/proxy/`, the empty `data/` and `config/` folders, and `.env` (from the `proxy` entry in OpenBao, root-only). The Caddyfile holds no secret: the Cloudflare token and the ACME email come from `.env` as `{env.CF_API_TOKEN}` and `{env.ACME_EMAIL}`.
+- **Private sites:** extra sites that don't belong in a public file come from the secret `proxy_private_caddy_b64`, written to `conf/private.caddy`.
 - **First start (one-off, ad hoc, before Komodo owns it):** from a clone of the repo, `cd stacks/proxy && docker compose -p proxy up -d --build` (the compose file's `.env` is `/opt/caddy/.env`, an absolute path). It builds the pinned Caddy 2.8.4 with the Cloudflare DNS and caddy2-filter plugins. With an empty `data/` Caddy asks Let's Encrypt for a new `*.ahlooii.com` wildcard by DNS-01, which takes one to three minutes.
 - **Changing the Caddyfile:** run `--tags proxy`; the handler reloads Caddy in the running container. A changed `.env` (a new token) needs a Komodo redeploy of `proxy` (or `up -d` from its clone): an env file is read only when the container is created.
 - **Secrets:** the two keys in `.env` are `CF_API_TOKEN` and `ACME_EMAIL`. Caddy's certificate and ACME account (`/opt/caddy/data`) are not in the repo; they are re-issued on their own.
@@ -154,7 +165,7 @@ Switching back on applies everything merged in the meantime, so check `main` fir
 
 - **Users and keys:** `base` manages no users and no SSH keys beyond Ansible's login keys. One-off fixes run as ad-hoc commands.
 - **Proxmox dumps:** `__backup.changelog` lives in the dump folder on purpose, so restic backs it up with the dumps.
-- **Samba:** a rebuild doesn't restore the shared data. `samba_smbpasswd` (SOPS) holds one `pdbedit -L -w` line per user.
+- **Samba:** a rebuild doesn't restore the shared data. `samba_smbpasswd` (OpenBao) holds one `pdbedit -L -w` line per user.
 - **Tailscale:** the role doesn't manage a node's identity; that comes back only from a CT dump.
 - **GitLab runner:** the `gitlab` role doesn't manage the runner container.
 - **AdGuard** writes its own config on the machine. That live copy isn't in this repo, so a repo change doesn't reach it.

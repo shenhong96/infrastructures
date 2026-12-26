@@ -1,0 +1,13 @@
+- name: Read the monitoring server's firewall file
+  ansible.builtin.slurp:
+    src: /etc/pve/firewall/122.fw
+  register: proxmox_host_monitoring_fw
+  failed_when: false
+
+- name: Prometheus and Loki answer only the machines that send to them
+  ansible.builtin.command:
+    cmd: tee /etc/pve/firewall/122.fw
+    stdin: "{{ lookup('ansible.builtin.file', '122.fw') }}"
+    stdin_add_newline: true
+  when: (proxmox_host_monitoring_fw.content | default('') | b64decode | trim) != lookup('ansible.builtin.file', '122.fw') | trim
+  changed_when: true

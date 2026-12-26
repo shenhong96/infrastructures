@@ -1,0 +1,44 @@
+{
+  "area": "unbound_forwards",
+  "dots": [
+    {
+      "domain": "",
+      "enabled": true,
+      "port": 853,
+      "target": "203.0.113.1",
+      "verify": "dns.example.com"
+    },
+    {
+      "domain": "",
+      "enabled": true,
+      "port": 853,
+      "target": "203.0.113.2",
+      "verify": ""
+    },
+    {
+      "domain": "example.com",
+      "enabled": false,
+      "port": 853,
+      "target": "2001:db8::53",
+      "verify": "192.0.2.99"
+    }
+  ],
+  "forwards": [
+    {
+      "description": "Reverse zone",
+      "domain": "2.0.192.in-addr.arpa",
+      "enabled": true,
+      "forward_tcp": false,
+      "port": 53,
+      "target": "192.0.2.53"
+    },
+    {
+      "description": "",
+      "domain": "test",
+      "enabled": false,
+      "forward_tcp": true,
+      "port": 5353,
+      "target": "198.51.100.53"
+    }
+  ]
+}

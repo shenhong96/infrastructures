@@ -1,0 +1,2 @@
+bao_path: home/ansible/owner/diag
+diag_keys: "{{ bao_secrets.diag_keys }}"

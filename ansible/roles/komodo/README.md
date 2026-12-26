@@ -13,7 +13,7 @@ The real control is structural: the main sync never reads `komodo/procedures.tom
 
 ## Service user keys
 
-- **`metrics`:** you make its API key by hand in Komodo (Settings, Users). It goes into the monitoring machine's SOPS secrets as a `secret_files_b64` entry for the exporter's `key.json`, readable only by the exporter. Give the user no log, inspect or terminal rights.
+- **`metrics`:** you make its API key by hand in Komodo (Settings, Users). It goes into the monitoring machine's OpenBao entry as a `secret_files_b64` entry for the exporter's `key.json`, readable only by the exporter. Give the user no log, inspect or terminal rights.
 - **`reporter`:** its key lives only on `control`, never in SOPS. If it's lost, a run with `--tags komodo,control` replaces it.
 
 ## Agents (`periphery` role)

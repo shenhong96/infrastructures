@@ -13,6 +13,7 @@ services:
       - 8790:8080
     environment:
       DATA_DIR: /home/node
+      GYMLOG_TOKEN: ${GYMLOG_TOKEN}
     volumes:
       - ./server:/app/server:ro
       - ./web:/app/web:ro

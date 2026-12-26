@@ -12,8 +12,11 @@ branch = "main"
 git_provider = "github.com"
 run_directory = "stacks/firefly"
 file_paths = ["compose.yaml"]
-pre_deploy.command = "/usr/local/sbin/komodo-decrypt-env secrets.sops.env app.sops.env"
-config_files = [{ path = "secrets.sops.env", requires = "Redeploy" }, { path = "app.sops.env", requires = "Redeploy" }]
+pre_deploy.command = '''
+/usr/local/sbin/komodo-fetch-env app.bao
+/usr/local/sbin/komodo-fetch-env secrets.bao
+'''
+config_files = [{ path = "secrets.bao", requires = "Redeploy" }, { path = "app.bao", requires = "Redeploy" }]
 additional_env_files = [{ path = "secrets.env", track = false }]
 # `docker compose config` output is stored in Core: keep the secret values out of it.
 compose_cmd_wrapper = "set -o pipefail; [[COMPOSE_COMMAND]] | /usr/local/sbin/komodo-redact-config secrets.env app.env"

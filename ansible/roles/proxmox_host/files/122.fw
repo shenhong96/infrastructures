@@ -1,0 +1,18 @@
+[OPTIONS]
+
+enable: 1
+policy_in: ACCEPT
+policy_out: ACCEPT
+
+[RULES]
+
+IN ACCEPT -source 192.168.9.151 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.152 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.153 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.154 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.155 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.156 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.157 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.159 -p tcp -dport 3100,9090 -log nolog
+IN ACCEPT -source 192.168.9.161 -p tcp -dport 3100,9090 -log nolog
+IN DROP -p tcp -dport 3100,9090 -log nolog

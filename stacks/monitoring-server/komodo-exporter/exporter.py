@@ -43,6 +43,7 @@ STAGES = GIT_STAGES | {
 REASONS = [(reason, re.compile(pattern, re.I | re.M)) for reason, pattern in (
     ('decrypt_failed', r'komodo-decrypt-(env|files): (cannot decrypt|the lab key is missing)'
                        r'|failed to get the data key'),
+    ('secret_fetch_failed', r'^komodo-fetch-env: '),
     ('bind_source_missing', r"bind source path does not exist|env file \S+ not found|couldn't find env file"),
     ('image_pull', r'manifest unknown|manifest for \S+ not found|pull access denied|failed to resolve reference'
                    r'|error pulling image|toomanyrequests'),

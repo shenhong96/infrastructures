@@ -24,11 +24,10 @@ The consumer is reloaded only when the certificate changed; a failed reload is t
 Needs: the root ceremony done, step-ca running, and the `host-monitoring` stack deployed with port 9443's files.
 
 1. Commit the root certificate as `ansible/roles/pki_identity/files/root_ca.crt`.
-2. Make the key pair (`docs/pki.md`, "Making one") for the provisioner `gateway`. The public half goes into `pki_server_provisioners`; run `--tags pki`. The private half goes, as one line of JSON, into `ansible/host_vars/proxmox/secrets.sops.yml`:
+2. Make the key pair (`docs/pki.md`, "Making one") for the provisioner `gateway`. The public half goes into `pki_server_provisioners`; run `--tags pki`. The private half goes into OpenBao (`just bao-login` first), then delete the file. The patch keeps the entry's other names and keys:
 
-   ```yaml
-   pki_identity_jwks:
-     gateway: '{"kty":"EC", ...}'
+   ```sh
+   jq '{pki_identity_jwks: {"gateway": tojson}}' gateway.key.json | bao kv patch -mount=kv home/ansible/owner/proxmox -
    ```
 
 3. Add to `ansible/host_vars/proxmox/main.yml`:

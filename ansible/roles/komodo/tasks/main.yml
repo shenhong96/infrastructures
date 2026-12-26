@@ -15,9 +15,9 @@
     - {path: "{{ komodo_dir }}/mongo/configdb", mode: "0750", owner: "999"}
     - {path: "{{ komodo_backup_dir }}", mode: "0700"}
 
-- name: Secrets from SOPS
+- name: Secrets from OpenBao
   ansible.builtin.set_fact:
-    komodo_secrets: "{{ lookup('community.sops.sops', komodo_secrets_file, input_type='dotenv', output_type='json') | from_json }}"
+    komodo_secrets: "{{ bao_secrets }}"
   no_log: true
 
 - name: Secret files

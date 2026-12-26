@@ -1,0 +1,2 @@
+bao_path: home/ansible/shared/fileserver
+samba_smbpasswd: "{{ bao_secrets.samba_smbpasswd }}"

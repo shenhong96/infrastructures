@@ -1,0 +1,166 @@
+---
+- name: dnsmasq | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: dnsmasq
+
+- name: dnsmasq | DHCP ranges
+  oxlorg.opnsense.dnsmasq_range:
+    firewall: "{{ opnsense_firewall }}"
+    description: "{{ item.description }}"
+    interface: "{{ item.interface }}"
+    set_tag: "{{ item.set_tag }}"
+    start_addr: "{{ item.start_addr }}"
+    end_addr: "{{ item.end_addr }}"
+    subnet_mask: "{{ item.subnet_mask }}"
+    constructor: "{{ item.constructor }}"
+    mode: "{{ item.mode }}"
+    prefix_len: "{{ omit if item.prefix_len is none else item.prefix_len }}"
+    lease_time: "{{ item.lease_time }}"
+    domain_type: "{{ item.domain_type }}"
+    domain: "{{ item.domain }}"
+    sync: "{{ item.sync }}"
+    ra_mode: "{{ item.ra_mode }}"
+    ra_priority: "{{ item.ra_priority }}"
+    ra_mtu: "{{ item.ra_mtu }}"
+    ra_interval: "{{ omit if item.ra_interval is none else item.ra_interval }}"
+    ra_router_lifetime: "{{ omit if item.ra_router_lifetime is none else item.ra_router_lifetime }}"
+    reload: false
+  loop: "{{ opnsense_desired.ranges }}"
+  register: opnsense_dnsmasq_ranges
+  loop_control:
+    break_when: opnsense_dnsmasq_ranges.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: dnsmasq | DHCP ranges went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_dnsmasq_ranges.results | default([opnsense_dnsmasq_ranges])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      ranges failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: dnsmasq | DHCP options
+  oxlorg.opnsense.dnsmasq_option:
+    firewall: "{{ opnsense_firewall }}"
+    description: "{{ item.description }}"
+    type: "{{ item.type }}"
+    option: "{{ item.option }}"
+    option6: "{{ item.option6 }}"
+    interface: "{{ item.interface }}"
+    tag: "{{ item.tag }}"
+    set_tag: "{{ item.set_tag }}"
+    value: "{{ item.value }}"
+    force: "{{ item.force }}"
+    match_fields: [description]
+    reload: false
+  loop: "{{ opnsense_desired.options }}"
+  register: opnsense_dnsmasq_options
+  loop_control:
+    break_when: opnsense_dnsmasq_options.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: dnsmasq | DHCP options went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_dnsmasq_options.results | default([opnsense_dnsmasq_options])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      options failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: dnsmasq | general settings (every field the module sends)
+  oxlorg.opnsense.dnsmasq_general:
+    firewall: "{{ opnsense_firewall }}"
+    enabled: "{{ opnsense_desired.general.enabled }}"
+    interfaces: "{{ opnsense_desired.general.interfaces }}"
+    strictbind: "{{ opnsense_desired.general.strictbind }}"
+    port: "{{ opnsense_desired.general.port }}"
+    dnssec: "{{ opnsense_desired.general.dnssec }}"
+    resolve_etc_hosts: "{{ opnsense_desired.general.resolve_etc_hosts }}"
+    log_queries: "{{ opnsense_desired.general.log_queries }}"
+    dns_forward_max: "{{ opnsense_desired.general.dns_forward_max }}"
+    cache_size: "{{ opnsense_desired.general.cache_size }}"
+    local_ttl: "{{ opnsense_desired.general.local_ttl }}"
+    ident: "{{ opnsense_desired.general.ident }}"
+    strict_order: "{{ opnsense_desired.general.strict_order }}"
+    domain_needed: "{{ opnsense_desired.general.domain_needed }}"
+    resolv_system: "{{ opnsense_desired.general.resolv_system }}"
+    forward_private_reverse: "{{ opnsense_desired.general.forward_private_reverse }}"
+    add_mac: "{{ opnsense_desired.general.add_mac }}"
+    add_subnet: "{{ opnsense_desired.general.add_subnet }}"
+    dhcp_disable_interfaces: "{{ opnsense_desired.general.dhcp_disable_interfaces }}"
+    dhcp_fqdn: "{{ opnsense_desired.general.dhcp_fqdn }}"
+    dhcp_domain: "{{ opnsense_desired.general.dhcp_domain }}"
+    dhcp_local: "{{ opnsense_desired.general.dhcp_local }}"
+    dhcp_lease_max: "{{ opnsense_desired.general.dhcp_lease_max }}"
+    dhcp_authoritative: "{{ opnsense_desired.general.dhcp_authoritative }}"
+    dhcp_reply_delay: "{{ opnsense_desired.general.dhcp_reply_delay }}"
+    dhcp_default_fw_rules: "{{ opnsense_desired.general.dhcp_default_fw_rules }}"
+    dhcp_enable_ra: "{{ opnsense_desired.general.dhcp_enable_ra }}"
+    dhcp_hasync: "{{ opnsense_desired.general.dhcp_hasync }}"
+    regdhcp: "{{ opnsense_desired.general.regdhcp }}"
+    regdhcpdomain: "{{ opnsense_desired.general.regdhcpdomain }}"
+    regdhcpstatic: "{{ opnsense_desired.general.regdhcpstatic }}"
+    dhcpfirst: "{{ opnsense_desired.general.dhcpfirst }}"
+    reload: false
+  register: opnsense_dnsmasq_general
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: dnsmasq | general settings went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_dnsmasq_general.results | default([opnsense_dnsmasq_general])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      general failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: dnsmasq | reload once (this also reloads the firewall rules)
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: dnsmasq
+    controller: service
+    command: reconfigure
+    action: post
+  when: >-
+    (opnsense_dnsmasq_ranges is changed
+    or opnsense_dnsmasq_options is changed
+    or opnsense_dnsmasq_general is changed
+    or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: dnsmasq | reload once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: dnsmasq | names that changed
+  ansible.builtin.set_fact:
+    opnsense_changed: >-
+      {{ (((opnsense_dnsmasq_ranges.results | default([])) | selectattr('changed') | map(attribute='item.description') | list))
+      + (((opnsense_dnsmasq_options.results | default([])) | selectattr('changed') | map(attribute='item.description') | list))
+      + (['general settings'] if opnsense_dnsmasq_general is changed else []) }}
+  no_log: true
+
+- name: dnsmasq | what changed (descriptions only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"

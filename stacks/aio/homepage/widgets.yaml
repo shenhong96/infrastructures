@@ -8,25 +8,39 @@
     text: "Welcome back 👾"
 
 - datetime:
-    text_size: xl
+    text_size: 4xl
     format:
-      dateStyle: long
       timeStyle: short
       hourCycle: h23
 
+- datetime:
+    text_size: sm
+    format:
+      weekday: long
+      day: numeric
+      month: long
+
 - resources:
     cpu: true
+    expanded: true
+    label: Processor
+
+- resources:
     memory: true
+    expanded: true
+    label: Memory
+
+- resources:
     disk: /
     expanded: true
-    label: root
+    label: System disk
 
 - resources:
     disk: /mnt/appdata
     expanded: true
-    label: storage (54TB)
+    label: Storage
 
 - resources:
     disk: /mnt/ssd
     expanded: true
-    label: zfs-ssd
+    label: ZFS SSD
