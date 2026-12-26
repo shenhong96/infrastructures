@@ -32,9 +32,12 @@ scrutiny-collector = [
   "devices: /dev/nvme0", "devices: /dev/nvme1", "devices: /dev/nvme2",
   "network_mode is not allowed", "network_mode: host",
 ]
-# AppArmor 4 blocks nginx's worker socketpair; /run/diag-wake is the read-only socket to diag.
+# AppArmor 4 blocks nginx's worker socketpair; /run/diag-wake is the read-only socket to diag;
+# the two /etc/pki-identity folders hold only its own certificates and keys, read-only.
 hermes-homelab-gateway = [
-  "security_opt: apparmor=unconfined", "mount: /run/diag-wake", "network_mode is not allowed", "network_mode: host",
+  "security_opt: apparmor=unconfined", "mount: /run/diag-wake", "mount: /etc/pki-identity/gateway",
+  "mount: /etc/pki-identity/gateway-client",
+  "network_mode is not allowed", "network_mode: host",
 ]
 node-exporter = ["mount: /proc", "mount: /sys", "mount: /", "network_mode is not allowed", "network_mode: host"]
 # The guests' CPU counters, read-only: the only place they are exact (lxcfs shows a guest the host's).
@@ -63,6 +66,11 @@ alloy = [
   "mount: /var/run/docker.sock", "mount: /run/containerd/containerd.sock",
   "mount: /var/lib/docker",
 ]
+
+# The entrypoint picks the plain or the mTLS receiver. Each folder holds only that service's own certificate and key.
+[compose."stacks/monitoring-server/compose.yaml"]
+alertmanager = ["entrypoint is not allowed", "mount: /etc/pki-identity/alertmanager"]
+prometheus-mtls = ["mount: /etc/pki-identity/prometheus"]
 
 # Nextcloud is a privileged LXC, so docker-default AppArmor applies and blocks docker.sock.
 [compose."stacks/monitoring/hosts/nextcloud.yaml"]
