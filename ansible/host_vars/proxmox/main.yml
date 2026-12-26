@@ -1,5 +1,11 @@
 proxmox_host_ca_yubikey_product: "0406" # empty takes the CA's key away from CT 123
 
+pki_identity_list: # roles/pki_identity/README.md
+  - name: gateway
+    cn: gateway.mtls.home.arpa
+    reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
+    check: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh check
+
 host_packages:
   - vim
   - libgl1
