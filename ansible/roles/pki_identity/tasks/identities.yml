@@ -1,0 +1,136 @@
+- name: The root certificate is in the repo
+  ansible.builtin.assert:
+    that: pki_identity_root is file
+    fail_msg: >-
+      {{ pki_identity_root }} does not exist. Do the root ceremony (docs/pki.md) and commit
+      root_ca.crt there, or empty pki_identity_list.
+    quiet: true
+
+- name: Every identity has its provisioner key
+  ansible.builtin.assert:
+    that: pki_identity_jwks[item.name] | default('') | length > 0
+    fail_msg: pki_identity_jwks.{{ item.name }} is missing from this host's entry in OpenBao (bao_path in its bao.yml)
+    quiet: true
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Step-cli downloaded (sha256 pinned)
+  ansible.builtin.get_url:
+    url: "{{ pki_identity_step_cli_url }}"
+    dest: /var/cache/apt/archives/{{ pki_identity_step_cli_url | basename }}
+    checksum: sha256:{{ pki_identity_step_cli_sha256 }}
+    mode: "0644"
+
+- name: Step-cli installed
+  ansible.builtin.apt:
+    deb: /var/cache/apt/archives/{{ pki_identity_step_cli_url | basename }}
+  when: not ansible_check_mode # nothing downloaded in --check
+
+- name: Folder
+  ansible.builtin.file:
+    path: /etc/pki-identity
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# A consumer mounts or reads this folder, so nothing but its own certificate, key and root goes in.
+- name: Consumer folders
+  ansible.builtin.file:
+    path: /etc/pki-identity/{{ item.name }}
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Root certificate
+  ansible.builtin.copy:
+    src: "{{ pki_identity_root }}"
+    dest: /etc/pki-identity/{{ item.name }}/root_ca.crt
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: pki_identity_roots
+
+- name: A new root is reloaded with the next run below
+  ansible.builtin.file:
+    path: /etc/pki-identity/{{ item.item.name }}.reload-pending
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ pki_identity_roots.results | select('changed') }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not ansible_check_mode
+
+- name: Provisioner keys
+  ansible.builtin.copy:
+    content: "{{ pki_identity_jwks[item.name] }}"
+    dest: /etc/pki-identity/{{ item.name }}.jwk
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  diff: false
+
+- name: Identity settings
+  ansible.builtin.template:
+    src: identity.conf.j2
+    dest: /etc/pki-identity/{{ item.name }}.conf
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Issue and renew script
+  ansible.builtin.copy:
+    src: pki-identity
+    dest: /usr/local/sbin/pki-identity
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [pki-identity@.service, pki-identity@.timer]
+  register: pki_identity_units
+
+# Fails here, not an hour later, if the CA refuses or the consumer does not reload.
+- name: Certificate issued, or renewed if due
+  ansible.builtin.systemd_service:
+    name: pki-identity@{{ item.name }}.service
+    state: started
+    daemon_reload: "{{ pki_identity_units is changed }}"
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Renewal timer
+  ansible.builtin.systemd_service:
+    name: pki-identity@{{ item.name }}.timer
+    enabled: true
+    state: "{{ 'restarted' if pki_identity_units is changed else 'started' }}"
+  loop: "{{ pki_identity_list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode

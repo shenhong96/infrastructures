@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the mTLS certificate of %i every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,3 @@
+- name: Identities
+  ansible.builtin.include_tasks: identities.yml
+  when: pki_identity_list | length > 0

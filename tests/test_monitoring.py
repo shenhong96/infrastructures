@@ -130,8 +130,36 @@ class LxcCpu(unittest.TestCase):
 
 
 class ReadOnlyProxy(unittest.TestCase):
+    def conf(self):
+        return "".join((HOST / "readonly-proxy" / f).read_text() for f in ("default.conf.template", "gateway.conf"))
+
+    def test_both_listeners_serve_the_same_file_and_nothing_else(self):
+        servers = {}
+        for name in ("default.conf.template", "mtls.conf"):
+            text = (HOST / "readonly-proxy" / name).read_text()
+            body = re.search(r"^server \{\n(.*?)^\}", text, re.M | re.S).group(1)
+            servers[name] = [l.strip() for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
+        shared = "include /etc/nginx/gateway/gateway.conf;"
+        self.assertEqual(servers["default.conf.template"], ["listen 9091;", shared])
+        extra = servers["mtls.conf"]
+        self.assertEqual(extra[0], "listen 9443 ssl;")
+        self.assertEqual(extra[-2:], ["if ($caller_ok = 0) { return 403; }", shared])
+        for line in ("ssl_verify_client on;", "ssl_client_certificate /etc/nginx/pki/root_ca.crt;",
+                     "ssl_session_tickets off;", "ssl_protocols TLSv1.2 TLSv1.3;"):
+            self.assertIn(line, extra)
+        self.assertTrue(all(l.startswith("ssl_") for l in extra[1:-2]), extra)
+
+    def test_only_hermes_is_let_in_on_9443(self):
+        block = re.search(r"map \$ssl_client_s_dn \$caller_ok \{(.*?)\n\}", (HOST / "readonly-proxy/mtls.conf").read_text(), re.S).group(1)
+        self.assertEqual(block.split(), ["default", "0;", r'"~^CN=hermes\.client\.home\.arpa\z"', "1;"])
+
+    def test_no_provisioner_key_in_the_container(self):
+        """/etc/pki-identity itself holds the keys that mint; only the gateway's own folder may go in."""
+        compose = (HOST / "compose.yaml").read_text()
+        self.assertEqual(re.findall(r"^\s*-\s*(/etc/\S*:\S*)", compose, re.M), ["/etc/pki-identity/gateway:/etc/nginx/pki:ro"])
+
     def test_proxy_allows_only_get_and_the_listed_paths(self):
-        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        conf = self.conf()
         self.assertIn("if ($method_ok = 0) { return 403; }", conf)
         self.assertNotRegex(conf, r"limit_except|\bPUT\b|\bDELETE\b|\bPATCH\b")
         block = re.search(r'map "\$request_method:\$uri" \$method_ok \{(.*?)\}', conf, re.S).group(1)
@@ -149,11 +177,12 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertIn("location / { return 403; }", conf)
 
     def test_diag_logs_never_carry_the_path(self):
-        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        conf = self.conf()
         fmts = re.findall(r"log_format\s+(\w+)\s+.*?;\n", conf, re.S)
         self.assertEqual(fmts, ["json"])
         fmt = re.search(r"log_format json .*?;\n", conf, re.S).group(0)
         self.assertIn('"uri":"$log_uri"', fmt)
+        self.assertIn('"port":"$server_port"', fmt)  # shows when nobody uses 9091 any more
         self.assertIn('add_header X-Homelab-Log-Policy path-only-v1 always;', conf)
         self.assertNotRegex(fmt, r"\$(request_uri|uri|args|query_string|request)\b")
         block = re.search(r"map \$uri \$log_uri \{(.*?)\}", conf, re.S).group(1)
@@ -166,7 +195,7 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertNotRegex(conf, r"access_log\s+\S+\s+(?!json;)\w+;")
 
     def test_diag_log_names_every_diag_app(self):
-        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        conf = self.conf()
         logged = re.search(r"\(\?<a>([\w|-]+)\)", conf).group(1).split("|")
         config = (ROOT / "ansible/roles/diag/templates/config.json.j2").read_text()
         apps = re.findall(r"^\s+'([\w-]+)': \{'base':", config, re.M)
