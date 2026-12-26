@@ -1,7 +1,7 @@
 title: Homelab
 headerStyle: clean
 target: _blank
-color: indigo
+color: slate
 useEqualHeights: true
 statusStyle: dot
 disableIndexing: true
@@ -10,36 +10,40 @@ quicklaunch:
   showSearchSuggestions: true
   hideInternetSearch: false
 background:
-  blur: sm
   image: /images/mountain-clouds.gif
-  saturate: 100
-  brightness: 100
   opacity: 100
+# custom.css puts groups with five services or fewer side by side, so neighbours here share a row.
 layout:
   Network:
     style: row
-    columns: 4
+    columns: 5
   Infrastructure:
+    style: row
+    columns: 2
+  Photos:
+    style: row
+    columns: 2
+  Media:
     style: row
     columns: 4
   Torrent:
     style: row
     columns: 4
-  Media:
-    style: row
-    columns: 3
-  Photos:
-    style: row
-    columns: 3
   Monitoring:
     style: row
-    columns: 4
+    columns: 5
   DevOps:
     style: row
-    columns: 3
+    columns: 2
   Productivity:
     style: row
-    columns: 4
+    columns: 2
   Tools:
+    style: row
+    columns: 2
+  Quick Links:
+    style: row
+    columns: 2
+  External Links:
     style: row
     columns: 2

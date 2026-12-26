@@ -1,0 +1,131 @@
+{
+  "area": "dnsmasq",
+  "general": {
+    "add_mac": "",
+    "add_subnet": false,
+    "cache_size": null,
+    "dhcp_authoritative": true,
+    "dhcp_default_fw_rules": true,
+    "dhcp_disable_interfaces": [
+      "wan"
+    ],
+    "dhcp_domain": "example.lan",
+    "dhcp_enable_ra": false,
+    "dhcp_fqdn": true,
+    "dhcp_hasync": true,
+    "dhcp_lease_max": null,
+    "dhcp_local": true,
+    "dhcp_reply_delay": null,
+    "dhcpfirst": false,
+    "dns_forward_max": null,
+    "dnssec": false,
+    "domain_needed": true,
+    "enabled": true,
+    "forward_private_reverse": false,
+    "ident": false,
+    "interfaces": [
+      "lan",
+      "opt1"
+    ],
+    "local_ttl": null,
+    "log_queries": false,
+    "port": 53053,
+    "regdhcp": false,
+    "regdhcpdomain": "",
+    "regdhcpstatic": false,
+    "resolv_system": true,
+    "resolve_etc_hosts": true,
+    "strict_order": false,
+    "strictbind": false
+  },
+  "options": [
+    {
+      "description": "LAN DNS",
+      "force": false,
+      "interface": "lan",
+      "option": 6,
+      "option6": null,
+      "set_tag": "",
+      "tag": [],
+      "type": "set",
+      "value": "192.0.2.1"
+    },
+    {
+      "description": "Tagged v6 DNS",
+      "force": true,
+      "interface": "",
+      "option": null,
+      "option6": 23,
+      "set_tag": "",
+      "tag": [
+        "example-tag"
+      ],
+      "type": "set",
+      "value": "2001:db8::53"
+    }
+  ],
+  "ranges": [
+    {
+      "constructor": "",
+      "description": "IoT pool",
+      "domain": "example.lan",
+      "domain_type": "range",
+      "end_addr": "198.51.100.50",
+      "interface": "opt1",
+      "lease_time": 86400,
+      "mode": [],
+      "prefix_len": null,
+      "ra_interval": null,
+      "ra_mode": [],
+      "ra_mtu": null,
+      "ra_priority": "",
+      "ra_router_lifetime": null,
+      "set_tag": "example-guest",
+      "start_addr": "198.51.100.10",
+      "subnet_mask": "",
+      "sync": false
+    },
+    {
+      "constructor": "",
+      "description": "LAN pool",
+      "domain": "",
+      "domain_type": "range",
+      "end_addr": "192.0.2.199",
+      "interface": "lan",
+      "lease_time": 86400,
+      "mode": [],
+      "prefix_len": null,
+      "ra_interval": null,
+      "ra_mode": [],
+      "ra_mtu": null,
+      "ra_priority": "",
+      "ra_router_lifetime": null,
+      "set_tag": "",
+      "start_addr": "192.0.2.100",
+      "subnet_mask": "",
+      "sync": true
+    },
+    {
+      "constructor": "",
+      "description": "LAN v6",
+      "domain": "",
+      "domain_type": "range",
+      "end_addr": "2001:db8::1fff",
+      "interface": "lan",
+      "lease_time": 3600,
+      "mode": [],
+      "prefix_len": 64,
+      "ra_interval": 60,
+      "ra_mode": [
+        "slaac"
+      ],
+      "ra_mtu": null,
+      "ra_priority": "",
+      "ra_router_lifetime": 1200,
+      "set_tag": "",
+      "start_addr": "2001:db8::1000",
+      "subnet_mask": "",
+      "sync": true
+    }
+  ]
+}

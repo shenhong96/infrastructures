@@ -1,0 +1,104 @@
+---
+- name: rules | one rule
+  oxlorg.opnsense.rule: &rule
+    firewall: "{{ opnsense_firewall }}"
+    description: "{{ item.description }}"
+    enabled: "{{ item.enabled }}"
+    sequence: "{{ item.sequence }}"
+    action: "{{ item.action }}"
+    quick: "{{ item.quick }}"
+    interface: "{{ item.interface }}"
+    int_not: "{{ item.int_not }}"
+    direction: "{{ item.direction }}"
+    ip_protocol: "{{ item.ip_protocol }}"
+    protocol: "{{ item.protocol }}"
+    source_invert: "{{ item.source_invert }}"
+    source_net: "{{ item.source_net }}"
+    source_port: "{{ item.source_port }}"
+    destination_invert: "{{ item.destination_invert }}"
+    destination_net: "{{ item.destination_net }}"
+    destination_port: "{{ item.destination_port }}"
+    gateway: "{{ item.gateway }}"
+    replyto: "{{ item.replyto }}"
+    disable_replyto: "{{ item.disable_replyto }}"
+    log: "{{ item.log }}"
+    allow_opts: "{{ item.allow_opts }}"
+    state_type: "{{ item.state_type }}"
+    state_policy: "{{ item.state_policy }}"
+    state_timeout: "{{ omit if item.state_timeout is none else item.state_timeout }}"
+    max_states: "{{ omit if item.max_states is none else item.max_states }}"
+    max_src_nodes: "{{ omit if item.max_src_nodes is none else item.max_src_nodes }}"
+    max_src_states: "{{ omit if item.max_src_states is none else item.max_src_states }}"
+    max_src_conn: "{{ omit if item.max_src_conn is none else item.max_src_conn }}"
+    max_src_conn_rate: "{{ omit if item.max_src_conn_rate is none else item.max_src_conn_rate }}"
+    max_src_conn_rates: "{{ omit if item.max_src_conn_rates is none else item.max_src_conn_rates }}"
+    overload: "{{ omit if item.overload == '' else item.overload }}"
+    adaptive_start: "{{ omit if item.adaptive_start is none else item.adaptive_start }}"
+    adaptive_end: "{{ omit if item.adaptive_end is none else item.adaptive_end }}"
+    prio: "{{ item.prio }}"
+    set_prio: "{{ item.set_prio }}"
+    set_prio_low: "{{ item.set_prio_low }}"
+    tag: "{{ item.tag }}"
+    tagged: "{{ item.tagged }}"
+    tcp_flags: "{{ item.tcp_flags }}"
+    tcp_flags_clear: "{{ item.tcp_flags_clear }}"
+    schedule: "{{ item.schedule }}"
+    tos: "{{ item.tos }}"
+    icmp_type: "{{ item.icmp_type }}"
+    icmpv6_type: "{{ item.icmpv6_type }}"
+    categories: "{{ item.categories }}"
+    divert_to: "{{ item.divert_to }}"
+    shaper1: "{{ item.shaper1 }}"
+    shaper2: "{{ item.shaper2 }}"
+    match_fields: [description]
+    reload: false
+  register: opnsense_rule
+  when: not opnsense_reload_only and not (opnsense_rule_verify | default(false))
+  no_log: true
+  failed_when: false
+
+- name: rules | one rule went through
+  ansible.builtin.assert:
+    that: not (opnsense_rule.failed_when_suppressed_exception | default(false))
+    fail_msg: >-
+      rules failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: rules | the write took (the module again, in check mode)
+  oxlorg.opnsense.rule: *rule
+  register: opnsense_rule_written
+  when: >-
+    not opnsense_reload_only and not opnsense_dry_run
+    and (opnsense_rule is changed or opnsense_rule_verify | default(false))
+  check_mode: true
+  no_log: true
+  failed_when: false
+
+- name: rules | the write took, before the next rule is written
+  ansible.builtin.assert:
+    that: >-
+      opnsense_rule_written is skipped or opnsense_rule_verify | default(false)
+      or (opnsense_rule_written is not changed and opnsense_rule_written.failed_when_suppressed_exception is not defined)
+    fail_msg: >-
+      a write didn't take (the router answered without saving it), so nothing after it was written and the
+      firewall was not reloaded: what was saved is not loaded; check the rules in the UI, revert in System >
+      Configuration > History if needed, then re-run.
+    quiet: true
+
+- name: rules | after all the writes, the rule still matches the state
+  ansible.builtin.assert:
+    that: >-
+      not (opnsense_rule_verify | default(false)) or opnsense_rule_written is skipped
+      or opnsense_rule_written is not changed and opnsense_rule_written.failed_when_suppressed_exception is not defined
+    fail_msg: >-
+      after all the writes a managed rule doesn't match the state, so the firewall was not reloaded: what was
+      saved is not loaded; check the rules in the UI, revert in System > Configuration > History if needed, then
+      re-run.
+    quiet: true
+
+- name: rules | count the change
+  ansible.builtin.set_fact:
+    opnsense_changed: "{{ opnsense_changed + [item.description] }}"
+  when: opnsense_rule is changed
+  no_log: true

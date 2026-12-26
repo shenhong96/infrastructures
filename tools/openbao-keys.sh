@@ -26,7 +26,7 @@ ca_crt=$(openssl req -x509 -new -key <(printf '%s\n' "$ca_key") -sha256 -days 36
 csr=$(openssl req -new -key <(printf '%s\n' "$tls_key") -subj "/CN=bao-pve" -config <(printf '[req]\ndistinguished_name=dn\n[dn]\n'))
 tls_crt=$(openssl x509 -req -in <(printf '%s\n' "$csr") -CA <(printf '%s\n' "$ca_crt") -CAkey <(printf '%s\n' "$ca_key") \
   -set_serial "0x$(openssl rand -hex 16)" -sha256 -days 3650 \
-  -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:192.168.9.164,IP:127.0.0.1\n') 2>/dev/null)
+  -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectAltName=IP:192.168.9.164,IP:127.0.0.1\n') 2>/dev/null)
 
 { printf 'openbao_seal_key_b64: %s\n' "$seal"; block openbao_tls_key "$tls_key"; } | seal_in "$node" > "$new/node.yml"
 block openbao_ca_key "$ca_key" | seal_in "$ca" > "$new/ca.yml"

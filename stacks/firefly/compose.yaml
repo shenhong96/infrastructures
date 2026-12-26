@@ -8,6 +8,32 @@ services:
       - /opt/firefly/firefly_iii_upload:/var/www/html/storage/upload
       - /opt/firefly/logs:/var/www/html/storage/logs
     env_file: app.env
+    environment: # blank on purpose; app.bao holds the rest
+      - PAPERTRAIL_HOST=
+      - PAPERTRAIL_PORT=
+      - DB_SOCKET=
+      - MYSQL_SSL_CA=
+      - MYSQL_SSL_CERT=
+      - MYSQL_SSL_KEY=
+      - MYSQL_SSL_CIPHER=
+      - REDIS_PATH=
+      - REDIS_USERNAME=
+      - REDIS_PASSWORD=
+      - COOKIE_DOMAIN=
+      - MAILGUN_DOMAIN=
+      - MAILGUN_SECRET=
+      - MANDRILL_SECRET=
+      - SPARKPOST_SECRET=
+      - CUSTOM_LOGOUT_URL=
+      - TRACKER_SITE_ID=
+      - TRACKER_URL=
+      - STATIC_CRON_TOKEN=
+      - PUSHER_KEY=
+      - IPINFO_TOKEN=
+      - PUSHER_SECRET=
+      - PUSHER_ID=
+      - DEMO_USERNAME=
+      - DEMO_PASSWORD=
     ports:
       - 8096:8080
     depends_on:

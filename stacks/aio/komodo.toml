@@ -12,14 +12,9 @@ branch = "main"
 git_provider = "github.com"
 run_directory = "stacks/aio"
 file_paths = ["compose.yaml"]
-# -m 0644 is safe only because .decrypted/ is a root-only folder.
-pre_deploy.command = '''
-/usr/local/sbin/komodo-decrypt-env secrets.sops.env
-/usr/local/sbin/komodo-decrypt-files -m 0644 \
-  smokeping/Targets.sops.yaml smokeping/ssmtp.conf.sops.yaml
-'''
+pre_deploy.command = "/usr/local/sbin/komodo-fetch-env secrets.bao"
 config_files = [
-  { path = "secrets.sops.env", requires = "Redeploy" },
+  { path = "secrets.bao", requires = "Redeploy" },
   { path = "homepage/bookmarks.yaml", services = ["homepage"], requires = "Restart" },
   { path = "homepage/docker.yaml", services = ["homepage"], requires = "Restart" },
   { path = "homepage/proxmox.yaml", services = ["homepage"], requires = "Restart" },
@@ -29,8 +24,7 @@ config_files = [
   { path = "homepage/custom.css", services = ["homepage"], requires = "Restart" },
   { path = "homepage/custom.js", services = ["homepage"], requires = "Restart" },
   { path = "homepage/kubernetes.yaml", services = ["homepage"], requires = "Restart" },
-  { path = "smokeping/Targets.sops.yaml", services = ["smokeping"], requires = "Redeploy" },
-  { path = "smokeping/ssmtp.conf.sops.yaml", services = ["smokeping"], requires = "Redeploy" },
+  { path = "smokeping/cont-init/secret-files", services = ["smokeping"], requires = "Restart" },
   { path = "smokeping/General", services = ["smokeping"], requires = "Restart" },
   { path = "smokeping/Alerts", services = ["smokeping"], requires = "Restart" },
   { path = "smokeping/Probes", services = ["smokeping"], requires = "Restart" },
@@ -41,7 +35,6 @@ config_files = [
 ]
 additional_env_files = [
   { path = "secrets.env", track = false },
-  { path = "files.env", track = false },
 ]
 # `docker compose config` output is stored in Core: keep the secret values out of it.
 compose_cmd_wrapper = "set -o pipefail; [[COMPOSE_COMMAND]] | /usr/local/sbin/komodo-redact-config secrets.env"

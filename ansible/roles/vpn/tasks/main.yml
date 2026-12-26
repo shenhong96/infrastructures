@@ -20,7 +20,7 @@
     group: root
     mode: "0600"
 
-# The client and script names are private (public repo): keep them in secrets.sops.yml.
+# The client and script names are private (public repo): keep them in OpenBao.
 - name: Handoff script
   ansible.builtin.copy:
     src: qbit-handoff.sh
@@ -49,7 +49,7 @@
   no_log: true
   diff: false
 
-# The API's sites, bind, port and allowed client are private: they belong in secrets.sops.yml.
+# The API's sites, bind, port and allowed client are private: they belong in OpenBao.
 - name: Episode coverage folder
   ansible.builtin.file:
     path: /root/coverage

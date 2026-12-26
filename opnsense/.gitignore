@@ -1,3 +1,2 @@
 collections/
-state/*
-!state/*.sops.yaml
+state/

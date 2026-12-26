@@ -18,3 +18,6 @@ role() { # name, address
 role snapshot 192.168.9.152/32
 role stacks-apps 192.168.9.151/32
 role stacks-nextcloud 192.168.9.157/32
+# The ARM arrives as the router's address.
+role oracle-arm 192.168.9.2/32
+role semaphore 192.168.9.161/32

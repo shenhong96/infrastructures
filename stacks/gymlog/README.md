@@ -15,7 +15,7 @@ Open the site in Safari on the iPhone, tap Share, then Add to Home Screen, and u
 POST the day files to the API; each is kept only if it is newer than the server's copy:
 
 ```sh
-jq -s '{docs: .}' path/to/days/*.json | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- https://<site>/api/sessions
+jq -s '{docs: .}' path/to/days/*.json | curl -sS -X POST -H "Authorization: Bearer $GYMLOG_TOKEN" -H 'Content-Type: application/json' --data-binary @- https://<site>/api/sessions
 ```
 
 A written log can also be pasted in the app: History, the ⋯ menu, Import a written log.
@@ -23,7 +23,7 @@ A written log can also be pasted in the app: History, the ⋯ menu, Import a wri
 ## Sync
 
 - `GET /api/sessions?since=<ms>` returns the days changed since then. `POST /api/sessions` with `{"docs": [...]}` stores each day unless the server has a newer edit, and sends that copy back.
-- Set `GYMLOG_TOKEN` to require a sync key, then enter it once in the app's Settings.
+- The API needs a sync key: `GYMLOG_TOKEN`, in OpenBao (`secrets.bao`). Enter it once in the app's Settings on each device.
 - The phone's clock stamps each edit, so keep phones on automatic time.
 - Back up with the `gymlog-data` volume, or copy everything as text from History.
 

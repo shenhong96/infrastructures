@@ -7,9 +7,9 @@
     fail_msg: 'Pass the stacks as JSON: -e ''{"komodo_deploy": ["canary-nextcloud"]}'''
     quiet: true
 
-- name: Secrets from SOPS (only when this isn't part of a full role run)
+- name: Secrets from OpenBao (only when this isn't part of a full role run)
   ansible.builtin.set_fact:
-    komodo_secrets: "{{ lookup('community.sops.sops', komodo_secrets_file, input_type='dotenv', output_type='json') | from_json }}"
+    komodo_secrets: "{{ bao_secrets }}"
   no_log: true
   when: komodo_secrets is not defined
 
