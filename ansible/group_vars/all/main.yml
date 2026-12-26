@@ -9,3 +9,11 @@ komodo_sync: true
 # Replace the Core key every agent trusts. Only after Core's keys were really lost.
 komodo_replace_core_key: false
 komodo_core_ip: "{{ hostvars[groups.komodo[0]].pct.net0 | regex_search('ip=([0-9.]+)/', '\\1') | first }}"
+
+# A host's secrets, read when a task uses one. host_vars/<host>/bao.yml has the path and the names.
+# On the Mac: your `bao login` and the tunnel. The runner on control has its own login.
+bao_secret_id_file: "{{ lookup('env', 'BAO_SECRET_ID_FILE') }}"
+bao_secrets: >-
+  {{ lookup('community.hashi_vault.vault_kv2_get', bao_path, engine_mount_point='kv',
+            ca_cert=playbook_dir ~ '/roles/openbao/files/ca.crt',
+            secret_id=lookup('file', bao_secret_id_file) if bao_secret_id_file else '').secret }}

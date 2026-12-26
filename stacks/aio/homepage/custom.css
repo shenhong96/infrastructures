@@ -1,29 +1,202 @@
+/* ---- Colours: dark is the default look, light follows the footer toggle ---- */
+:root {
+  --hl-ink: 238 242 246;
+  --hl-surface: rgb(255 255 255 / 0.86);
+  --hl-surface-hover: #fff;
+  --hl-line: rgb(22 32 46 / 0.12);
+  --hl-text: #16202e;
+  --hl-muted: #4a5768;
+  --hl-accent: #1d6f9c;
+  --hl-down: #be123c;
+  --hl-warn: #b45309;
+  /* Logos need an edge: white ones (Qui) on light tiles, black ones (GitHub, Jackett) on dark. */
+  --hl-icon-edge: rgb(22 32 46 / 0.35);
+}
+:root.dark {
+  --hl-ink: 13 19 32;
+  --hl-surface: rgb(29 39 57 / 0.82);
+  --hl-surface-hover: rgb(41 54 77 / 0.94);
+  --hl-line: rgb(255 255 255 / 0.08);
+  --hl-text: #eef2f8;
+  --hl-muted: #a9b5c7;
+  --hl-accent: #8cc7e8;
+  --hl-down: #fb7185;
+  --hl-warn: #fbbf24;
+  --hl-icon-edge: rgb(255 255 255 / 0.55);
+}
+
+/* The wallpaper shows at the top and sinks into the page colour, so text stays readable on any image. */
+#page_wrapper {
+  background: linear-gradient(rgb(var(--hl-ink) / 0.62), rgb(var(--hl-ink) / 0.86) 70vh);
+}
 /* The page container is h-full (one screen), which would cut scrolling short;
    let it grow so #inner_wrapper becomes the scroller. */
 #inner_wrapper > .container {
   height: auto;
 }
-/* gethomepage hard-splits widgets: search + datetime render inside
-   #information-widgets-right, always AFTER greeting/resources, so the search
-   bar wraps to the 2nd row. Force that group onto its own leading line so
-   search leads the page (id selectors beat sm:basis-auto/md:justify-end). */
-#widgets-wrap > #information-widgets-right {
-  order: -1;
-  flex-basis: 100%;
-  justify-content: space-between;
-  /* Placeholder: keeps this line's height while the search is lifted out of
-     flow by html.hl-stuck, so nothing below jumps. Value measured at rest. */
-  min-height: var(--hl-row-h, auto);
+#inner_wrapper :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--hl-accent);
+  outline-offset: 2px;
 }
-/* ONLY the search bar stays pinned while scrolling. custom.js measures the
-   search widget's resting geometry into CSS vars on <html>; once the row
-   would naturally scroll past the top it adds html.hl-stuck and the search
-   is lifted into this fixed position. Handoff is continuous: custom.js sets
-   the threshold from the search form's own resting top, so at the flip its
-   natural top equals the pinned top: 0. The old sticky+blur rule on
-   #information-widgets is gone ON PURPOSE: backdrop-filter/filter/transform
-   on an ancestor would re-anchor position:fixed to that ancestor instead of
-   the (stationary) viewport. */
+
+/* ---- Header: greeting and date, search, clock, then one strip of gauges ---- */
+#information-widgets {
+  margin: 1.5rem 2rem 0;
+}
+#widgets-wrap {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  /* Fixed minimums keep this height while html.hl-stuck lifts the search out of flow. */
+  grid-template-rows: repeat(2, minmax(2rem, auto)) auto;
+  column-gap: 0;
+}
+#information-widgets-right {
+  display: contents;
+}
+#widgets-wrap > .information-widget-greeting {
+  grid-area: 1 / 1 / 2 / 4;
+  align-self: end;
+}
+.information-widget-greeting span {
+  margin: 0;
+  color: var(--hl-text);
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.information-widget-search {
+  grid-area: 1 / 4 / 3 / 9;
+  align-self: center;
+}
+.information-widget-datetime {
+  grid-area: 1 / 9 / 3 / 11;
+}
+.information-widget-datetime span {
+  color: var(--hl-text);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+/* The second datetime widget is the date. */
+.information-widget-datetime ~ .information-widget-datetime {
+  grid-area: 2 / 1 / 3 / 4;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.information-widget-datetime ~ .information-widget-datetime span {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+.information-widget-search > div {
+  height: 2.75rem;
+  margin: 0.625rem 0;
+}
+.information-widget-search input {
+  padding: 0 3.25rem 0 1rem;
+  border: 1px solid var(--hl-line);
+  border-radius: 0.75rem;
+  background: var(--hl-surface);
+  color: var(--hl-text);
+  font-size: 0.9375rem;
+}
+.information-widget-search input::placeholder {
+  color: var(--hl-muted);
+}
+.information-widget-search input:focus {
+  border-color: var(--hl-accent);
+  box-shadow: 0 0 0 1px var(--hl-accent);
+}
+.information-widget-search .relative.text-left {
+  position: static;
+}
+.information-widget-search button {
+  inset: 0 0 0 auto;
+  padding: 0 1rem;
+  background: none;
+}
+.information-widget-search button svg {
+  color: var(--hl-muted);
+}
+
+/* Each resources widget is one gauge; together they read as a single strip. */
+#widgets-wrap > :has(> * .information-widget-resource) {
+  /* Explicit row: auto-placement would move gauges into the slot the pinned search leaves. */
+  grid-row: 3;
+  grid-column: span 2;
+  align-self: stretch;
+  margin-top: 1rem;
+  padding: 0.75rem 1rem 0.875rem;
+  border: 1px solid var(--hl-line);
+  border-left-width: 0;
+  background: var(--hl-surface);
+}
+#widgets-wrap > .information-widget-greeting + * {
+  border-left-width: 1px;
+  border-radius: 0.75rem 0 0 0.75rem;
+}
+#widgets-wrap > :nth-last-child(2) {
+  border-radius: 0 0.75rem 0.75rem 0;
+}
+#widgets-wrap > :has(> * .information-widget-resource) > :first-child {
+  align-self: stretch;
+}
+#widgets-wrap .information-widget-resource {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+#widgets-wrap .resource-icon {
+  display: none;
+}
+#widgets-wrap .information-widget-resource > div {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+#widgets-wrap .information-widget-resource > div > div:not(.resource-usage) {
+  justify-content: flex-start;
+  gap: 0.3em;
+  color: var(--hl-muted);
+  white-space: nowrap;
+}
+#widgets-wrap .information-widget-resource > div > div:not(.resource-usage) > div {
+  padding: 0;
+}
+#widgets-wrap .information-widget-resource > div > div:first-child {
+  color: var(--hl-text);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+/* The label comes after the values in the markup; show it as the gauge's title. */
+#widgets-wrap > :has(> * .information-widget-resource) > .ml-6 {
+  order: -1;
+  margin: 0;
+  padding: 0 0 0.125rem;
+  color: var(--hl-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: left;
+}
+#widgets-wrap .resource-usage {
+  height: 4px;
+  margin-top: 0.5rem;
+  background: var(--hl-line);
+}
+#widgets-wrap .resource-usage > div {
+  height: 100%;
+  background: var(--hl-accent);
+}
+
+/* ONLY the search bar stays pinned while scrolling. custom.js measures its
+   resting place into CSS vars on <html> and adds html.hl-stuck once it would
+   scroll past the top. No filter, backdrop-filter or transform on an ancestor:
+   it would anchor position:fixed to that ancestor instead of the screen. */
 html.hl-stuck .information-widget-search {
   position: fixed;
   top: 0;
@@ -31,58 +204,322 @@ html.hl-stuck .information-widget-search {
   width: var(--hl-s-width, 24rem);
   z-index: 20;
 }
-/* While stuck the search is out of flow, leaving datetime as this row's only
-   flex child — margin-left:auto keeps it right; space-between would snap it to
-   the left edge at the flip moment. */
-html.hl-stuck #information-widgets-right > :not(.information-widget-search) {
-  margin-left: auto;
+html.hl-stuck .information-widget-search input {
+  background: rgb(var(--hl-ink));
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 0.35);
 }
-/* #inner_wrapper carries backdrop-blur/saturate/brightness from settings
-   (background.blur/saturate/brightness). backdrop-filter makes an element the
-   containing block for position:fixed descendants — the pinned search would
-   then scroll away with the content instead of pinning (verified in headless
-   Chromium: fixed child of a backdrop-filtered scroller landed at -500px
-   after scrollTop=500, while the unfiltered control stayed at 0). Drop the
-   wrapper's filter only while stuck, and compensate by blurring the
-   background layer itself — #background is a sibling of #page_wrapper, never
-   an ancestor of the search, so it cannot re-anchor position:fixed. */
-html.hl-stuck #inner_wrapper {
-  backdrop-filter: none;
+html.hl-stuck .information-widget-search input:focus {
+  box-shadow: 0 0 0 1px var(--hl-accent), 0 0.5rem 1.5rem rgb(0 0 0 / 0.35);
 }
-html.hl-stuck #background {
-  filter: blur(4px);
-  transform: scale(1.03);
+
+/* ---- Groups: five services or fewer take half the width ---- */
+#layout-groups {
+  gap: 1.75rem 1.5rem;
+  margin-top: 1.75rem;
 }
-/* Soft-edged blur halo: a backdrop-filter on the form itself ends in a hard
-   rectangle (visible blurred-box boundary on scroll). This ::before layer
-   sits 20px outside the form, carries the blur, and is masked with
-   feathered gradients on both axes so the blur dissolves into the page. It
-   also fades in over 0.4s when the bar pins (and out when it unpins), so the
-   blur blends in smoothly. position: relative on the form anchors the pseudo
-   to the FORM — never to an ancestor — so it cannot re-anchor the
-   position:fixed pin; z-index: -1 keeps it behind the input inside the
-   form's stacking context. At rest opacity is 0, so nothing changes in the
-   top-of-page layout. */
-.information-widget-search {
-  position: relative;
+#layout-groups > * {
+  padding: 0;
 }
-.information-widget-search::before {
-  content: "";
-  position: absolute;
-  inset: -20px;
-  z-index: -1;
-  pointer-events: none; /* halo outsets 20px: never swallow clicks around the bar */
-  opacity: 0;
-  transition: opacity 0.4s ease;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 60px, #000 calc(100% - 60px), transparent 100%),
-    linear-gradient(to bottom, transparent 0, #000 32px, #000 calc(100% - 32px), transparent 100%);
-  -webkit-mask-composite: source-in;
-  mask-image: linear-gradient(to right, transparent 0, #000 60px, #000 calc(100% - 60px), transparent 100%),
-    linear-gradient(to bottom, transparent 0, #000 32px, #000 calc(100% - 32px), transparent 100%);
-  mask-composite: intersect;
+.services-group:not(:has(.service:nth-child(6))) {
+  flex: 1 1 calc(50% - 0.75rem);
 }
-html.hl-stuck .information-widget-search::before {
-  opacity: 1;
+.bookmark-group {
+  flex: 1 1 calc(25% - 1.125rem);
+}
+.services-group h2,
+.bookmark-group h2 {
+  color: var(--hl-text);
+  font-size: 1rem;
+  font-weight: 700;
+}
+.services-list {
+  grid-auto-rows: minmax(3.375rem, auto);
+  /* Small tiles fill the holes next to the tall ones. */
+  grid-auto-flow: dense;
+  gap: 0.625rem;
+  margin-top: 0.625rem;
+}
+
+/* ---- Tiles ---- */
+.service:has(.service-container, .service-card > details) {
+  grid-row: span 2;
+}
+/* Tiles with live numbers lead their group. Container stats opened by a click don't move a tile. */
+.service:has(.service-card > :is(.service-container, details)) {
+  order: -1;
+}
+#inner_wrapper .service-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  margin: 0;
+  padding: 0.3125rem 0.5rem;
+  border: 1px solid var(--hl-line);
+  border-radius: 0.75rem;
+  background: var(--hl-surface);
+  box-shadow: none;
+  color: var(--hl-text);
+  transition: background-color 0.15s, border-color 0.15s;
+}
+#inner_wrapper .service-card:hover {
+  border-color: var(--hl-accent);
+  background: var(--hl-surface-hover);
+}
+.service-title {
+  min-height: 2.625rem;
+}
+.service-icon {
+  width: 2.75rem;
+}
+.service-icon img {
+  filter: drop-shadow(0 0 0.75px var(--hl-icon-edge)) drop-shadow(0 0 0.75px var(--hl-icon-edge));
+}
+.service-title-text {
+  min-width: 0;
+}
+#inner_wrapper .service-name {
+  min-width: 0;
+  padding: 0 2.25rem 0 0.375rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+#inner_wrapper .service-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Only the name has to stay clear of the status marks. */
+  margin: 0.125rem -2rem 0 0;
+  color: var(--hl-muted);
+  font-weight: 500;
+}
+
+#inner_wrapper .service-card:not(:has(.service-container-stats)) .service-name {
+  padding-right: 1.125rem;
+}
+#inner_wrapper .service-card:not(:has(.service-container-stats)) .service-description {
+  margin-right: -0.875rem;
+}
+
+/* Status: a dot for the website, a ring for the container (click it for stats). */
+.service-tags {
+  top: 0.125rem;
+  right: 0.25rem;
+}
+.service-tags .site-monitor-status,
+.service-tags .docker-status {
+  padding: 0.5rem 0.375rem;
+  background: none;
+}
+.service-tags .site-monitor-status > div,
+.service-tags .docker-status > div {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+.service-tags .docker-status > div {
+  width: 0.625rem;
+  height: 0.625rem;
+  -webkit-mask: radial-gradient(closest-side, transparent 55%, #000 62%);
+  mask: radial-gradient(closest-side, transparent 55%, #000 62%);
+}
+#inner_wrapper .service-card:has(.site-monitor-status .bg-rose-500) {
+  border-color: var(--hl-down);
+  background: color-mix(in srgb, var(--hl-down) 14%, var(--hl-surface));
+}
+#inner_wrapper .service-card:has(.docker-status .bg-orange-400) {
+  border-color: var(--hl-warn);
+}
+
+/* Live numbers: plain figures lined up with the icon, no boxes inside the tile. */
+.service-container {
+  gap: 0.75rem;
+  margin-top: auto;
+  padding: 0.25rem 0.5rem 0.1875rem;
+}
+.service-block {
+  flex: 1 1 auto;
+  align-items: flex-start;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+  text-align: left;
+}
+.service-block > div:first-child {
+  max-width: 100%;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.service-block > div:last-child:not(:first-child) {
+  color: var(--hl-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  text-transform: none;
+}
+/* The framed page picks its text colour from the device's setting, not the dashboard's theme. */
+.service-block iframe {
+  border-radius: 0.5rem;
+  background: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  .service-block iframe {
+    background: rgb(29 39 57);
+  }
+}
+/* A widget whose API call failed */
+.service-card > details {
+  margin-top: auto;
+}
+#inner_wrapper .service-card > details > summary {
+  margin: 0;
+  padding: 0.375rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--hl-down) 18%, transparent);
+  color: var(--hl-text);
+}
+/* Jellyfin's now-playing rows */
+.service-container ~ div > div {
+  background: var(--hl-line);
+  color: var(--hl-text);
+}
+.service-container ~ div > div > .absolute:not(span) {
+  background: color-mix(in srgb, var(--hl-accent) 40%, transparent);
+}
+
+/* ---- Bookmarks ---- */
+.bookmark-group ul {
+  gap: 0.625rem;
+  margin: 0.625rem 0 0;
+}
+#inner_wrapper .bookmark a {
+  margin: 0;
+  border: 1px solid var(--hl-line);
+  border-radius: 0.75rem;
+  background: var(--hl-surface);
+  box-shadow: none;
+  color: var(--hl-text);
+}
+#inner_wrapper .bookmark a:hover {
+  border-color: var(--hl-accent);
+  background: var(--hl-surface-hover);
+}
+#inner_wrapper .bookmark-icon {
+  background: none;
+  color: var(--hl-accent);
+  font-weight: 700;
+}
+.bookmark-icon img {
+  filter: drop-shadow(0 0 0.75px var(--hl-icon-edge)) drop-shadow(0 0 0.75px var(--hl-icon-edge));
+}
+#inner_wrapper .bookmark-name {
+  flex: 1;
+  padding: 0.75rem 0.5rem 0.75rem 0;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+#inner_wrapper .bookmark-description {
+  display: none;
+}
+
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .bookmark-group {
+    flex-basis: calc(50% - 0.75rem);
+  }
+  .service-container {
+    gap: 0.5rem;
+  }
+  .service-block > div:first-child {
+    font-size: 0.8125rem;
+  }
+  .services-group:has(.service:nth-child(6)) .services-list {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1023px) {
+  .services-group,
+  .bookmark-group {
+    flex-basis: 100% !important;
+  }
+}
+
+/* ---- Phone: two launchers per row, live tiles full width ---- */
+@media (max-width: 767px) {
+  #information-widgets,
+  #layout-groups {
+    margin: 1rem 1rem 0;
+  }
+  #widgets-wrap {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-rows: auto auto minmax(4rem, auto) auto auto;
+    column-gap: 0.5rem;
+  }
+  #widgets-wrap > .information-widget-greeting {
+    grid-area: 1 / 1 / 2 / 5;
+  }
+  .information-widget-datetime {
+    grid-area: 1 / 5 / 3 / 7;
+  }
+  .information-widget-datetime ~ .information-widget-datetime {
+    grid-area: 2 / 1 / 3 / 5;
+  }
+  .information-widget-search {
+    grid-area: 3 / 1 / 4 / 7;
+  }
+  /* 16px stops iOS from zooming in on focus. */
+  .information-widget-search input {
+    font-size: 1rem;
+  }
+  #widgets-wrap > :has(> * .information-widget-resource) {
+    grid-row: 5;
+    margin-top: 0.5rem;
+    padding: 0.625rem 0.75rem 0.75rem;
+    border-left-width: 1px;
+    border-radius: 0.75rem;
+  }
+  /* CPU and memory share a row, the three disks share the next one. */
+  #widgets-wrap > .information-widget-greeting + *,
+  #widgets-wrap > .information-widget-greeting + * + * {
+    grid-row: 4;
+    grid-column: span 3;
+  }
+  #widgets-wrap .information-widget-resource > div > div:first-child {
+    font-size: 0.9375rem;
+  }
+  .services-list,
+  .bookmark-group ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .service:has(.service-container, .service-card > details) {
+    grid-column: 1 / -1;
+  }
+  #inner_wrapper .service:not(:has(.service-container)) .service-description {
+    display: none;
+  }
+  #inner_wrapper .service:not(:has(.service-container)) .service-name {
+    padding-right: 1rem;
+    font-size: 0.8125rem;
+  }
+  .service-tags {
+    flex-direction: column;
+    top: 0;
+    right: 0;
+  }
+}
+
+@media (max-width: 399px) {
+  #widgets-wrap .information-widget-resource > div > div:not(.resource-usage) {
+    flex-wrap: wrap;
+  }
+  .service-name {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #inner_wrapper * {
+    transition: none !important;
+  }
 }

@@ -7,3 +7,5 @@ collections:
     version: "3.6.1"
   - name: community.windows
     version: "3.2.0"
+  - name: community.hashi_vault
+    version: "7.1.0"

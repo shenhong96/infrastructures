@@ -1,7 +1,7 @@
 # Certificates this host gets from the private CA and keeps renewed. Empty = the role does nothing.
 # How to add one: README.md.
 pki_identity_list: []
-# Identity name -> its provisioner's private JWK, as JSON. From the host's SOPS file, never here.
+# Identity name -> its provisioner's private JWK, as JSON. From OpenBao, through the host's bao.yml, never here.
 pki_identity_jwks: {}
 
 pki_identity_ca_url: https://192.168.9.246:9000

@@ -1,0 +1,132 @@
+{
+  "area": "nat",
+  "destination": [
+    {
+      "associated_rule": "",
+      "categories": [
+        "example",
+        "games"
+      ],
+      "description": "Game ports",
+      "destination_invert": false,
+      "destination_net": "wanip",
+      "destination_port": "27015:27030",
+      "enabled": false,
+      "interface": [
+        "wan"
+      ],
+      "ip_protocol": "inet",
+      "local_port": "27015",
+      "log": true,
+      "nat_reflection": "",
+      "no_port_forward": false,
+      "pool_opts": "",
+      "protocol": "tcp/udp",
+      "sequence": 20,
+      "source_invert": false,
+      "source_net": "any",
+      "source_port": "",
+      "sync": true,
+      "tag": "",
+      "tagged": "",
+      "target": "192.0.2.20"
+    },
+    {
+      "associated_rule": "pass",
+      "categories": [],
+      "description": "SSH from the office",
+      "destination_invert": false,
+      "destination_net": "any",
+      "destination_port": "22",
+      "enabled": true,
+      "interface": [
+        "opt1",
+        "wan"
+      ],
+      "ip_protocol": "any",
+      "local_port": "",
+      "log": false,
+      "nat_reflection": "",
+      "no_port_forward": true,
+      "pool_opts": "",
+      "protocol": "tcp",
+      "sequence": 30,
+      "source_invert": true,
+      "source_net": "198.51.100.0/24",
+      "source_port": "",
+      "sync": false,
+      "tag": "office",
+      "tagged": "",
+      "target": "192.0.2.30"
+    },
+    {
+      "associated_rule": "rule",
+      "categories": [
+        "example"
+      ],
+      "description": "Web server",
+      "destination_invert": false,
+      "destination_net": "wanip",
+      "destination_port": "443",
+      "enabled": true,
+      "interface": [
+        "wan"
+      ],
+      "ip_protocol": "inet",
+      "local_port": "443",
+      "log": false,
+      "nat_reflection": "purenat",
+      "no_port_forward": false,
+      "pool_opts": "",
+      "protocol": "tcp",
+      "sequence": 10,
+      "source_invert": false,
+      "source_net": "any",
+      "source_port": "",
+      "sync": true,
+      "tag": "",
+      "tagged": "",
+      "target": "192.0.2.10"
+    }
+  ],
+  "source": [
+    {
+      "description": "Console static port",
+      "destination_invert": false,
+      "destination_net": "any",
+      "destination_port": "3074",
+      "enabled": true,
+      "interface": "wan",
+      "ip_protocol": "inet",
+      "log": true,
+      "no_nat": false,
+      "protocol": "UDP",
+      "sequence": 20,
+      "source_invert": false,
+      "source_net": "192.0.2.40",
+      "source_port": "",
+      "static_port": true,
+      "target": "203.0.113.5",
+      "target_port": null
+    },
+    {
+      "description": "Guest network out",
+      "destination_invert": false,
+      "destination_net": "any",
+      "destination_port": "",
+      "enabled": true,
+      "interface": "wan",
+      "ip_protocol": "inet",
+      "log": false,
+      "no_nat": false,
+      "protocol": "any",
+      "sequence": 10,
+      "source_invert": false,
+      "source_net": "198.51.100.0/24",
+      "source_port": "",
+      "static_port": false,
+      "target": "",
+      "target_port": null
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+---
+- name: Unbound query forwards and DNS over TLS | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: unbound_forwards
+
+- name: Unbound query forwards | converge
+  oxlorg.opnsense.unbound_forward:
+    firewall: "{{ opnsense_firewall }}"
+    domain: "{{ item.domain }}"
+    target: "{{ item.target }}"
+    port: "{{ item.port }}"
+    forward_tcp: "{{ item.forward_tcp }}"
+    description: "{{ item.description }}"
+    enabled: "{{ item.enabled }}"
+    reload: false
+  loop: "{{ opnsense_desired.forwards }}"
+  register: opnsense_unbound_forwards
+  loop_control:
+    break_when: opnsense_unbound_forwards.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: Unbound query forwards | converge went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_unbound_forwards.results | default([opnsense_unbound_forwards])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      converge failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Unbound DNS over TLS | converge
+  oxlorg.opnsense.unbound_dot:
+    firewall: "{{ opnsense_firewall }}"
+    domain: "{{ item.domain }}"
+    target: "{{ item.target }}"
+    port: "{{ item.port }}"
+    verify: "{{ item.verify }}"
+    enabled: "{{ item.enabled }}"
+    reload: false
+  loop: "{{ opnsense_desired.dots }}"
+  register: opnsense_unbound_dots
+  loop_control:
+    break_when: opnsense_unbound_dots.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: Unbound DNS over TLS | converge went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_unbound_dots.results | default([opnsense_unbound_dots])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      converge failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: Unbound query forwards and DNS over TLS | reload once
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: unbound
+    controller: service
+    command: reconfigure
+    action: post
+  when: (opnsense_unbound_forwards is changed or opnsense_unbound_dots is changed or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: Unbound query forwards and DNS over TLS | reload once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: Unbound query forwards and DNS over TLS | names that changed
+  ansible.builtin.set_fact:
+    opnsense_changed: >-
+      {% set c = [opnsense_unbound_forwards, opnsense_unbound_dots] | map(attribute='results', default=[]) | flatten
+         | selectattr('changed') | map(attribute='item') | list %}{{ c | map(attribute='domain')
+         | zip(c | map(attribute='target')) | map('join', '/') | list }}
+  no_log: true
+
+- name: Unbound query forwards and DNS over TLS | what changed (domain/target only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"

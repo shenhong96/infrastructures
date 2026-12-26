@@ -274,7 +274,7 @@
     owner: root
     group: runner
     mode: "0750"
-  loop: [/home/runner/.ssh, /home/runner/.config, /home/runner/.config/sops, /home/runner/.config/sops/age]
+  loop: [/home/runner/.ssh, /home/runner/.config, /home/runner/.config/sops, /home/runner/.config/sops/age, /home/runner/.config/openbao]
 
 - name: The ops SSH key
   ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -C ops@control -f /home/runner/.ssh/id_ed25519
