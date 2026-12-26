@@ -24,10 +24,10 @@ The consumer is reloaded only when the certificate changed; a failed reload is t
 Needs: the root ceremony done, step-ca running, and the `host-monitoring` stack deployed with port 9443's files.
 
 1. Commit the root certificate as `ansible/roles/pki_identity/files/root_ca.crt`.
-2. Make the key pair (`docs/pki.md`, "Making one") for the provisioner `gateway`. The public half goes into `pki_server_provisioners`; run `--tags pki`. The private half goes into OpenBao (`just bao-login` first), then delete the file. The patch keeps the entry's other names and keys:
+2. Make the key pair (`docs/pki.md`, "Making one") for the provisioner `gateway`. The public half goes into `pki_server_provisioners`; run `--tags pki`. The private half goes into OpenBao, then delete the file. `just bao` logs in first if needed. The patch keeps the entry's other names and keys:
 
    ```sh
-   jq '{pki_identity_jwks: {"gateway": tojson}}' gateway.key.json | bao kv patch -mount=kv home/ansible/owner/proxmox -
+   jq '{pki_identity_jwks: {"gateway": tojson}}' gateway.key.json | just bao kv patch -mount=kv home/ansible/owner/proxmox -
    ```
 
 3. Add to `ansible/host_vars/proxmox/main.yml`:
@@ -90,6 +90,7 @@ Point the caller back at 9091 first. Then, on the host:
 
 ```sh
 systemctl disable --now pki-identity@gateway.timer
+systemctl reset-failed pki-identity@gateway.service 2>/dev/null   # a failed run would keep alerting
 rm /etc/pki-identity/gateway/tls.* /etc/pki-identity/gateway.*   # keep the folder: the container has it mounted
 docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload   # closes 9443
 ```

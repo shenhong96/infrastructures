@@ -17,6 +17,7 @@ config_files = [
   { path = "lxc-rules.yml", services = ["prometheus"], requires = "Restart" },
   { path = "alerts.yml", services = ["prometheus"], requires = "Restart" },
   { path = "blackbox.yml", services = ["blackbox"], requires = "Restart" },
+  { path = "pki-root.crt", services = ["blackbox"], requires = "Restart" },
   { path = "caddy-sites.yml", services = ["prometheus"], requires = "Restart" },
   { path = "openbao-ca.crt", services = ["prometheus"], requires = "Restart" },
   { path = "pve-host.crt", services = ["pve-exporter"], requires = "Restart" },

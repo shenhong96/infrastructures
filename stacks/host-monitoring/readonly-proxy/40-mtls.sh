@@ -29,7 +29,11 @@ if [ "${1:-}" = check ]; then
   for part in $wanted; do
     if [ "$part" = listener ]; then [ -e "$conf" ]; else cmp -s "$src/$part-mtls.conf" "/etc/nginx/upstream/$part.conf"; fi || exit 1
   done
-  exit 0
+  case "$wanted" in listener*) ;; *) exit 0 ;; esac
+  # `nginx -s reload` answers before it binds, and nginx may only just be starting.
+  for _ in 1 2 3 4 5; do ! taken || exit 0; sleep 1; done
+  echo "9443 is configured, but nothing listens on it" >&2
+  exit 1
 fi
 
 reload=false; [ "${1:-}" != reload ] || reload=true

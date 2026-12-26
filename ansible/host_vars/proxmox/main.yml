@@ -1,3 +1,5 @@
+proxmox_host_ca_yubikey_product: "0406" # empty takes the CA's key away from CT 123
+
 host_packages:
   - vim
   - libgl1

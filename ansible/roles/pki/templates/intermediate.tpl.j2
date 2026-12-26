@@ -1,0 +1,11 @@
+{# step's intermediate-ca profile plus name constraints. raw: Go template, filled by step. #}
+{
+  "subject": {% raw %}{{ toJson .Subject }}{% endraw %},
+  "keyUsage": ["certSign", "crlSign"],
+  "basicConstraints": {"isCA": true, "maxPathLen": 0},
+  "nameConstraints": {
+    "critical": true,
+    "permittedDNSDomains": {{ pki_permitted_domains | to_json }},
+    "permittedIPRanges": {{ pki_permitted_ip_ranges | to_json }}
+  }
+}
