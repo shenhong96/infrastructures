@@ -1,0 +1,10 @@
+bao_path: home/ansible/shared/vpn
+secret_files_b64: "{{ bao_secrets.secret_files_b64 }}"
+secret_crontabs_b64: "{{ bao_secrets.secret_crontabs_b64 }}"
+vpn_wg_address: "{{ bao_secrets.vpn_wg_address }}"
+vpn_wg_private_key: "{{ bao_secrets.vpn_wg_private_key }}"
+vpn_wg_peer_public_key: "{{ bao_secrets.vpn_wg_peer_public_key }}"
+vpn_wg_preshared_key: "{{ bao_secrets.vpn_wg_preshared_key }}"
+coverage_config: "{{ bao_secrets.coverage_config }}"
+vpn_alt_client: "{{ bao_secrets.vpn_alt_client }}"
+vpn_handoff: "{{ bao_secrets.vpn_handoff }}"

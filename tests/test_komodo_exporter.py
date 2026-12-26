@@ -277,6 +277,9 @@ class Reasons(unittest.TestCase):
         for stage, stderr, reason in (
             ("Pre Deploy", "komodo-decrypt-env: cannot decrypt secrets.sops.env", "decrypt_failed"),
             ("Pre Deploy", "komodo-decrypt-files: the lab key is missing", "decrypt_failed"),
+            ("Pre Deploy", "curl: (28) Connection timed out\nkomodo-fetch-env: cannot log in to OpenBao",
+             "secret_fetch_failed"),
+            ("Pre Deploy", "komodo-fetch-env: cannot read version 7", "secret_fetch_failed"),
             ("Compose Up", 'invalid mount config for type "bind": bind source path does not exist: /opt/x/token',
              "bind_source_missing"),
             ("Compose Config", "env file /etc/komodo/stacks/x/secrets.env not found: stat: no such file",

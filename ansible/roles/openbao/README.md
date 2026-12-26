@@ -29,7 +29,16 @@ A snapshot runs every night once the job is installed; until then there is no co
 | A snapshot | `/rpool/openbao-backup` on the host, or the off-site copy: `/mnt/data/backups/openbao` on the ARM. Reaching the ARM needs the tailnet login and an SSH key, both in the password manager |
 | The owner's login | Password manager and the phone's code. Without the phone, two recovery shares and "Locked out" below |
 
+**The host itself is rebuilt from OpenBao's secrets.** Restore a snapshot on the laptop first (next section) and log in there; with `ANSIBLE_HASHI_VAULT_ADDR=https://127.0.0.1:18200` Ansible reads the disk key and the rest from that copy. The disk key is also in the password manager.
+
 A rebuilt host also needs a new SecretID for the snapshot job, and its new copy key must be accepted by the machine that receives the copies.
+
+A rebuilt `control` needs a new SecretID for its runner. As owner:
+
+```bash
+bao write -f -field=secret_id auth/approle/role/semaphore/secret-id |
+  ssh proxmox 'pct exec 120 -- sh -c "umask 027; cat > /home/runner/.config/openbao/secret_id; chgrp runner /home/runner/.config/openbao/secret_id"'
+```
 
 ## Restore a snapshot on any computer
 

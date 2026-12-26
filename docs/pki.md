@@ -25,7 +25,7 @@ The validity of service certificates is a dial: start at 30 days, and once cert-
 
 1. **The root cannot be backed up.** A key generated on the YubiKey never leaves it. If the key is lost or broken, the root is gone and every device that trusted it has to be given a new one. At homelab scale that is an afternoon, and the alternative (generating the key off-device and importing it into two keys) trades that for a copy of the key existing outside the hardware. This design takes the first. If you would rather have a second key, say so before the ceremony: it changes step 1 of it.
 2. **The key stays plugged in.** The intermediate's key is on it, so unplugging it stops step-ca, and every mTLS client certificate expires within its life (7 days). step-ca also has to be restarted after a replug: it keeps the card open, and pcscd in a container may not see the key come back.
-3. **What the intermediate on the YubiKey buys, and what it costs.** Neither key can be copied: no dump, snapshot, USB drive or off-site copy holds one, and an intruder loses the CA the moment they are evicted. What it does not stop: anyone with root in CT 123 or on the Proxmox host can mint certificates **while they are in**, as with any CA that signs unattended. The cost is the PIN. A YubiKey has one PIV PIN for all slots, and step-ca needs it in a file (`/etc/step-ca/secrets/yubikey_pin`), so host root can read it. From then on the root is behind its touch policy only: it still cannot sign without someone pressing the key.
+3. **What the intermediate on the YubiKey buys, and what it costs.** Neither key can be copied: no dump, snapshot, USB drive or off-site copy holds one, and an evicted intruder can sign nothing more. What it does not stop: anyone with root in CT 123 or on the Proxmox host can sign **while they are in**, as with any CA that signs unattended, and what they sign outlives them. They can give themselves a certificate valid for up to 2 years. There is no revocation, and a new intermediate does not invalidate it, because clients trust the root: only a new root does. The cost is the PIN. A YubiKey has one PIV PIN for all slots, and step-ca needs it in a file (`/etc/step-ca/secrets/yubikey_pin`), so host root can read it. From then on the root is behind its touch policy only: it still cannot sign without someone pressing the key.
 4. **The management key and the PUK live on paper, never on the key or in the container.** With `--protect`, the PIN would unlock the management key, and host root, holding the PIN, could overwrite any slot and destroy the root. Without it, the PIN signs but cannot change keys. The PUK resets a blocked or changed PIN. You need the management key for every intermediate renewal.
 5. **Which names the CA may sign.** `pki_permitted_domains` (`home.arpa` and `lan.ahlooii.com`) and `pki_permitted_ip_ranges` (`192.168.9.0/24`) in `ansible/roles/pki/defaults/main.yml`. They are enforced twice: step-ca refuses any other name, and the ceremony writes them into the intermediate certificate as name constraints, so even a stolen intermediate key cannot sign `github.com` for the devices that trust your root. step-ca's own check allows a domain and **one** label under it (`svc.home.arpa`, not `a.svc.home.arpa`): add a deeper zone such as `lab.home.arpa` as its own entry. **Set the lists before the ceremony.** Widening them later means a new intermediate (one touch of the key). The root is left unconstrained, so a later change of domain costs a new intermediate, not a new root.
 6. **CT 123's address.** `192.168.9.163` was the first choice, but on 2026-12-25 a phone held it: dnsmasq on OPNsense hands out `.10` to `.245`. `.246` is outside that range. The address is in `ansible/inventory.yml` and `ansible/roles/proxmox_host/files/123.fw`; a test compares the two.
@@ -97,7 +97,7 @@ Before you start, check that CT 123 and `192.168.9.246` are free: `pct list` and
    step certificate inspect /etc/step-ca/certs/intermediate_ca.crt | grep -A3 'Name Constraints'   # your domains
    step certificate fingerprint root_ca.crt     # write this down: it is how clients pin the root
    ```
-   Rehearsed on 2026-12-25 in CT 123 with throwaway keys on this YubiKey (firmware 5.7.4, AES-192 management key), which was then erased with `ykman piv reset`. Every command worked as written. The one difference: the test root had no touch policy, so the touch itself is not tested.
+   Rehearsed on 2026-12-25 in CT 123 with throwaway keys on this YubiKey (firmware 5.7.4, AES-192 management key), which was then erased with `ykman piv reset`. Every command worked as written. The real ceremony followed on 2026-12-26, touch included. Without a touch, a signature fails after about 15 seconds with `smart card error 6982` and costs no PIN try: run it again.
    `ykman` cannot open the key while step-ca runs: stop step-ca first.
    Save `root_ca.crt` (public, safe to put anywhere) off the container, for example into the repo in a follow-up PR.
 5. **Start step-ca** (laptop): `ansible-playbook site.yml --tags pki`. Then from any machine on the LAN with `root_ca.crt`:
@@ -154,14 +154,14 @@ Why it is fenced like this:
 - **The fences are certificate templates** (`acme.tpl`, `identity.tpl`). step-ca reads `allow` and `deny` lists only on the authority. On a provisioner in `ca.json` it ignores them without a word. `tests/pki_lab.py` runs the rendered config in a real step-ca and asks for certificates it must refuse: run it after every change here and before every step-ca upgrade.
 - **An identity's names and usage are fixed.** Whatever Hermes' key asks for, the certificate says `hermes.client.home.arpa`, client only. A leaked Hermes key mints Hermes, not Alertmanager. Servers get the client usage too, because `step ca renew` presents the certificate itself.
 - **Both sides must check the name, not only that the chain verifies.** Servers: nginx `ssl_verify_client on` plus a `map` on `$ssl_client_s_dn`. Clients: `gateway.mtls.home.arpa`, never the IP address, which ACME can issue to whoever holds it.
-- **No `encryptedKey` in `ca.json`.** step-ca publishes every provisioner's `encryptedKey` at `/provisioners` to anyone who can reach port 9000. The private JWK stays with its owner (SOPS) and mints with `step ca token --key`.
+- **No `encryptedKey` in `ca.json`.** step-ca publishes every provisioner's `encryptedKey` at `/provisioners` to anyone who can reach port 9000. The private JWK stays with its owner (OpenBao) and mints with `step ca token --key`.
 - **`ca.json` belongs to Ansible.** `step ca provisioner add` edits it in place, and the next `--tags pki` run puts the template back.
 
 Making one (laptop, with `step` installed). These commands were run against a software step-ca on 2026-12-25, by `tests/pki_lab.py`:
 
 ```sh
 step crypto jwk create hermes.pub.json hermes.key.json --kty EC --crv P-256 --use sig --no-password --insecure
-# hermes.pub.json goes into pki_client_provisioners (key:); hermes.key.json into the client's SOPS file, then delete both
+# hermes.pub.json goes into pki_client_provisioners (key:); hermes.key.json into the client's entry in OpenBao, then delete both
 ```
 
 On the client, the first certificate and its renewal:
@@ -202,7 +202,7 @@ step certificate create "Homelab Intermediate CA" /etc/step-ca/certs/intermediat
   --ca root_ca.crt --ca-kms "$KMS" --ca-key 'yubikey:slot-id=9c' --not-after 17520h --force
 ykman piv certificates import 9a /etc/step-ca/certs/intermediate_ca.crt   # asks for the management key
 ```
- Then `systemctl start step-ca`. The CA is down for those minutes; client certificates ride it out. The same goes for a change to the permitted names: run `--tags pki` first so the template has them. Nothing that trusts the root changes. If the PIN is ever in doubt, change it (`ykman piv access change-pin`) and the file. If CT 123 or the host was broken into, change the PIN and make a new intermediate: the old one may have signed things while they were in.
+ Then `systemctl start step-ca`. The CA is down for those minutes; client certificates ride it out. The same goes for a change to the permitted names: run `--tags pki` first so the template has them. Nothing that trusts the root changes. If the PIN is ever in doubt, change it (`ykman piv access change-pin`) and the file. If CT 123 or the host was broken into, change the PIN and make a new intermediate, and a new root if they may have signed anything: a new intermediate alone does not invalidate it.
 
 ## Rollback
 
@@ -214,6 +214,8 @@ ykman piv certificates import 9a /etc/step-ca/certs/intermediate_ca.crt   # asks
 ## Limits
 
 Anyone on the LAN can open ACME orders without proving anything, and step-ca keeps each one. About 30,000 orders used 256 MB of memory in a test, so the unit gets 1 GB, and a flood can still fill the 8 GB disk. To recover: stop step-ca, empty `/etc/step-ca/db`, start it. Certificates already issued keep working.
+
+**HTTP-01 proves only who holds an address at that moment.** ARP spoofing is possible on this LAN, so a machine that takes over the address of Proxmox or the router can get a valid server certificate for it. Do not install the root in browsers before that is fenced. The mTLS identities are not affected.
 
 ## If step-ca will not start
 

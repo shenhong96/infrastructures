@@ -37,7 +37,7 @@ pki_cert_default_duration: 720h # 30 days
 # mTLS identities: one JWK provisioner per client and per server on an mTLS path, each allowed only
 # its own names, all in two zones that ACME is refused. Only the public key goes here; leaving
 # encryptedKey out keeps step-ca from publishing the private key at /provisioners. The private
-# key stays with the client (SOPS), which mints with `step ca token --key`. Example:
+# key stays with the client (OpenBao), which mints with `step ca token --key`. Example:
 #   - {name: hermes, names: [hermes.client.home.arpa], key: {kty: EC, crv: P-256, x: ..., y: ..., kid: ..., use: sig, alg: ES256}}
 pki_client_domain: client.home.arpa
 pki_client_provisioners: []

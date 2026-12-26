@@ -27,6 +27,10 @@
   ansible.builtin.import_tasks: monitoring.yml
   tags: host_monitoring
 
+- name: Who may reach Prometheus and Loki
+  ansible.builtin.import_tasks: monitoring_firewall.yml
+  tags: host_monitoring_firewall
+
 # The wake units need the host diag-tls client; diag-security.yml activate installs them.
 - name: Diag wake socket
   ansible.builtin.import_tasks: diag_wake.yml

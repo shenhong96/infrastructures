@@ -1,0 +1,128 @@
+---
+- name: nat | plan, then read the state
+  ansible.builtin.include_tasks: ../prepare.yml
+  vars:
+    opnsense_prepare: nat
+
+- name: nat | port forwards (destination NAT)
+  oxlorg.opnsense.nat_destination:
+    firewall: "{{ opnsense_firewall }}"
+    description: "{{ item.description }}"
+    enabled: "{{ item.enabled }}"
+    sequence: "{{ item.sequence }}"
+    interface: "{{ item.interface }}"
+    ip_protocol: "{{ item.ip_protocol }}"
+    protocol: "{{ item.protocol }}"
+    source_invert: "{{ item.source_invert }}"
+    source_net: "{{ item.source_net }}"
+    source_port: "{{ item.source_port }}"
+    destination_invert: "{{ item.destination_invert }}"
+    destination_net: "{{ item.destination_net }}"
+    destination_port: "{{ item.destination_port }}"
+    no_port_forward: "{{ item.no_port_forward }}"
+    target: "{{ item.target }}"
+    local_port: "{{ item.local_port }}"
+    pool_opts: "{{ item.pool_opts }}"
+    log: "{{ item.log }}"
+    tag: "{{ item.tag }}"
+    tagged: "{{ item.tagged }}"
+    nat_reflection: "{{ item.nat_reflection }}"
+    associated_rule: "{{ item.associated_rule }}"
+    categories: "{{ item.categories }}"
+    sync: "{{ item.sync }}"
+    match_fields: [description]
+    reload: false
+  loop: "{{ opnsense_desired.destination }}"
+  register: opnsense_nat_destination
+  loop_control:
+    break_when: opnsense_nat_destination.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: nat | port forwards went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_nat_destination.results | default([opnsense_nat_destination])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      destination failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: nat | outbound rules (source NAT)
+  oxlorg.opnsense.nat_source:
+    firewall: "{{ opnsense_firewall }}"
+    description: "{{ item.description }}"
+    enabled: "{{ item.enabled }}"
+    sequence: "{{ item.sequence }}"
+    no_nat: "{{ item.no_nat }}"
+    interface: "{{ item.interface }}"
+    target: "{{ item.target }}"
+    target_port: "{{ omit if item.target_port is none else item.target_port }}"
+    ip_protocol: "{{ item.ip_protocol }}"
+    protocol: "{{ item.protocol }}"
+    source_invert: "{{ item.source_invert }}"
+    source_net: "{{ item.source_net }}"
+    source_port: "{{ item.source_port }}"
+    destination_invert: "{{ item.destination_invert }}"
+    destination_net: "{{ item.destination_net }}"
+    destination_port: "{{ item.destination_port }}"
+    log: "{{ item.log }}"
+    static_port: "{{ item.static_port }}"
+    match_fields: [description]
+    reload: false
+  loop: "{{ opnsense_desired.source }}"
+  register: opnsense_nat_source
+  loop_control:
+    break_when: opnsense_nat_source.failed_when_suppressed_exception is defined
+  when: not opnsense_reload_only
+  no_log: true
+  failed_when: false
+
+- name: nat | outbound rules went through
+  ansible.builtin.assert:
+    that: >-
+      (opnsense_nat_source.results | default([opnsense_nat_source])) | selectattr('failed_when_suppressed_exception', 'defined')
+      | selectattr('failed_when_suppressed_exception') | list | length == 0
+    fail_msg: >-
+      source failed on the router. Ansible would print the module's message even under no_log, and it can hold
+      the API's answer, so it is withheld: check the router's log, then re-run.
+    quiet: true
+
+- name: nat | reload the firewall once (both NAT kinds and the filter rules)
+  oxlorg.opnsense.raw:
+    firewall: "{{ opnsense_firewall }}"
+    module: firewall
+    controller: d_nat
+    command: apply
+    action: post
+  when: >-
+    (opnsense_nat_destination is changed
+    or opnsense_nat_source is changed
+    or opnsense_reload_only) and not opnsense_dry_run
+  register: opnsense_reloaded
+  no_log: true
+  failed_when: false
+
+- name: nat | reload the firewall once went through
+  ansible.builtin.assert:
+    that: >-
+      opnsense_reloaded is skipped
+      or (opnsense_reloaded.response.status | default('') | string | trim | lower) == 'ok'
+    fail_msg: >-
+      the reload failed on the router, or didn't answer status ok. Ansible would print the module's message
+      even under no_log, and it can hold the API's answer, so it is withheld: check the router's log, then
+      re-run with -e reload_only=yes.
+    quiet: true
+
+- name: nat | names that changed
+  ansible.builtin.set_fact:
+    opnsense_changed: >-
+      {{ (((opnsense_nat_destination.results | default([])) | selectattr('changed') | map(attribute='item.description') | list))
+      + (((opnsense_nat_source.results | default([])) | selectattr('changed') | map(attribute='item.description') | list)) }}
+  no_log: true
+
+- name: nat | what changed (descriptions only)
+  ansible.builtin.debug:
+    msg: "{{ opnsense_changed }}"

@@ -1,0 +1,19 @@
+{
+  "area": "unbound_aliases",
+  "host_aliases": [
+    {
+      "alias": "mx2",
+      "description": "",
+      "domain": "example.com",
+      "enabled": false,
+      "target": "mail.example.lan"
+    },
+    {
+      "alias": "smtp",
+      "description": "Example alias",
+      "domain": "example.lan",
+      "enabled": true,
+      "target": "mail.example.lan"
+    }
+  ]
+}

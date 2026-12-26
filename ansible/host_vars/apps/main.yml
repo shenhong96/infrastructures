@@ -3,3 +3,5 @@ tailscale_prefs:
   AdvertiseRoutes: [0.0.0.0/0, '::/0', 192.168.9.0/24]
 tailscale_machine_name: portainer
 periphery_openbao_login: stacks-apps
+
+bao_path: home/ansible/owner/komodo # Komodo Core's secrets; only the owner can read them

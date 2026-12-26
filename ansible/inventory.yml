@@ -291,7 +291,7 @@ all:
             hostname: bao-pve
             memory: '1024'
             mp0: /rpool/openbao-seal,mp=/etc/openbao-seal,ro=1
-            nameserver: 192.168.9.151
+            nameserver: 192.168.9.151 192.168.9.2 # the router answers while CT 111 is down
             net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:24,ip=192.168.9.164/24,type=veth
             onboot: '1'
             ostype: ubuntu

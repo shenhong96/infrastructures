@@ -111,10 +111,9 @@ class PreCommitHook(unittest.TestCase):
         run(["git", "add", "-f", "-A"], self.repo)
         return run(["bash", ".githooks/pre-commit"], self.repo)
 
-    def test_real_blobs_pass(self):
-        files = {p.relative_to(ROOT).as_posix(): p.read_text() for p in (ROOT / "stacks").rglob("*.sops.yaml") if p.parent.name in ("homepage", "smokeping")}
-        self.assertTrue(files)
-        out = self.staged(files)
+    def test_a_real_sops_file_passes(self):
+        name = "ansible/roles/openbao/ca-key.sops.yml"
+        out = self.staged({name: (ROOT / name).read_text()})
         self.assertEqual((out.returncode, out.stderr), (0, ""))
 
     def test_plaintext_twins_are_refused(self):
@@ -134,8 +133,9 @@ class PreCommitHook(unittest.TestCase):
             self.assertIn("placeholder", out.stderr)
 
     def test_a_blob_with_a_plaintext_value_is_refused(self):
-        good = next(p for p in (ROOT / "stacks").rglob("*.sops.yaml") if p.parent.name == "smokeping").read_text()
-        bad = good.replace("data: ENC[", "data: hello ENC[", 1)
+        good = (ROOT / "ansible/roles/openbao/ca-key.sops.yml").read_text()
+        bad = good.replace(": ENC[", ": hello ENC[", 1)
+        self.assertNotEqual(bad, good)
         out = self.staged({"stacks/aio/smokeping/Targets.sops.yaml": bad})
         self.assertEqual(out.returncode, 1)
 
