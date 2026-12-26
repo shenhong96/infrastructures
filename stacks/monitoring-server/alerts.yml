@@ -221,6 +221,11 @@ groups:
         for: 10m
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: media-stack}
         annotations: {summary: "{{ $labels.service }}: {{ $labels.instance }} refuses connections"}
+      - alert: PrivateCaDown
+        expr: probe_success{job="pki"} == 0 or absent(probe_success{job="pki"})
+        for: 10m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: private-ca}
+        annotations: {summary: "The private CA fails its probe, or the probe is gone. While it is down, mTLS certificates stop renewing and expire within days"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 7 * 86400
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: certificate}
