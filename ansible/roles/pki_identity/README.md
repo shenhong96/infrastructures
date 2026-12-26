@@ -52,8 +52,8 @@ Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795
 1. Key pairs for the provisioners `coverage` (in `pki_server_provisioners`, name `coverage.mtls.home.arpa`) and `gateway-client` (in `pki_client_provisioners`, name `gateway.client.home.arpa`). Private halves, in OpenBao:
 
    ```sh
-   jq '{pki_identity_jwks: {"coverage": tojson}}' coverage.key.json | bao kv patch -mount=kv home/ansible/shared/vpn -
-   jq '{pki_identity_jwks: {"gateway-client": tojson}}' gateway-client.key.json | bao kv patch -mount=kv home/ansible/owner/proxmox -
+   jq '{pki_identity_jwks: {"coverage": tojson}}' coverage.key.json | just bao kv patch -mount=kv home/ansible/shared/vpn -
+   jq '{pki_identity_jwks: {"gateway-client": tojson}}' gateway-client.key.json | just bao kv patch -mount=kv home/ansible/owner/proxmox -
    ```
 
 2. A new file `ansible/host_vars/vpn/main.yml`. Coverage reads its certificate for every connection, so there is nothing to reload:
