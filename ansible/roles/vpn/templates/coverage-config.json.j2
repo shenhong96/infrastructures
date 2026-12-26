@@ -1,1 +1,1 @@
-{{ {'manual_import_enabled': false, 'manual_import_root': '/data/downloads'} | combine(coverage_config) | combine({'grab_alt_client': vpn_alt_client}) | to_nice_json }}
+{{ {'manual_import_enabled': false, 'manual_import_root': '/data/downloads'} | combine(coverage_config) | combine({'grab_alt_client': vpn_alt_client, 'mtls_port': vpn_coverage_mtls_port | int}) | to_nice_json }}

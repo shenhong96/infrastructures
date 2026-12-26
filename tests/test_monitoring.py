@@ -153,10 +153,21 @@ class ReadOnlyProxy(unittest.TestCase):
         block = re.search(r"map \$ssl_client_s_dn \$caller_ok \{(.*?)\n\}", (HOST / "readonly-proxy/mtls.conf").read_text(), re.S).group(1)
         self.assertEqual(block.split(), ["default", "0;", r'"~^CN=hermes\.client\.home\.arpa\z"', "1;"])
 
+    def test_coverage_is_plain_until_switched_and_checks_the_server_then(self):
+        proxy = HOST / "readonly-proxy"
+        self.assertRegex((HOST / "compose.yaml").read_text(), r'COVERAGE_MTLS: "off"')
+        self.assertEqual((proxy / "coverage-plain.conf").read_text(), "proxy_pass http://192.168.9.156:8795;\n")
+        self.assertEqual((proxy / "coverage-mtls.conf").read_text().splitlines(), [
+            "proxy_ssl_name coverage.mtls.home.arpa;", "include /etc/nginx/gateway/upstream-mtls.conf;",
+            "proxy_pass https://192.168.9.156:8796;"])
+        tls = (proxy / "upstream-mtls.conf").read_text().splitlines()
+        self.assertLessEqual({"proxy_ssl_verify on;", "proxy_ssl_server_name on;"}, set(tls))
+
     def test_no_provisioner_key_in_the_container(self):
-        """/etc/pki-identity itself holds the keys that mint; only the gateway's own folder may go in."""
+        """/etc/pki-identity itself holds the keys that mint; only the gateway's own folders may go in."""
         compose = (HOST / "compose.yaml").read_text()
-        self.assertEqual(re.findall(r"^\s*-\s*(/etc/\S*:\S*)", compose, re.M), ["/etc/pki-identity/gateway:/etc/nginx/pki:ro"])
+        self.assertEqual(re.findall(r"^\s*-\s*(/etc/\S*:\S*)", compose, re.M), ["/etc/pki-identity/gateway:/etc/nginx/pki:ro",
+                          "/etc/pki-identity/gateway-client:/etc/nginx/pki-client:ro"])
 
     def test_proxy_allows_only_get_and_the_listed_paths(self):
         conf = self.conf()
@@ -183,6 +194,7 @@ class ReadOnlyProxy(unittest.TestCase):
         fmt = re.search(r"log_format json .*?;\n", conf, re.S).group(0)
         self.assertIn('"uri":"$log_uri"', fmt)
         self.assertIn('"port":"$server_port"', fmt)  # shows when nobody uses 9091 any more
+        self.assertIn('"upstream_addr":"$upstream_addr"', fmt)  # and 8795
         self.assertIn('add_header X-Homelab-Log-Policy path-only-v1 always;', conf)
         self.assertNotRegex(fmt, r"\$(request_uri|uri|args|query_string|request)\b")
         block = re.search(r"map \$uri \$log_uri \{(.*?)\}", conf, re.S).group(1)
