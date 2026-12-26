@@ -1,0 +1,410 @@
+"""The gateway's two listeners and roles/pki_identity's script, for real: nginx with the stack's own files
+and mounts, a throwaway step-ca, and a Debian "host" that issues, renews and reloads.
+Needs Docker and PyYAML: python3 tests/mtls_gateway_lab.py"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_pki_identity import ROLE, STACK, readme_identity, render_conf  # noqa: E402
+
+STEP_CA = "smallstep/step-ca:0.30.2"
+STEP_CLI = "smallstep/step-cli:" + re.search(r"/v([\d.]+)/step-cli_", (ROLE / "defaults/main.yml").read_text()).group(1)
+RUN = f"mtlsgw-{os.getpid()}"  # two runs at once must not remove each other's containers
+IMAGE = f"{RUN}-img"
+POD, HOST, NGINX, CA = (f"{RUN}-{n}" for n in ("pod", "host", "nginx", "ca"))  # all share the pod's network
+VOLUMES = {n: f"{RUN}-{n}" for n in ("pki", "lab", "wake", "log")}
+SERVER, CALLER, CANARY = "gateway.mtls.home.arpa", "hermes.client.home.arpa", "s3cretcanary"
+
+# Every address nginx proxies to, answering with the path it was asked for.
+UPSTREAM = """
+import os, socket, socketserver, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"upstream " + self.path.encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    do_POST = do_GET
+    def address_string(self): return "-"
+    def log_message(self, *a): pass
+class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
+for port in (9090, 3110, 8795, 7777):
+    threading.Thread(target=ThreadingHTTPServer(("", port), H).serve_forever).start()
+if os.path.exists("/wake/diag.sock"): os.unlink("/wake/diag.sock")
+u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever()
+"""
+
+LEAF = """{"subject": {"commonName": "%s"}, "dnsNames": ["%s"], "keyUsage": ["digitalSignature"], "extKeyUsage": ["%s"]}"""
+
+SETUP = r"""
+mkdir -p /etc/pki-identity/gateway /etc/pki-identity/alertmanager; cd /lab
+step certificate create Root root.crt root.key --profile root-ca --no-password --insecure
+step certificate create Int int.crt int.key --profile intermediate-ca --ca root.crt --ca-key root.key --no-password --insecure
+step certificate create Other other.crt other.key --profile root-ca --no-password --insecure
+for n in gateway alertmanager; do
+  step crypto jwk create $n.pub $n.jwk --kty EC --crv P-256 --use sig --no-password --insecure
+  cp $n.jwk /etc/pki-identity/; cp root.crt /etc/pki-identity/$n/root_ca.crt
+done
+"""
+
+
+def docker(*args, check=True, stdin=None):
+    r = subprocess.run(["docker", *args], capture_output=True, text=True, input=stdin)
+    if check and r.returncode:
+        sys.exit(f"docker {' '.join(args)[:200]}\n{r.stdout}{r.stderr}")
+    return r
+
+
+def host(script, check=True):
+    return docker("exec", "-i", HOST, "sh", "-ec", script, check=check)
+
+
+def write(path, text):
+    docker("exec", "-i", HOST, "sh", "-c", f"cat > {path}", stdin=text)
+
+
+bad = []
+
+
+def say(what, want, got):
+    ok = got == want if not hasattr(want, "search") else bool(want.search(got))
+    print(f"{'ok   ' if ok else 'WRONG'} {what}" + ("" if ok else f": wanted {want!r}, got {got!r}"), flush=True)
+    if not ok:
+        bad.append(what)
+
+
+def curl(url, *args, cert=None, ca="/lab/root.crt"):
+    """'<status> <body>', or 'curl <exit code> <error>' when there was no answer."""
+    tls = ["--cacert", ca, "--resolve", f"{SERVER}:9443:127.0.0.1", "--resolve", "gateway.home.arpa:9443:127.0.0.1"]
+    tls += ["--cert", f"/lab/{cert}.crt", "--key", f"/lab/{cert}.key"] if cert else []
+    r = docker("exec", HOST, "curl", "-sS", "-m", "10", "-w", "\n%{http_code}", *tls, *args, url, check=False)
+    if r.returncode:
+        return f"curl {r.returncode} {r.stderr.strip()}"
+    body, _, code = r.stdout.rpartition("\n")
+    return f"{code} {body}"
+
+
+def plain(path, *args):
+    return curl("http://127.0.0.1:9091" + path, *args)
+
+
+def mtls(path="/api/v1/query?query=up", *args, cert="hermes", **kw):
+    return curl(f"https://{SERVER}:9443{path}", *args, cert=cert, **kw)
+
+
+def leaf(name, cn, usage="clientAuth", ca="int", life="--not-after 24h"):
+    write(f"/lab/{name}.tpl", LEAF % (cn, cn, usage))
+    host(f"cd /lab; step certificate create '{cn}' {name}.crt {name}.key --template {name}.tpl --ca {ca}.crt --ca-key {ca}.key "
+         f"{life} --kty EC --crv P-256 --no-password --insecure -f; [ {ca} = other ] || cat int.crt >> {name}.crt")
+
+
+def served():
+    """Serial of the certificate nginx presents."""
+    return host(f"openssl s_client -connect 127.0.0.1:9443 -servername {SERVER} </dev/null 2>/dev/null | openssl x509 -noout -serial",
+                check=False).stdout.strip()
+
+
+def on_disk(name="gateway", of="tls.crt tls.key"):
+    return host(f"cd /etc/pki-identity/{name}; sha256sum {of}; stat -c %Y {of}", check=False).stdout
+
+
+def serial(name="gateway"):
+    return host(f"openssl x509 -noout -serial -in /etc/pki-identity/{name}/tls.crt").stdout.strip()
+
+
+def run(name="gateway"):
+    r = docker("exec", HOST, "pki-identity", name, check=False)
+    time.sleep(1)  # nginx -s reload returns before the new workers serve
+    return r
+
+
+def until(what, probe):
+    for _ in range(40):
+        if probe():
+            return
+        time.sleep(0.5)
+    sys.exit(f"{what} never came up")
+
+
+def start_nginx():
+    svc = yaml.safe_load((STACK / "compose.yaml").read_text())["services"]["hermes-homelab-gateway"]
+    named = {"/run/diag-wake": VOLUMES["wake"], "proxylog": VOLUMES["log"]}
+    mounts = []
+    for v in svc["volumes"]:
+        src, dst, *ro = v.split(":")
+        if src == "/etc/pki-identity/gateway":
+            mounts += ["--mount", f"type=volume,src={VOLUMES['pki']},dst={dst},volume-subpath=gateway,readonly"]
+        else:
+            src = str(STACK / src) if src.startswith("./") else named[src]
+            mounts += ["-v", ":".join([src, dst, *ro])]
+    env = [a for k, v in svc["environment"].items() for a in ("-e", f"{k}={v}")]
+    docker("run", "-d", "--name", NGINX, "--network", f"container:{POD}", *mounts, *env, svc["image"])
+
+
+def up9091():
+    until("9091", lambda: plain("/api/v1/query").startswith("200"))
+
+
+def logged():
+    """The access log, without what differs between any two requests."""
+    lines = docker("exec", HOST, "cat", "/log/access.json").stdout.splitlines()
+    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time", "port")} for line in lines]
+
+
+def setup():
+    docker("build", "-q", "-t", IMAGE, "-", stdin=f"""FROM debian:13
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli openssl curl ca-certificates >/dev/null
+COPY --from={STEP_CLI} /usr/local/bin/step /usr/local/bin/step
+""")
+    docker("run", "-d", "--name", POD, "--cap-add", "NET_ADMIN", "-v", f"{VOLUMES['wake']}:/wake", "python:3.13-alpine", "sh", "-c",
+           "for a in 192.168.9.162 192.168.9.156 192.168.9.151; do ip addr add $a/32 dev lo; done; exec python3 -c \"$0\"", UPSTREAM)
+    docker("run", "-d", "--init", "--name", HOST, "--network", f"container:{POD}", "-v", f"{VOLUMES['pki']}:/etc/pki-identity",
+           "-v", f"{VOLUMES['lab']}:/lab", "-v", f"{VOLUMES['log']}:/log", "-v", "/var/run/docker.sock:/var/run/docker.sock",
+           "-v", f"{ROLE / 'files/pki-identity'}:/usr/local/sbin/pki-identity:ro", IMAGE, "sleep", "infinity")
+    host(SETUP)
+
+    def provisioner(name, cn, usage):
+        return {"type": "JWK", "name": name, "key": json.loads(host(f"cat /lab/{name}.pub").stdout),
+                "options": {"x509": {"template": LEAF % (cn, cn, usage)}},
+                "claims": {"minTLSCertDuration": "1h", "maxTLSCertDuration": "720h", "defaultTLSCertDuration": "168h"}}
+
+    write("/lab/ca.json", json.dumps({
+        "root": "/lab/root.crt", "crt": "/lab/int.crt", "key": "/lab/int.key", "address": ":9000", "dnsNames": ["127.0.0.1"],
+        "db": {"type": "badgerv2", "dataSource": "/tmp/db"},
+        "authority": {"provisioners": [provisioner("gateway", SERVER, 'serverAuth", "clientAuth'),
+                                       provisioner("alertmanager", "alertmanager.client.home.arpa", "clientAuth")]}}))
+    docker("run", "-d", "--name", CA, "-u", "0", "--network", f"container:{POD}", "-v", f"{VOLUMES['lab']}:/lab",
+           "--entrypoint", "step-ca", STEP_CA, "/lab/ca.json")
+    until("step-ca", lambda: host("step ca health --ca-url https://127.0.0.1:9000 --root /lab/root.crt", check=False).returncode == 0)
+
+    gateway = readme_identity()
+    for key in ("reload", "check"):
+        gateway[key] = gateway[key].replace("hermes-homelab-gateway", NGINX)
+    client = {"name": "alertmanager", "cn": "alertmanager.client.home.arpa", "owner": "nobody", "group": "nogroup", "mode": "0400",
+              "reload": "echo reloaded >> /lab/reloads"}
+    for identity in (gateway, client):
+        write(f"/etc/pki-identity/{identity['name']}.conf", render_conf(identity, "https://127.0.0.1:9000"))
+
+
+def lab():
+    setup()
+    print("-- no certificate files")
+    start_nginx()
+    up9091()
+    say("9091 answers", "200 upstream /api/v1/query?query=up", plain("/api/v1/query?query=up"))
+    say("9443 is closed", re.compile("^curl 7 "), mtls(cert=None))
+    say("nginx did not complain", "", "\n".join(re.findall(r".*\[(?:emerg|error|warn)\].*", docker("logs", NGINX).stderr)))
+
+    print("-- unusable certificate files")
+    leaf("hermes", CALLER)
+    for what, files in {"garbage": "echo x > tls.crt; echo x > tls.key", "no key": "cp /lab/hermes.crt tls.crt",
+                        "another key": "cp /lab/hermes.crt tls.crt; cp /lab/int.key tls.key",
+                        "no root": "cp /lab/hermes.crt tls.crt; cp /lab/hermes.key tls.key; mv root_ca.crt ../root"}.items():
+        host(f"cd /etc/pki-identity/gateway; {files}")
+        docker("restart", NGINX)
+        up9091()
+        say(f"{what}: 9091 up, 9443 closed", re.compile("^curl 7 "), mtls(cert=None))
+        host("cd /etc/pki-identity/gateway; rm -f tls.*; [ ! -e ../root ] || mv ../root root_ca.crt")
+    docker("restart", NGINX)
+    up9091()
+
+    print("-- 9443 is taken")
+
+    def squat():
+        p = subprocess.Popen(["docker", "exec", HOST, "openssl", "s_server", "-accept", "9443", "-cert", "/lab/hermes.crt", "-key", "/lab/hermes.key"],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        time.sleep(1)
+        return p
+
+    def free(squatter):
+        host("kill $(pidof openssl)")
+        squatter.wait(10)
+
+    squatter = squat()
+    say("first certificate: the run fails", True, run().returncode != 0)
+    say("  and is not forgotten", "/etc/pki-identity/gateway.reload-pending\n", host("ls /etc/pki-identity/*pending", check=False).stdout)
+    docker("restart", NGINX)
+    time.sleep(3)
+    say("at start: 9091 up", re.compile("^200 "), plain("/api/v1/query"))
+    say("  and nginx is not restarting", "true 0\n", docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", NGINX).stdout)
+    free(squatter)
+    say("freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
+    docker("stop", NGINX)
+    squatter = squat()
+    docker("start", NGINX)
+    up9091()
+    say("taken at a later start, nothing due: every run fails", (True, True), (run().returncode != 0, run().returncode != 0))
+    free(squatter)
+    say("  freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
+    say("  and the one after has nothing to do", 0, run().returncode)
+    host("rm /etc/pki-identity/gateway/tls.*")
+    host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
+    time.sleep(1)
+
+    print("-- first certificate")
+    started = docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout
+    r = run()
+    say("minted", (0, True), (r.returncode, r.returncode == 0 or r.stderr))
+    say("9443 opened without a restart", started, docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout)
+    say("subject and name", re.compile(rf"subject=CN ?= ?{SERVER}\n(?s:.*)DNS:{SERVER}\n$"),
+        host("openssl x509 -noout -subject -ext subjectAltName -in /etc/pki-identity/gateway/tls.crt").stdout)
+    say("P-256, 7 days", ["1", "1"], host("cd /etc/pki-identity/gateway; openssl x509 -noout -text -in tls.crt | grep -c prime256v1; "
+        "openssl x509 -noout -checkend 600000 -in tls.crt >/dev/null && ! openssl x509 -noout -checkend 605000 -in tls.crt >/dev/null && echo 1").stdout.split())
+    say("modes", "644 root root\n600 root root\n", host("cd /etc/pki-identity/gateway; stat -c '%a %U %G' tls.crt tls.key").stdout)
+    say("nothing else in the mounted folder", "root_ca.crt\ntls.crt\ntls.key\n", host("ls -A /etc/pki-identity/gateway").stdout)
+
+    print("-- who gets in on 9443")
+    say("hermes", "200 upstream /api/v1/query?query=up", mtls())
+    for v in ("1.2", "1.3"):
+        say(f"hermes, TLS {v}", re.compile("^200 "), mtls("/api/v1/query", f"--tlsv{v}", "--tls-max", v))
+    say("TLS 1.1 refused", re.compile("^curl 35 "), mtls("/api/v1/query", "--tlsv1.0", "--tls-max", "1.1", "--ciphers", "DEFAULT@SECLEVEL=0"))
+    say("no certificate", re.compile("^400 (?s:.*)No required SSL certificate was sent"), mtls(cert=None))
+    leaf("alien", CALLER, ca="other")
+    leaf("expired", CALLER, life="--not-before -48h --not-after -24h")
+    leaf("serveronly", CALLER, usage="serverAuth")
+    for name, reason in {"alien": "unable to|self.signed", "expired": "certificate has expired", "serveronly": "unsuitable certificate purpose|unsupported"}.items():
+        say(f"{name} certificate", re.compile("^400 (?s:.*)The SSL certificate error"), mtls(cert=name))
+        chain = host(f"openssl verify -purpose sslclient -CAfile /lab/root.crt -untrusted /lab/{name}.crt /lab/{name}.crt 2>&1", check=False)
+        say(f"  because", re.compile(reason), chain.stdout + chain.stderr)
+    for i, cn in enumerate(["alertmanager.client.home.arpa", "x" + CALLER, CALLER + ".evil", CALLER.upper(), CALLER.replace(".", "-")]):
+        leaf(f"wrong{i}", cn)
+        say(f"right CA, {cn}", re.compile("^403 "), mtls(cert=f"wrong{i}"))
+    ticket = "openssl s_client -connect 127.0.0.1:9443 -tls1_2 -cert /lab/hermes.crt -key /lab/hermes.key -reconnect </dev/null 2>/dev/null"
+    say("no session is resumed", ["6", "0"], host(f"{ticket} > /tmp/s; grep -c ^New, /tmp/s; grep -c ^Reused, /tmp/s || true").stdout.split())
+
+    print("-- whom the client accepts")
+    say("server under another name", re.compile("^curl 60 .*gateway.home.arpa"), curl("https://gateway.home.arpa:9443/", cert="hermes"))
+    say("server by address", re.compile("^curl 60 .*127.0.0.1"), curl("https://127.0.0.1:9443/", cert="hermes"))
+    say("server from another CA", re.compile("^curl 60 .*certificate"), mtls(ca="/lab/other.crt"))
+
+    print("-- both listeners alike")
+    requests = [("/api/v1/query?query=" + CANARY,), ("/api/v1/label/job/values",), ("/api/v1/admin/tsdb",), ("/" + CANARY,), ("/homepage/x",),
+                ("/coverage/list?k=" + CANARY,), ("/coverage/watch", "-d", CANARY), ("/coverage/other", "-d", CANARY),
+                ("/coverage/watch", "-d", "x" * 5000), ("/logs/v1/units",), ("/logs/v1/other",), (f"/diag/sonarr/{CANARY}?apikey={CANARY}",),
+                (f"/diag/{CANARY}",), ("/api/v1/query", "-X", "DELETE"), ("/api/v1/query", "-H", f"Authorization: Bearer {CANARY}"),
+                ("/coverage/%2e%2e/api/v1/admin",), ("/api/v1/query", "-H", "X: " + CANARY * 3000)]
+    n = len(logged())
+    answers = [plain(*r) for r in requests]
+    a = logged()[n:]
+    say("same answers", answers, [mtls(*r) for r in requests])
+    b = logged()[n + len(a):]
+    say("a log line each", len(requests), len(a))
+    say("same log lines", a, b)
+    ports = [json.loads(x)["port"] for x in docker("exec", HOST, "cat", "/log/access.json").stdout.splitlines()[-len(a + b):]]
+    say("but for the port", ["9091"] * len(a) + ["9443"] * len(b), ports)
+    n = len(logged())
+    mtls(f"/{CANARY}?k={CANARY}", cert=None)
+    mtls(f"/{CANARY}?k={CANARY}", cert="alien")
+    mtls(f"/{CANARY}?k={CANARY}", cert="wrong0")
+    say("refused callers' unknown paths are withheld too", [("[withheld]", 400), ("[withheld]", 400), ("[withheld]", 403)],
+        [(x["uri"], x["status"]) for x in logged()[n:]])
+    everything = docker("logs", NGINX)
+    say("no canary in any log", 0, (everything.stdout + everything.stderr + docker("exec", HOST, "cat", "/log/access.json").stdout).count(CANARY))
+
+    print("-- renewal")
+    before = on_disk()
+    say("nothing due: exit 0", 0, run().returncode)
+    say("nothing due: files untouched", before, on_disk())
+    key = on_disk(of="tls.key")
+
+    def aged(life="--not-before -72h --not-after 96h"):
+        """A certificate of the CA's, with the key on disk, 3 of its 7 days old."""
+        host(f"cd /etc/pki-identity/gateway; step certificate create {SERVER} tls.crt --key tls.key --template /lab/gw.tpl --ca /lab/int.crt "
+             f"--ca-key /lab/int.key {life} -f; cat /lab/int.crt >> tls.crt; chmod 644 tls.crt")
+        host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
+        time.sleep(1)
+
+    write("/lab/gw.tpl", LEAF % (SERVER, SERVER, 'serverAuth", "clientAuth'))
+    aged()
+    old = serial()
+    say("the old one is served", old, served())
+    r = run()
+    say("due: exit 0", (0, ""), (r.returncode, "" if r.returncode == 0 else r.stderr))
+    say("due: a new one, same key", (True, key), (serial() != old, on_disk(of="tls.key")))
+    say("nginx serves the new one", serial(), served())
+    say("still no restart", started, docker("inspect", "-f", "{{.State.StartedAt}}", NGINX).stdout)
+    say("hermes still gets in", re.compile("^200 "), mtls())
+
+    print("-- two reloads at once")
+    both = " & ".join(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload || echo failed" for _ in range(2))
+    lost = [i for i in range(40) if "failed" in host(f"{both}; wait").stdout or host("sleep 0.3; openssl s_client -connect 127.0.0.1:9443 </dev/null 2>/dev/null | grep -c BEGIN", check=False).stdout.strip() != "1"]
+    say("9443 stays open", [], lost)
+
+    print("-- expired")
+    aged("--not-before -48h --not-after -24h")
+    say("the client refuses it", re.compile("^curl 60 .*expired"), mtls())
+    old = serial()
+    say("minted again", (0, True), (run().returncode, serial() != old))
+    say("hermes gets in", re.compile("^200 "), mtls())
+
+    print("-- the consumer is down")
+    aged()
+    docker("stop", NGINX)
+    say("fails", True, run().returncode != 0)
+    docker("start", NGINX)
+    up9091()
+    new = on_disk()
+    say("next run reloads, exit 0", (0, new, False), (run().returncode, on_disk(), "pending" in host("ls /etc/pki-identity").stdout))
+
+    aged()
+    docker("stop", NGINX)
+    host("touch /etc/pki-identity/gateway.reload-pending")
+    old = serial()
+    say("and still renews what is due", (True, True), (run().returncode != 0, serial() != old))
+    docker("start", NGINX)
+    up9091()
+    say("then catches up", (0, serial()), (run().returncode, served()))
+
+    print("-- the CA is down")
+    aged()
+    docker("stop", CA)
+    before, old = on_disk(), served()
+    say("due: fails", True, run().returncode != 0)
+    say("due: files untouched and still served", (before, old), (on_disk(), served()))
+    say("hermes still gets in", re.compile("^200 "), mtls())
+    aged("--not-before -1h --not-after 167h")
+    say("not due: exit 0", 0, run().returncode)
+    aged("--not-before -48h --not-after -24h")
+    before = on_disk()
+    say("expired: fails, files untouched", (True, before), (run().returncode != 0, on_disk()))
+    docker("start", CA)
+    until("step-ca", lambda: host("step ca health --ca-url https://127.0.0.1:9000 --root /lab/root.crt", check=False).returncode == 0)
+    say("CA back: minted, hermes gets in", (0, "200"), (run().returncode, mtls()[:3]))
+
+    print("-- a client identity, with an owner")
+    for _ in range(2):
+        say("exit 0", 0, run("alertmanager").returncode)
+    say("owner and mode of the key", "400 nobody nogroup\n", host("stat -c '%a %U %G' /etc/pki-identity/alertmanager/tls.key").stdout)
+    say("reloaded once in two runs", "reloaded\n", host("cat /lab/reloads").stdout)
+    host("cp /lab/gateway.jwk /etc/pki-identity/alertmanager.jwk; rm /etc/pki-identity/alertmanager/tls.crt")
+    say("another identity's key mints nothing", (True, "root_ca.crt\ntls.key\n"),
+        (run("alertmanager").returncode != 0, host("ls /etc/pki-identity/alertmanager").stdout))
+    say("no leftovers", "", host("ls -A /etc/pki-identity | grep '^\\.' || true").stdout)
+
+    print("-- roll back")
+    host("rm /etc/pki-identity/gateway/tls.* /etc/pki-identity/gateway.*")
+    host(f"docker exec {NGINX} /docker-entrypoint.d/40-mtls.sh reload")
+    time.sleep(1)
+    say("9443 is closed", re.compile("^curl 7 "), mtls())
+    say("9091 answers", re.compile("^200 "), plain("/api/v1/query"))
+
+
+def cleanup():
+    docker("rm", "-f", NGINX, CA, HOST, POD, check=False)
+    docker("volume", "rm", "-f", *VOLUMES.values(), check=False)
+    docker("rmi", "-f", IMAGE, check=False)
+
+
+if __name__ == "__main__":
+    try:
+        lab()
+    finally:
+        cleanup()
+    print(f"{len(bad)} wrong")
+    sys.exit(bool(bad))

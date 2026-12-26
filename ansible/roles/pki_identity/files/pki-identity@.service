@@ -1,0 +1,15 @@
+[Unit]
+Description=mTLS certificate of %i
+Documentation=https://github.com/shenhong96/infrastructures/tree/main/ansible/roles/pki_identity
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pki-identity %i
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/pki-identity

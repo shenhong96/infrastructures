@@ -1,0 +1,51 @@
+#!/bin/sh
+# Keeps one mTLS certificate fresh. Usage: pki-identity NAME (roles/pki_identity/README.md)
+set -eu
+umask 077
+base=/etc/pki-identity
+. "$base/$1.conf"
+dir=$base/$1
+pending=$base/$1.reload-pending
+tmp=$(mktemp -d "$base/.$1.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' TERM INT # dash skips the EXIT trap otherwise
+export STEPPATH="$tmp" STEP_CA_URL="$CA_URL" STEP_ROOT="$dir/root_ca.crt"
+
+valid() { step certificate verify "$1" --host "$CN" --roots "$dir/root_ca.crt"; }
+
+matches() { [ "$(step certificate key "$dir/tls.crt")" = "$(step crypto key public "$dir/tls.key")" ]; }
+
+put() {
+  install -o "$OWNER" -g "$GROUP" -m "$2" "$tmp/$1" "$tmp/$1.new"
+  mv "$tmp/$1.new" "$dir/$1"
+}
+
+# The mark survives a failed reload, so the next run tries again.
+reload() {
+  sh -c "$RELOAD"
+  rm -f "$pending"
+}
+
+if [ -s "$dir/tls.key" ] && valid "$dir/tls.crt" 2>/dev/null && matches; then
+  rc=0
+  step certificate needs-renewal "$dir/tls.crt" --expires-in 34% || rc=$? # percent of its life used
+  if [ "$rc" = 1 ]; then # not due
+    if [ -e "$pending" ] || ! sh -c "$CHECK"; then reload; fi
+    exit 0
+  fi
+  [ "$rc" = 0 ] || exit "$rc"
+  step ca renew --force --out "$tmp/tls.crt" "$dir/tls.crt" "$dir/tls.key"
+  valid "$tmp/tls.crt"
+else
+  # In the environment, not an argument: any local user can read the arguments and spend the token.
+  STEP_TOKEN=$(step ca token "$CN" --provisioner "$PROVISIONER" --key "$base/$1.jwk")
+  export STEP_TOKEN
+  step ca certificate --force --kty EC --crv P-256 "$CN" "$tmp/tls.crt" "$tmp/tls.key"
+  valid "$tmp/tls.crt"
+  # Interrupted between the two files, the next run must find no certificate, not one of another key.
+  rm -f "$dir/tls.crt"
+  put tls.key "$MODE"
+fi
+touch "$pending"
+put tls.crt 0644
+reload

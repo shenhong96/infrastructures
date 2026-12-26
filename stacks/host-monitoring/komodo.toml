@@ -16,5 +16,8 @@ config_files = [
   { path = "lxc-cpu/metrics.sh", services = ["lxc-cpu"], requires = "Restart" },
   { path = "readonly-proxy/default.conf.template", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "readonly-proxy/05-diag-wake-group.sh", services = ["hermes-homelab-gateway"], requires = "Restart" },
+  { path = "readonly-proxy/gateway.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
+  { path = "readonly-proxy/mtls.conf", services = ["hermes-homelab-gateway"], requires = "Restart" },
+  { path = "readonly-proxy/40-mtls.sh", services = ["hermes-homelab-gateway"], requires = "Restart" },
   { path = "proxy-alloy.alloy", services = ["proxy-alloy"], requires = "Restart" },
 ]

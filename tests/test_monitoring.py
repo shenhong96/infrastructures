@@ -130,8 +130,34 @@ class LxcCpu(unittest.TestCase):
 
 
 class ReadOnlyProxy(unittest.TestCase):
+    def conf(self):
+        return "".join((HOST / "readonly-proxy" / f).read_text() for f in ("default.conf.template", "gateway.conf"))
+
+    def test_both_listeners_serve_the_same_file_and_nothing_else(self):
+        servers = {}
+        for name in ("default.conf.template", "mtls.conf"):
+            text = (HOST / "readonly-proxy" / name).read_text()
+            body = re.search(r"^server \{\n(.*?)^\}", text, re.M | re.S).group(1)
+            servers[name] = [l.strip() for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
+        shared = "include /etc/nginx/gateway/gateway.conf;"
+        self.assertEqual(servers["default.conf.template"], ["listen 9091;", shared])
+        extra = servers["mtls.conf"]
+        self.assertEqual(extra[0], "listen 9443 ssl;")
+        self.assertEqual(extra[-2:], ["if ($caller_ok = 0) { return 403; }", shared])
+        self.assertIn("ssl_verify_client on;", extra)
+        self.assertTrue(all(l.startswith("ssl_") for l in extra[1:-2]), extra)
+
+    def test_only_hermes_is_let_in_on_9443(self):
+        block = re.search(r"map \$ssl_client_s_dn \$caller_ok \{(.*?)\n\}", (HOST / "readonly-proxy/mtls.conf").read_text(), re.S).group(1)
+        self.assertEqual(block.split(), ["default", "0;", r'"~^CN=hermes\.client\.home\.arpa\z"', "1;"])
+
+    def test_no_provisioner_key_in_the_container(self):
+        """/etc/pki-identity itself holds the keys that mint; only the gateway's own folder may go in."""
+        compose = (HOST / "compose.yaml").read_text()
+        self.assertEqual(re.findall(r"^\s*-\s*(/etc/\S*:\S*)", compose, re.M), ["/etc/pki-identity/gateway:/etc/nginx/pki:ro"])
+
     def test_proxy_allows_only_get_and_the_listed_paths(self):
-        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        conf = self.conf()
         self.assertIn("if ($method_ok = 0) { return 403; }", conf)
         self.assertNotRegex(conf, r"limit_except|\bPUT\b|\bDELETE\b|\bPATCH\b")
         block = re.search(r'map "\$request_method:\$uri" \$method_ok \{(.*?)\}', conf, re.S).group(1)
@@ -149,11 +175,12 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertIn("location / { return 403; }", conf)
 
     def test_diag_logs_never_carry_the_path(self):
-        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        conf = self.conf()
         fmts = re.findall(r"log_format\s+(\w+)\s+.*?;\n", conf, re.S)
         self.assertEqual(fmts, ["json"])
         fmt = re.search(r"log_format json .*?;\n", conf, re.S).group(0)
         self.assertIn('"uri":"$log_uri"', fmt)
+        self.assertIn('"port":"$server_port"', fmt)  # shows when nobody uses 9091 any more
         self.assertIn('add_header X-Homelab-Log-Policy path-only-v1 always;', conf)
         self.assertNotRegex(fmt, r"\$(request_uri|uri|args|query_string|request)\b")
         block = re.search(r"map \$uri \$log_uri \{(.*?)\}", conf, re.S).group(1)
@@ -166,7 +193,7 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertNotRegex(conf, r"access_log\s+\S+\s+(?!json;)\w+;")
 
     def test_diag_log_names_every_diag_app(self):
-        conf = (HOST / "readonly-proxy/default.conf.template").read_text()
+        conf = self.conf()
         logged = re.search(r"\(\?<a>([\w|-]+)\)", conf).group(1).split("|")
         config = (ROOT / "ansible/roles/diag/templates/config.json.j2").read_text()
         apps = re.findall(r"^\s+'([\w-]+)': \{'base':", config, re.M)
@@ -176,6 +203,43 @@ class ReadOnlyProxy(unittest.TestCase):
         compose = (HOST / "compose.yaml").read_text()
         mounts = re.findall(r"^\s*-\s*(/run/diag-wake\S*)", compose, re.M)
         self.assertEqual(mounts, ["/run/diag-wake:/run/diag-wake:ro"])
+
+
+class AlertmanagerSwitch(unittest.TestCase):
+    """start.sh with a stand-in for Alertmanager; mtls_alertmanager_lab.py runs the real one."""
+    def config(self, trial="exit 0", **env):
+        """The configuration it starts with. `trial` is how the trial start ends."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp, "alertmanager")
+            fake.write_text(f"""#!/bin/sh
+case "$*" in *--storage.path=/tmp/trial*--web.listen-address=127.0.0.1:0*--cluster.listen-address=*) {trial} ;; esac
+cat "${{1#--config.file=}}"
+""")
+            fake.chmod(0o755)
+            script = (GRAFANA / "alertmanager-start.sh").read_text()
+            for old, new in (("/etc/alertmanager/alertmanager.yml", str(GRAFANA / "alertmanager.yml")), ("/tmp/alertmanager.yml", f"{tmp}/out.yml"),
+                             ("/tmp/trial.log", f"{tmp}/log"), ("timeout 3 ", ""), ("/bin/alertmanager", str(fake))):
+                self.assertIn(old, script)
+                script = script.replace(old, new)
+            return subprocess.run(["sh", "-c", script], env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout
+
+    def test_plain_unless_switched_on_and_the_trial_survives(self):
+        original = (GRAFANA / "alertmanager.yml").read_text()
+        self.assertRegex((GRAFANA / "compose.yaml").read_text(), r'HERMES_MTLS: "off"')
+        self.assertEqual(self.config(), original)
+        self.assertEqual(self.config(HERMES_MTLS="off"), original)
+        self.assertEqual(self.config(trial="exit 1", HERMES_MTLS="on"), original)
+
+    def test_switched_on_only_the_receivers_change_places(self):
+        plain = (GRAFANA / "alertmanager.yml").read_text()
+        on = self.config(HERMES_MTLS="on")
+        changed = [(a.strip(), b.strip()) for a, b in zip(plain.splitlines(), on.splitlines()) if a != b]
+        self.assertEqual(changed, [("- name: hermes", "- name: hermes-plain"), ("- name: hermes-mtls", "- name: hermes")])
+        urls = lambda text: dict(re.findall(r"- name: (hermes\S*)\n    webhook_configs:\n      - url: (\S+)", text))
+        self.assertEqual(urls(plain)["hermes"], "http://10.0.96.1:18864/alertmanager")
+        self.assertEqual(urls(on)["hermes"], "https://10.0.96.1:18865/alertmanager")
+        self.assertIn("server_name: receiver.mtls.home.arpa", on)
+        self.assertNotIn("insecure_skip_verify", on)
 
 
 class Probes(unittest.TestCase):
