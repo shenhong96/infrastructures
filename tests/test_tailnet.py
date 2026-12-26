@@ -38,6 +38,7 @@ class Apply(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(tempfile, "tempdir", d):
             tailnet.apply(net, area, want, plan)
+            return [f.read_text() for f in Path(d).iterdir()]
 
     def refused(self, message, net, area, want, plan):
         with self.assertRaisesRegex(SystemExit, message):
@@ -47,8 +48,9 @@ class Apply(unittest.TestCase):
     def test_the_policy_is_written_with_the_etag_of_the_plan(self):
         net = Fake(policy=OLD)
         etag = net.live("policy")[1]
-        self.apply(net, "policy", NEW, confirm(net, "policy", NEW))
+        backups = self.apply(net, "policy", NEW, confirm(net, "policy", NEW))
         self.assertEqual(net.writes, [("POST", NEW, etag)])
+        self.assertEqual(backups, [OLD])
 
     def test_a_change_since_the_plan_is_refused(self):
         net = Fake(policy=OLD)
@@ -69,6 +71,20 @@ class Apply(unittest.TestCase):
         want = tailnet.canonical("settings", '{"days": 90}')
         net.writes.clear()
         self.refused("must keep readOnly", net, "settings", want, confirm(net, "settings", want))
+
+    def test_settings_leave_out_the_read_only_twin_of_route_selection(self):
+        live = tailnet.canonical("settings", '{"regionalRoutingOn": true, "routeSelection": "regional-routing", "on": false}')
+        want = tailnet.canonical("settings", '{"regionalRoutingOn": false, "routeSelection": "active-passive-failover", "on": 0}')
+        self.assertEqual(json.loads(tailnet.body("settings", live, want)), {"routeSelection": "active-passive-failover", "on": 0})
+
+    def test_a_token_of_two_lines_is_refused_without_showing_it(self):
+        with mock.patch.dict("os.environ", clear=True), mock.patch.object(tailnet.getpass, "getpass", return_value="made-up\nb"), \
+                self.assertRaises(SystemExit) as e:
+            tailnet.token()
+        self.assertNotIn("made-up", str(e.exception))
+
+    def test_a_change_of_line_endings_is_shown(self):
+        self.assertTrue(tailnet.diff(OLD, OLD.rstrip()))
 
     def test_a_policy_changed_during_the_write_is_refused(self):
         net = tailnet.Tailnet("t")

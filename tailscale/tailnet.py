@@ -4,6 +4,7 @@ import argparse
 import difflib
 import getpass
 import hashlib
+import http.client
 import json
 import os
 import shlex
@@ -48,7 +49,7 @@ class Tailnet:
             if e.code == 412:
                 sys.exit("refused: the live policy changed since the plan; plan again")
             sys.exit(f"{method} {path}: HTTP {e.code}: {e.read().decode(errors='replace')[:2000]}")
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             sys.exit(f"{method} {path}: {e}: " + ("nothing was read" if body is None else "it may have been applied; plan again"))
 
     def live(self, area):
@@ -74,11 +75,14 @@ def canonical(area, text):
     doc = json.loads(text)
     if not isinstance(doc, dict) or not doc:
         sys.exit(f"{area}: not a JSON object with content")
+    if area == "settings":
+        doc.pop("regionalRoutingOn", None)
     return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
 def diff(live, want):
-    return "\n".join(difflib.unified_diff(live.splitlines(), want.splitlines(), "live", "wanted", lineterm=""))
+    lines = "\n".join(difflib.unified_diff(live.splitlines(), want.splitlines(), "live", "wanted", lineterm=""))
+    return lines or ("only line endings differ" if live != want else "")
 
 
 def plan_id(area, live, etag, want):
@@ -92,7 +96,7 @@ def body(area, live, want):
     old, new = json.loads(live), json.loads(want)
     if gone := old.keys() - new.keys():
         sys.exit(f"settings: the wanted state must keep {', '.join(sorted(gone))}: a patch can't remove a field")
-    return json.dumps({k: v for k, v in new.items() if k not in old or old[k] != v})
+    return json.dumps({k: v for k, v in new.items() if k not in old or json.dumps(old[k]) != json.dumps(v)})
 
 
 def apply(net, area, want, confirm):
@@ -106,9 +110,10 @@ def apply(net, area, want, confirm):
     send = body(area, live, want)
     with tempfile.NamedTemporaryFile("w", prefix=f"tailnet-{area}-before-", delete=False) as f:
         f.write(live)
-    print(f"the state before this apply: {f.name}")
+    print(f"the state before this apply: {f.name}", flush=True)
     path, method, media = AREAS[area]
     net.call(method, path, send, media, etag)
+    print(f"{area}: written; reading it back", flush=True)
     left = diff(net.live(area)[0], want)
     if left:
         sys.exit(f"written, but the tailnet still differs:\n{left}")
@@ -134,6 +139,8 @@ def save(area, text):
     old, version = load(area, missing_ok=True)
     if old == text:
         return print(f"{area}: unchanged")
+    if old is not None:
+        print(diff(old, text).replace("--- live", "--- saved", 1))
     if bao("put", "-mount=kv", f"-cas={version}", f"home/tailscale/{area}", "state=-", text=text).returncode:
         sys.exit(f"kv/home/tailscale/{area}: not written: no access, or no longer at version {version}")
     print(f"{area}: saved as version {version + 1}")
@@ -142,7 +149,10 @@ def save(area, text):
 def token():
     path = os.environ.get("TAILSCALE_TOKEN_FILE")
     value = Path(path).expanduser().read_text() if path else getpass.getpass("Tailscale API access token: ")
-    return value.strip()
+    value = value.strip()
+    if not value.isascii() or not value.isprintable() or not value or " " in value:
+        sys.exit("the token must be one line without spaces")
+    return value
 
 
 def read(path):
@@ -167,7 +177,7 @@ def main(argv=None):
         return save(a.area, canonical(a.area, read(a.file)))
     if a.cmd == "export":
         return sys.stdout.write(Tailnet(token()).live(a.area)[0])
-    want = canonical(a.area, read(a.file)) if a.file else load(a.area)[0]
+    want = canonical(a.area, read(a.file)) if a.file is not None else load(a.area)[0]
     net = Tailnet(token())
     if a.cmd == "apply":
         return apply(net, a.area, want, a.confirm)
@@ -177,9 +187,12 @@ def main(argv=None):
     if live == want:
         return print(f"{a.area}: no change")
     body(a.area, live, want)
-    source = f" --file {shlex.quote(a.file)}" if a.file else ""
+    source = f" --file {shlex.quote(a.file)}" if a.file is not None else ""
     print(f"{diff(live, want)}\n\nto apply: tailscale/tailnet.py apply {a.area}{source} --confirm {plan_id(a.area, live, etag, want)}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as e:
+        sys.exit(f"{type(e).__name__}: {e}")

@@ -6,7 +6,7 @@ A small Python script, run by you from the Mac against Tailscale's API. Nothing 
 |---|---|---|---|
 | `policy` | The policy file: access rules, SSH rules, tag owners, tests. Its text is kept as it is, comments included | `kv/home/tailscale/policy` | Replaced whole, with `If-Match` |
 | `dns` | Nameservers, split DNS, search paths, MagicDNS | `kv/home/tailscale/dns` | Replaced whole |
-| `settings` | Device and user approval, key lifetime, auto-updates, HTTPS and the other tailnet switches | `kv/home/tailscale/settings` | Only the fields that differ |
+| `settings` | Device and user approval, key lifetime, auto-updates, HTTPS and the other tailnet switches | `kv/home/tailscale/settings` | Only the fields that differ. `regionalRoutingOn` is left out: it is read-only and follows `routeSelection` |
 
 ## What stays out, and why
 
@@ -29,6 +29,8 @@ tailscale/tailnet.py apply policy --file ~/policy.hujson --confirm <the id from 
 tailscale/tailnet.py save policy ~/policy.hujson       # the new state, in OpenBao
 ```
 
+`save` shows what it changes in the stored state; OpenBao keeps the older versions.
+
 Without `--file`, `plan` and `apply` take the wanted state from OpenBao. After a change in the admin console, take it over with `tailscale/tailnet.py export policy > f`, then `save policy f`.
 
 What guards an apply:
@@ -43,7 +45,9 @@ What guards an apply:
 The API and the [admin console](https://login.tailscale.com/admin/acls) are on the internet, not on the tailnet, so both still work if a policy cuts you off. OpenBao may not. Turn off the exit node on the Mac if it has no internet, then either:
 
 - `plan` and `apply` with `--file` and the file that the apply printed, or
-- paste that file into the policy editor in the console.
+- for the policy, paste that file into the policy editor in the console.
+
+If an apply stops with an error after it printed `written`, the change is live. If it stopped before that with a timeout, run `plan` to see.
 
 ## Why not an existing tool
 
