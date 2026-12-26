@@ -38,7 +38,12 @@ Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On:
 **The heartbeat takes this path.** If it stops for 15 minutes the owner is paged. So, in this order:
 
 1. The Oracle receiver listens on 18865 with its certificate, and still on 18864. The firewall and OPNsense let `192.168.9.162` reach it.
-2. The CA has the provisioner `alertmanager` for `alertmanager.client.home.arpa` (`docs/pki.md`), and `ansible/host_vars/monitoring/secrets.sops.yml` holds its private half as `pki_identity_jwks.alertmanager`.
+2. The CA has the provisioner `alertmanager` for `alertmanager.client.home.arpa` (`docs/pki.md`), and OpenBao holds its private half:
+
+   ```sh
+   jq '{pki_identity_jwks: {"alertmanager": tojson}}' alertmanager.key.json | bao kv patch -mount=kv home/ansible/shared/monitoring -
+   ```
+
 3. A new file `ansible/host_vars/monitoring/main.yml`, then `--tags pki_identity`. Alertmanager reads the files for each connection, so there is nothing to reload:
 
    ```yaml
