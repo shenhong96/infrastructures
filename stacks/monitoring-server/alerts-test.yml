@@ -375,6 +375,34 @@ tests:
         exp_alerts:
           - exp_labels: {job: vpn-ports, instance: "192.168.9.156:6767", service: bazarr, severity: warning, tier: warn, parent_host: proxmox, runbook: media-stack}
             exp_annotations: {summary: "bazarr: 192.168.9.156:6767 refuses connections"}
+  - name: the private CA down for ten minutes alerts, not before
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="pki",instance="https://192.168.9.246:9000/health",service="step-ca"}'
+        values: '1x2 0x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PrivateCaDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: PrivateCaDown
+        exp_alerts:
+          - exp_labels: {job: pki, instance: "https://192.168.9.246:9000/health", service: step-ca, severity: warning, tier: warn, parent_host: proxmox, runbook: private-ca}
+            exp_annotations: {summary: "The private CA fails its probe, or the probe is gone. While it is down, mTLS certificates stop renewing and expire within days"}
+  - name: a healthy private CA is quiet, a probe that went missing alerts after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="pki",instance="https://192.168.9.246:9000/health",service="step-ca"}'
+        values: '1x5 _x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: PrivateCaDown
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: PrivateCaDown
+        exp_alerts:
+          - exp_labels: {job: pki, severity: warning, tier: warn, parent_host: proxmox, runbook: private-ca}
+            exp_annotations: {summary: "The private CA fails its probe, or the probe is gone. While it is down, mTLS certificates stop renewing and expire within days"}
   - name: the daily apt evidence job is overdue after two days without success, not before
     interval: 1h
     input_series:

@@ -28,6 +28,7 @@ services:
     command: ['--config.file=/etc/blackbox/blackbox.yml']
     volumes:
       - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
+      - ./pki-root.crt:/etc/blackbox/pki-root.crt:ro
 
   # TLS pins pve-host.crt (the CA lacks keyUsage): recopy pve-ssl.pem when Proxmox renews it (by 2028-03).
   pve-exporter:

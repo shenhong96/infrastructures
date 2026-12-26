@@ -214,6 +214,10 @@ class Monitoring(unittest.TestCase):
         self.assertNotIn('"pki"', out)
         self.assertNotIn('"123"', out)
 
+    def test_the_probe_trusts_the_root_the_identities_use(self):
+        self.assertEqual((ROOT / "stacks/monitoring-server/pki-root.crt").read_text(),
+                         (ROOT / "ansible/roles/pki_identity/files/root_ca.crt").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
