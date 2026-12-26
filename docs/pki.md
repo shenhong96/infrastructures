@@ -195,11 +195,11 @@ rm /dev/shm/mk
 This replaces the old key, so the old intermediate stops working at once. Then sign the new intermediate (touch). Set `KMS` first: without it `step` tries the factory PIN and spends a PIN try.
 
 ```sh
-cd /root/ceremony
 KMS='yubikey:pin-source=/etc/step-ca/secrets/yubikey_pin'
 step certificate create "Homelab Intermediate CA" /etc/step-ca/certs/intermediate_ca.crt \
   --template /etc/step-ca/templates/intermediate.tpl --kms "$KMS" --key 'yubikey:slot-id=9a' \
-  --ca root_ca.crt --ca-kms "$KMS" --ca-key 'yubikey:slot-id=9c' --not-after 17520h --force
+  --ca /etc/step-ca/certs/root_ca.crt --ca-kms "$KMS" --ca-key 'yubikey:slot-id=9c' --not-after 17520h --force
+chown root:step /etc/step-ca/certs/*.crt; chmod 0644 /etc/step-ca/certs/*.crt
 ykman piv certificates import 9a /etc/step-ca/certs/intermediate_ca.crt   # asks for the management key
 ```
  Then `systemctl start step-ca`. The CA is down for those minutes; client certificates ride it out. The same goes for a change to the permitted names: run `--tags pki` first so the template has them. Nothing that trusts the root changes. If the PIN is ever in doubt, change it (`ykman piv access change-pin`) and the file. If CT 123 or the host was broken into, change the PIN and make a new intermediate, and a new root if they may have signed anything: a new intermediate alone does not invalidate it.
@@ -208,12 +208,12 @@ ykman piv certificates import 9a /etc/step-ca/certs/intermediate_ca.crt   # asks
 
 - **Stop issuing:** `pct exec 123 -- systemctl disable --now step-ca`. Certificates already issued stay valid until they expire (at most 90 days).
 - **Take the key back from the container** (this stops the CA: the intermediate key goes with it): set `proxmox_host_ca_yubikey_product: ""`, run `--tags host_pki`, then unplug and replug the key (the rule's effect on a key already plugged in is not undone by deleting the rule alone).
-- **Remove the container:** `pct stop 123`, then `pct destroy 123 --purge` (yours to run: it is irreversible), then revert this PR. Both CA keys stay on the YubiKey; `ykman piv reset` erases them.
+- **Remove the container:** revert this PR first, or `ProxmoxGuestDown` and `ProxmoxGuestMissing` alert. Then `pct stop 123` and `pct destroy 123 --purge` (yours to run: it is irreversible). Both CA keys stay on the YubiKey; `ykman piv reset` erases them.
 - **If the root itself is compromised or lost:** make a new root on the key (`ykman piv reset` wipes it, after which the ceremony starts over) and replace trust everywhere. There is no shortcut, which is why the key needs both a PIN and a touch.
 
 ## Limits
 
-Anyone on the LAN can open ACME orders without proving anything, and step-ca keeps each one. About 30,000 orders used 256 MB of memory in a test, so the unit gets 1 GB, and a flood can still fill the 8 GB disk. To recover: stop step-ca, empty `/etc/step-ca/db`, start it. Certificates already issued keep working.
+Anyone on the LAN can open ACME orders without proving anything, and step-ca keeps each one. About 30,000 orders used 256 MB of memory in a test, so the unit gets 1 GB, and a flood can still fill the 8 GB disk. To recover: `systemctl stop step-ca`, `find /etc/step-ca/db -mindepth 1 -delete` (keep the folder: `step` owns it), start it. Certificates already issued keep working.
 
 **HTTP-01 proves only who holds an address at that moment.** ARP spoofing is possible on this LAN, so a machine that takes over the address of Proxmox or the router can get a valid server certificate for it. Do not install the root in browsers before that is fenced. The mTLS identities are not affected.
 

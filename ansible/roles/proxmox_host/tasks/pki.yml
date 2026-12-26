@@ -14,11 +14,12 @@
   ansible.builtin.file:
     path: /etc/udev/rules.d/70-yubikey-ca.rules
     state: absent
+  register: proxmox_host_yubikey_rule_removed
   when: proxmox_host_ca_yubikey_product | length == 0
 
-- name: Udev reads the new rule
+- name: Udev reads the change
   ansible.builtin.command: udevadm control --reload-rules
-  when: proxmox_host_yubikey_rule is changed and not ansible_check_mode
+  when: (proxmox_host_yubikey_rule is changed or proxmox_host_yubikey_rule_removed is changed) and not ansible_check_mode
   changed_when: true
 
 - name: Apply it to the plugged-in key

@@ -30,7 +30,16 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Stop pcscd
+  register: pki_pcscd_args
+  notify: Restart step-ca
+
+# Not a handler: step-ca starts later in this file and must meet the new arguments.
+# Socket-activated, so the next client starts it again.
+- name: Pcscd stopped, to read them
+  ansible.builtin.systemd_service:
+    name: pcscd.service
+    state: stopped
+  when: pki_pcscd_args is changed and not ansible_check_mode
 
 - name: Pcscd on (socket-activated)
   ansible.builtin.systemd_service:
