@@ -10,7 +10,12 @@ on=/etc/nginx/conf.d/mtls.conf
 taken() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -qE ':24E3 [0-9A-F]+:0000 0A'; }
 
 if [ "${1:-}" = check ]; then
-  [ ! -e /etc/nginx/pki/tls.crt ] || [ -e "$on" ]
+  [ -e /etc/nginx/pki/tls.crt ] || exit 0
+  [ -e "$on" ] || exit 1
+  # `nginx -s reload` answers before it binds, and nginx may only just be starting.
+  for _ in 1 2 3 4 5; do ! taken || exit 0; sleep 1; done
+  echo "9443 is configured, but nothing listens on it" >&2
+  exit 1
 elif [ "${1:-}" != reload ]; then
   rm -f "$on"
   [ -e /etc/nginx/pki/tls.crt ] || exit 0

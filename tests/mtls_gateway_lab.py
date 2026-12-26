@@ -241,6 +241,9 @@ def lab():
     up9091()
     say("taken at a later start, nothing due: every run fails", (True, True), (run().returncode != 0, run().returncode != 0))
     free(squatter)
+    docker("exec", NGINX, "cp", "/etc/nginx/gateway/mtls.conf", "/etc/nginx/conf.d/mtls.conf")
+    say("  configured but not listening: the check fails", 1,
+        docker("exec", NGINX, "/docker-entrypoint.d/40-mtls.sh", "check", check=False).returncode)
     say("  freed: the next run opens it", (0, "400"), (run().returncode, mtls(cert=None)[:3]))
     say("  and the one after has nothing to do", 0, run().returncode)
     host("rm /etc/pki-identity/gateway/tls.*")

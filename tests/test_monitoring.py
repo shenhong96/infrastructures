@@ -144,7 +144,9 @@ class ReadOnlyProxy(unittest.TestCase):
         extra = servers["mtls.conf"]
         self.assertEqual(extra[0], "listen 9443 ssl;")
         self.assertEqual(extra[-2:], ["if ($caller_ok = 0) { return 403; }", shared])
-        self.assertIn("ssl_verify_client on;", extra)
+        for line in ("ssl_verify_client on;", "ssl_client_certificate /etc/nginx/pki/root_ca.crt;",
+                     "ssl_session_tickets off;", "ssl_protocols TLSv1.2 TLSv1.3;"):
+            self.assertIn(line, extra)
         self.assertTrue(all(l.startswith("ssl_") for l in extra[1:-2]), extra)
 
     def test_only_hermes_is_let_in_on_9443(self):
