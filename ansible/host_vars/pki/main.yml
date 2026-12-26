@@ -4,6 +4,24 @@ lxc_template: debian-13-standard_13.6-1_amd64.tar.zst
 
 # Public keys only; the private halves are in OpenBao.
 pki_client_provisioners:
-  - {name: hermes, names: [hermes.client.home.arpa], key: {kty: EC, crv: P-256, x: Lrl6LoZZLXFCCQutA649vSyVRaeevFLegJKgH2Af4AQ, y: RFizYWT9pTt-kVnbNyszCd8nTst1D8EoCdej8WQmhbs, kid: 1tu8lJOmkzUsI_v5r-ccsnK_lLqujS_Bk4uXmIBHJ34, use: sig, alg: ES256}}
+  - name: hermes
+    names: [hermes.client.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: Lrl6LoZZLXFCCQutA649vSyVRaeevFLegJKgH2Af4AQ
+      y: RFizYWT9pTt-kVnbNyszCd8nTst1D8EoCdej8WQmhbs
+      kid: 1tu8lJOmkzUsI_v5r-ccsnK_lLqujS_Bk4uXmIBHJ34
+      use: sig
+      alg: ES256
 pki_server_provisioners:
-  - {name: gateway, names: [gateway.mtls.home.arpa], key: {kty: EC, crv: P-256, x: T-LLh5uMDLs2TBqfkD8BC0YHIavH-mbEXNHleVnW21k, y: szEjrOKBBkkdhi1PmwUBMEVwCkIleGDEiclS7kVbMFg, kid: M1mHNgKB2VrW5Ibf9f3r1Y95HRdgyfzM32otwcSS_fA, use: sig, alg: ES256}}
+  - name: gateway
+    names: [gateway.mtls.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: T-LLh5uMDLs2TBqfkD8BC0YHIavH-mbEXNHleVnW21k
+      y: szEjrOKBBkkdhi1PmwUBMEVwCkIleGDEiclS7kVbMFg
+      kid: M1mHNgKB2VrW5Ibf9f3r1Y95HRdgyfzM32otwcSS_fA
+      use: sig
+      alg: ES256
