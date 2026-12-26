@@ -9,7 +9,7 @@
 - name: Every identity has its provisioner key
   ansible.builtin.assert:
     that: pki_identity_jwks[item.name] | default('') | length > 0
-    fail_msg: pki_identity_jwks.{{ item.name }} is missing from this host's secrets.sops.yml
+    fail_msg: pki_identity_jwks.{{ item.name }} is missing from this host's entry in OpenBao (bao_path in its bao.yml)
     quiet: true
   loop: "{{ pki_identity_list }}"
   loop_control:
