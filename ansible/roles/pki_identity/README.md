@@ -49,7 +49,13 @@ The access log's `port` field tells the two ports apart: 9091 can close once not
 
 Needs the gateway section's steps 1 and 4 done. Coverage keeps answering on 8795; port 8796 is the same API for the certificate `gateway.client.home.arpa` only, from the same allowed addresses.
 
-1. Key pairs for the provisioners `coverage` (in `pki_server_provisioners`, name `coverage.mtls.home.arpa`) and `gateway-client` (in `pki_client_provisioners`, name `gateway.client.home.arpa`). Private halves: `pki_identity_jwks.coverage` in `ansible/host_vars/vpn/secrets.sops.yml`, `pki_identity_jwks.gateway-client` in `ansible/host_vars/proxmox/secrets.sops.yml`.
+1. Key pairs for the provisioners `coverage` (in `pki_server_provisioners`, name `coverage.mtls.home.arpa`) and `gateway-client` (in `pki_client_provisioners`, name `gateway.client.home.arpa`). Private halves, in OpenBao:
+
+   ```sh
+   jq '{pki_identity_jwks: {"coverage": tojson}}' coverage.key.json | bao kv patch -mount=kv home/ansible/shared/vpn -
+   jq '{pki_identity_jwks: {"gateway-client": tojson}}' gateway-client.key.json | bao kv patch -mount=kv home/ansible/owner/proxmox -
+   ```
+
 2. A new file `ansible/host_vars/vpn/main.yml`. Coverage reads its certificate for every connection, so there is nothing to reload:
 
    ```yaml
