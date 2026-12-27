@@ -26,6 +26,7 @@ tailscale/tailnet.py plan policy                          # no change, or a diff
 tailscale/tailnet.py export policy > ~/policy.hujson   # start from live, then edit the file
 tailscale/tailnet.py plan policy --file ~/policy.hujson
 tailscale/tailnet.py apply policy --file ~/policy.hujson --confirm <the id from the plan>
+tailscale/tailnet.py export policy > ~/policy.hujson   # Tailscale changes the layout when it stores the policy
 tailscale/tailnet.py save policy ~/policy.hujson       # the new state, in OpenBao
 ```
 
@@ -38,7 +39,7 @@ What guards an apply:
 - **The id** covers the area, the live state and the wanted state. If any of them changed since the plan, the apply refuses.
 - **`If-Match`** makes Tailscale itself refuse a policy write when someone edited the policy in the last moment. DNS and settings have no such check in the API, so a change within the same second or so could be overwritten.
 - **Tailscale validates the policy** and runs its `tests` and `sshTests`, in the plan and again in the apply. Put the access you can't lose in `tests` before you change a rule. A user as `src` is tested over IPv4 only; use a device's address for IPv6.
-- **The state before the apply** is written to a local file, and the tool reads the tailnet again afterwards.
+- **The state before the apply** is written to a local file, and the tool reads the tailnet again afterwards. A policy that differs only in layout (spaces, line breaks, trailing commas) counts as applied.
 
 ## Rollback
 

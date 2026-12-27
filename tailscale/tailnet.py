@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -85,6 +86,17 @@ def diff(live, want):
     return lines or ("only line endings differ" if live != want else "")
 
 
+def tokens(policy):
+    """The policy without its layout: Tailscale reformats the text when it stores it."""
+    found = [t.rstrip() for t in re.findall(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|[^\s"/,:\[\]{}]+|\S', policy, re.S)]
+    kept = []
+    for i, t in enumerate(found):
+        after = next((n for n in found[i + 1:] if not n.startswith(("//", "/*"))), "")
+        if t != "," or after not in ("]", "}"):
+            kept.append(t)
+    return kept
+
+
 def plan_id(area, live, etag, want):
     return hashlib.sha256(json.dumps([area, live, etag, want]).encode()).hexdigest()[:16]
 
@@ -114,7 +126,10 @@ def apply(net, area, want, confirm):
     path, method, media = AREAS[area]
     net.call(method, path, send, media, etag)
     print(f"{area}: written; reading it back", flush=True)
-    left = diff(net.live(area)[0], want)
+    now = net.live(area)[0]
+    left = diff(now, want)
+    if left and area == "policy" and tokens(now) == tokens(want):
+        return print("policy: applied; Tailscale changed only the layout, so save what export prints, not your file")
     if left:
         sys.exit(f"written, but the tailnet still differs:\n{left}")
     print(f"{area}: applied; live and wanted are the same")
