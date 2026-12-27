@@ -89,12 +89,13 @@ def diff(live, want):
 def tokens(policy):
     """The policy without its layout: Tailscale reformats the text when it stores it."""
     found = [t.rstrip() for t in re.findall(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|[^\s"/,:\[\]{}]+|\S', policy, re.S)]
-    kept = []
-    for i, t in enumerate(found):
-        after = next((n for n in found[i + 1:] if not n.startswith(("//", "/*"))), "")
+    kept, after = [], ""
+    for t in reversed(found):
         if t != "," or after not in ("]", "}"):
             kept.append(t)
-    return kept
+        if not t.startswith(("//", "/*")):
+            after = t
+    return kept[::-1]
 
 
 def plan_id(area, live, etag, want):
