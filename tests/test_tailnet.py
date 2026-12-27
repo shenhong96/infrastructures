@@ -16,8 +16,8 @@ NEW = OLD.replace('"*:*"', '"192.0.2.1:22"')
 
 
 class Fake(tailnet.Tailnet):
-    def __init__(self, invalid=False, **state):
-        self.state, self.invalid, self.writes = state, invalid, []
+    def __init__(self, invalid=False, stored=None, **state):
+        self.state, self.invalid, self.stored, self.writes = state, invalid, stored, []
 
     def call(self, method, path, body=None, media="application/json", etag=None):
         if path == "acl/validate":
@@ -26,6 +26,8 @@ class Fake(tailnet.Tailnet):
         if method != "GET":
             self.writes.append((method, body, etag))
             self.state[area] = json.dumps({**json.loads(self.state[area]), **json.loads(body)}) if method == "PATCH" else body
+            if self.stored:
+                self.state[area] = self.stored(body)
         return self.state[area], f'"{hash(self.state[area])}"' if area == "policy" else None
 
 
@@ -62,6 +64,23 @@ class Apply(unittest.TestCase):
     def test_a_policy_that_fails_its_tests_is_not_written(self):
         net = Fake(policy=OLD, invalid=True)
         self.refused("not valid", net, "policy", NEW, confirm(net, "policy", NEW))
+
+    def test_a_policy_stored_with_another_layout_counts_as_applied(self):
+        want = NEW.replace('["192.0.2.1:22"]', '["192.0.2.1:22" // ssh\n]')
+        stored = NEW.replace('["192.0.2.1:22"]', '[\r\n\t"192.0.2.1:22", // ssh\r\n]')
+        self.assertNotEqual(tailnet.tokens(want), tailnet.tokens(OLD))
+        net = Fake(policy=OLD, stored=lambda _: stored)
+        self.apply(net, "policy", want, confirm(net, "policy", want))
+        self.assertEqual(net.state["policy"], stored)
+
+    def test_a_policy_stored_with_other_content_is_an_error(self):
+        want = NEW.replace("{", '{"note": "a, ] // b \\" /* c */",', 1)
+        for old, new in (("192.0.2.1", "192.0.2.2"), ("// everyone", "// every one"), ('"accept"', '"acc ept"'), ('"src": ["*"], ', ""),
+                         ("a, ]", "a ]"), ("// b", "// d"), ("/* c", "/*c"), ('\\" /*', '\\"  /*')):
+            self.assertIn(old, want)
+            net = Fake(policy=OLD, stored=lambda text: text.replace(old, new))
+            with self.subTest(new), self.assertRaisesRegex(SystemExit, "still differs"):
+                self.apply(net, "policy", want, confirm(net, "policy", want))
 
     def test_settings_send_only_what_differs(self):
         net = Fake(settings='{"readOnly": "x", "days": 180}')
