@@ -153,9 +153,9 @@ class ReadOnlyProxy(unittest.TestCase):
         block = re.search(r"map \$ssl_client_s_dn \$caller_ok \{(.*?)\n\}", (HOST / "readonly-proxy/mtls.conf").read_text(), re.S).group(1)
         self.assertEqual(block.split(), ["default", "0;", r'"~^CN=hermes\.client\.home\.arpa\z"', "1;"])
 
-    def test_coverage_is_plain_until_switched_and_checks_the_server_then(self):
+    def test_coverage_goes_over_mtls_and_checks_the_server(self):
         proxy = HOST / "readonly-proxy"
-        self.assertRegex((HOST / "compose.yaml").read_text(), r'COVERAGE_MTLS: "off"')
+        self.assertRegex((HOST / "compose.yaml").read_text(), r'COVERAGE_MTLS: "on"')
         self.assertEqual((proxy / "coverage-plain.conf").read_text(), "proxy_pass http://192.168.9.156:8795;\n")
         self.assertEqual((proxy / "coverage-mtls.conf").read_text().splitlines(), [
             "proxy_ssl_name coverage.mtls.home.arpa;", "include /etc/nginx/gateway/upstream-mtls.conf;",
