@@ -31,14 +31,14 @@
     mode: "0755"
 
 # diag is left out on purpose: it is stopped unless in use and rebuilt from this repo.
-# bao_pve too: no Alloy inside, and its own snapshots instead of vzdump.
+# bao_pve and pki too: no Alloy inside. bao_pve has its own snapshots; pki is rebuilt by the ceremony (docs/pki.md).
 - name: Expected machines and backups
   ansible.builtin.copy:
     content: |
-      {% for host in ['proxmox'] + groups['containers'] | reject('in', ['diag', 'bao_pve']) %}
+      {% for host in ['proxmox'] + groups['containers'] | reject('in', ['diag', 'bao_pve', 'pki']) %}
       homelab_expected_host{host="{{ host }}"} 1
       {% endfor %}
-      {% for host in groups['containers'] | reject('in', ['diag', 'bao_pve']) %}
+      {% for host in groups['containers'] | reject('in', ['diag', 'bao_pve', 'pki']) %}
       homelab_expected_backup{vmid="{{ hostvars[host].vmid }}"} 1
       {% endfor %}
     dest: /var/lib/node_exporter/textfile/expected.prom

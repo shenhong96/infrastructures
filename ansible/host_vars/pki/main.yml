@@ -1,0 +1,47 @@
+# CT 123 is Debian 13 (as diag): pct.ostype does not pick the template, and the lxc role never
+# replaces a container it already created. Downloaded to `local` by the lxc role.
+lxc_template: debian-13-standard_13.6-1_amd64.tar.zst
+
+# Public keys only; the private halves are in OpenBao.
+pki_client_provisioners:
+  - name: hermes
+    names: [hermes.client.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: Lrl6LoZZLXFCCQutA649vSyVRaeevFLegJKgH2Af4AQ
+      y: RFizYWT9pTt-kVnbNyszCd8nTst1D8EoCdej8WQmhbs
+      kid: 1tu8lJOmkzUsI_v5r-ccsnK_lLqujS_Bk4uXmIBHJ34
+      use: sig
+      alg: ES256
+  - name: gateway-client
+    names: [gateway.client.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: geiAOEvtzIGbFeCTyIFqGj3Lb1skJrKcKJX3EJQXCDA
+      y: zrVgRSag8V3UCuYD-7GFwaKqHyB45JLR8YLKSCMFXf0
+      kid: 0_Vj295Grf_lVudws-FyU8NRg5R1N3VrVnsx8zB0GkQ
+      use: sig
+      alg: ES256
+pki_server_provisioners:
+  - name: gateway
+    names: [gateway.mtls.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: T-LLh5uMDLs2TBqfkD8BC0YHIavH-mbEXNHleVnW21k
+      y: szEjrOKBBkkdhi1PmwUBMEVwCkIleGDEiclS7kVbMFg
+      kid: M1mHNgKB2VrW5Ibf9f3r1Y95HRdgyfzM32otwcSS_fA
+      use: sig
+      alg: ES256
+  - name: coverage
+    names: [coverage.mtls.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: eoC1U5R4rwlpCeDDOoDiUW1Ycy9tN551jSscaiq4DkY
+      y: Xo9TZZOGuskujPWhT1J40MxKSClHOx_ucUIRMqwPKpg
+      kid: FahopeBliF5J6K5O-J48GZzNlV3b8i2NxkV1L_iLW4o
+      use: sig
+      alg: ES256

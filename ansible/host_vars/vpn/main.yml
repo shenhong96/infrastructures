@@ -1,0 +1,5 @@
+vpn_coverage_mtls_port: 8796
+pki_identity_list: # roles/pki_identity/README.md
+  - name: coverage
+    cn: coverage.mtls.home.arpa
+    reload: "true" # coverage reads its certificate for every connection

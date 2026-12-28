@@ -1,7 +1,9 @@
+set fallback
+
 tunnel_addr := 'https://127.0.0.1:8200'
 forward := '8200:192.168.9.164:8200'
 export BAO_ADDR := env('BAO_ADDR', tunnel_addr)
-export BAO_CACERT := env('BAO_CACERT', justfile_directory() / 'ansible/roles/openbao/files/ca.crt')
+export BAO_CACERT := env('BAO_CACERT', source_directory() / 'ansible/roles/openbao/files/ca.crt')
 stale_token := if env('BAO_TOKEN', '') + env('VAULT_TOKEN', '') == '' { '' } else { 'yes' }
 unexport BAO_TOKEN
 unexport VAULT_TOKEN

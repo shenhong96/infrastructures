@@ -295,7 +295,7 @@ class Requests(unittest.TestCase):
     def test_private_containers_are_not_readable(self):
         for names in logdoor.CONTAINERS.values():
             self.assertFalse(names & {"firefly-firefly-app-1", "pocket-id", "immich_server", "photoprism_wife",
-                                      "wallabag", "caldav2google", "qbittorrent", "scrutiny", "loki",
+                                      "caldav2google", "qbittorrent", "scrutiny", "loki",
                                       "logdoor-canary"})
 
     def test_container_lines_are_scrubbed_and_levelled_by_loki(self):

@@ -11,6 +11,7 @@ Config-as-code for the homelab: Ansible for the machines, Komodo for the apps, O
 | `ansible/` | The Proxmox host, the containers, the OS inside each one, and the three apps that aren't in Docker (GitLab, Jellyfin, Nextcloud). Runs from your Mac. |
 | `komodo/` | Komodo's own settings: servers, the resource sync, the 5-minute deploy job. |
 | `opnsense/` | The router's aliases, Unbound host overrides and their aliases, Unbound query forwards and DNS over TLS, WireGuard, Monit, dnsmasq DHCP (ranges, options, general settings), NAT (port forwards, outbound rules) and firewall filter rules, as encrypted state applied through its API. You run it from your Mac on the LAN; a merge applies nothing. See `opnsense/README.md`. |
+| `tailscale/` | The tailnet's policy file, DNS and settings, applied through Tailscale's API. You run it from your Mac; a merge applies nothing. See `tailscale/README.md`. |
 | `cloudflare/` | The Cloudflare zone: DNS, the geoblock rule, the tunnel and Access. Terraform Cloud plans it after a merge that touches it; you confirm the apply there. |
 | `stacks/<project>/` | One folder per Compose project as it runs today: `compose.yaml`, `komodo.toml`, and `secrets.bao` where it has secrets. Flat, not grouped by machine. |
 
@@ -109,6 +110,10 @@ The media stack on `vpn` (CT 118: the `vpn` WireGuard container, qBittorrent and
 - **Changing them:** edit the file in git, then `ansible-playbook site.yml --tags vpn` from the laptop (a merge doesn't apply it). Then redeploy `vpn` in Komodo for a compose change, or restart the `vpn` container for a tunnel change (that restarts everything in its network too). An edit made on the machine is overwritten by the next `--tags vpn` run.
 - **Not in git:** the apps' own config under `/root/<app>`, and the rest of `/root/wireguard/config` (`myannonymous.sh` is one of `base`'s secret files).
 - **Outside the repo:** the second torrent client runs outside the tunnel, so its torrent port must be forwarded on the router. Compose still reads `/root/.env` on the machine for interpolation.
+
+## Private CA
+
+CT 123 (`pki`) runs step-ca as the online intermediate CA. Both CA keys, the root and the intermediate, are on one YubiKey plugged into the Proxmox host (step-ca is built from source for that). It issues mTLS client certificates (Hermes) and, over ACME, server certificates. Setup, the by-hand root ceremony, renewal and rollback are in [docs/pki.md](docs/pki.md). Laptop only: `host_pki`, `lxc --limit pki`, then `pki`.
 
 ## Monitoring: the telemetry agent
 

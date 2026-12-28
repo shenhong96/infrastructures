@@ -19,6 +19,10 @@
   ansible.builtin.import_tasks: openbao.yml
   tags: host_openbao
 
+- name: What CT 123 needs from the host
+  ansible.builtin.import_tasks: pki.yml
+  tags: host_pki
+
 - name: What the monitoring server reads
   ansible.builtin.import_tasks: monitoring.yml
   tags: host_monitoring

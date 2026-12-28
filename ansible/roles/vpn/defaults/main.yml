@@ -1,0 +1,2 @@
+# 8796 opens the coverage API over mTLS as well (roles/pki_identity/README.md). 0 = plain only.
+vpn_coverage_mtls_port: 0

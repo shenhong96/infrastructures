@@ -55,7 +55,7 @@ HELPER = re.compile(r"/usr/local/sbin/(komodo-decrypt-(env|files)( [\w.-][\w./-]
 # compose_cmd_wrapper: only the redaction pipe, over plain env file names.
 WRAPPER = re.compile(r"set -o pipefail; \[\[COMPOSE_COMMAND\]\] \| /usr/local/sbin/komodo-redact-config( [\w.-]+)+")
 
-LAPTOP_TAGS = {"host", "lxc", "komodo", "periphery", "tailscale", "control", "github", "vpn", "diag", "openbao", "pki_identity", "qwen_tts", "llama_swap"}
+LAPTOP_TAGS = {"host", "lxc", "komodo", "periphery", "tailscale", "control", "github", "vpn", "diag", "openbao", "pki", "pki_identity", "qwen_tts", "llama_swap"}
 RISKY_TASK = re.compile(r"^\s*(?:-\s+)?(?:ansible\.(?:builtin|legacy)\.)?(shell|command|raw|script|get_url)\s*:")
 # Outside the inventory these can switch off host-key pinning or repoint a host: vars beat env.
 CONNECTION = re.compile(r"\b(ansible_(ssh_)?host_key_checking|ansible_ssh_(common_|extra_)?args|ansible_host|ansible_port)\s*(:|=(?!=))")

@@ -27,7 +27,7 @@ CONTAINER_LEVELS = {'err': 'error|fatal|critical', 'warning': 'error|fatal|criti
 # Security: default deny. Add a container only after reading its lines (no identities, paths, DNS or secrets).
 CONTAINERS = {host: frozenset(names.split()) for host, names in (
     ('apps', 'monitoring-alloy-1 speedtest aio-influxdb-1 gotify uptime-kuma traefik-traefik-1 traefik-certs-1 '
-             'immich_redis immich_machine_learning wallabag_redis komodo-core'),
+             'immich_redis immich_machine_learning komodo-core'),
     ('monitoring', 'prometheus alertmanager blackbox grafana scrutiny-influxdb pve-exporter'),
     ('vpn', 'monitoring-alloy-1 sonarr radarr prowlarr bazarr sabnzbd qui jackett flaresolverr'),
     ('proxy', 'monitoring-alloy-1 caddy'),
