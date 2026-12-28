@@ -1,0 +1,5 @@
+# The script is in OpenBao because this repo is public.
+- name: Private setup
+  ansible.windows.win_powershell:
+    script: "{{ gpu_private_script }}"
+  no_log: true
