@@ -144,7 +144,7 @@ def start_nginx(**env):
         else:
             src = str(STACK / src) if src.startswith("./") else named[src]
             mounts += ["-v", ":".join([src, dst, *ro])]
-    env = [a for k, v in {**svc["environment"], **env}.items() for a in ("-e", f"{k}={v}")]
+    env = [a for k, v in {**svc["environment"], "COVERAGE_MTLS": "off", **env}.items() for a in ("-e", f"{k}={v}")]
     docker("run", "-d", "--name", NGINX, "--network", f"container:{POD}", *mounts, *env, svc["image"])
 
 
