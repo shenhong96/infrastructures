@@ -355,13 +355,6 @@
         siteMonitor: http://192.168.9.151:8096
         server: my-docker
         container: firefly_firefly-app_1
-    - Wallabag:
-        icon: wallabag.png
-        href: http://192.168.9.151:8765
-        description: Read-it-later service
-        siteMonitor: http://192.168.9.151:8765
-        server: my-docker
-        container: wallabag
     - Gym logbook:
         icon: mdi-dumbbell
         href: https://gymlog.ahlooii.com
