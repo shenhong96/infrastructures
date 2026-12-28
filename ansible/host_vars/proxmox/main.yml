@@ -5,6 +5,10 @@ pki_identity_list: # roles/pki_identity/README.md
     cn: gateway.mtls.home.arpa
     reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
     check: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh check
+  - name: gateway-client
+    cn: gateway.client.home.arpa
+    reload: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh reload
+    check: docker exec hermes-homelab-gateway /docker-entrypoint.d/40-mtls.sh check
 
 host_packages:
   - vim
