@@ -700,6 +700,19 @@ tests:
         exp_alerts:
           - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: disk-health}
             exp_annotations: {summary: "No SMART collection for two hours"}
+  - name: a disk without a serial number does not hide that another one is gone
+    interval: 1m
+    input_series:
+      - series: 'smart_disk_info{disk="sdf",device="sdf",role="unassigned",model="Bridge",serial_tail="",host="proxmox"}'
+        values: '1x10 stale'
+      - series: 'smart_disk_info{disk="sdg",device="sdg",role="unassigned",model="Bridge",serial_tail="",host="proxmox"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: SmartDiskMissing
+        exp_alerts:
+          - exp_labels: {disk: sdf, severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}
+            exp_annotations: {summary: "sdf was reported in the last 24h and is gone"}
   - name: a disk that only got its label after the boot is not missing; an unmounted or replaced one is
     interval: 1m
     input_series:

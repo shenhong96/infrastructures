@@ -305,7 +305,7 @@ groups:
         expr: |
           count by (disk) (
             last_over_time(smart_disk_info{role!="unassigned"}[24h]) or
-            (last_over_time(smart_disk_info{role="unassigned"}[24h]) unless on (model, serial_tail) smart_disk_info)
+            (last_over_time(smart_disk_info{role="unassigned"}[24h]) unless on (model, serial_tail) smart_disk_info{serial_tail!=""})
           ) unless count by (disk) (smart_disk_info)
         for: 30m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: disk-health}

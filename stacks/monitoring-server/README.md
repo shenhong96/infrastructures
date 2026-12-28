@@ -38,10 +38,10 @@ Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On:
 **The heartbeat takes this path.** If it stops for 15 minutes the owner is paged. So, in this order:
 
 1. The Oracle receiver listens on 18865 with its certificate, and still on 18864. The firewall and OPNsense let `192.168.9.162` reach it.
-2. The CA has the provisioner `alertmanager` for `alertmanager.client.home.arpa` (`docs/pki.md`), and OpenBao holds its private half:
+2. The CA has the provisioner `alertmanager` for `alertmanager.client.home.arpa` (`docs/pki.md`; `pki_client_provisioners`, then `--tags pki`), and OpenBao holds its private half. Without `-method=patch`, a login that may not patch falls back to a write that drops the entry's other names:
 
    ```sh
-   jq '{pki_identity_jwks: {"alertmanager": tojson}}' alertmanager.key.json | bao kv patch -mount=kv home/ansible/shared/monitoring -
+   jq '{pki_identity_jwks: {"alertmanager": tojson}}' alertmanager.key.json | just bao kv patch -method=patch -mount=kv home/ansible/shared/monitoring -
    ```
 
 3. A new file `ansible/host_vars/monitoring/main.yml`, then `--tags pki_identity`. Alertmanager reads the files for each connection, so there is nothing to reload:
@@ -56,15 +56,16 @@ Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On:
        reload: "true"
    ```
 
-4. Try the path from the monitoring container before anything depends on it. This must print `403`, the receiver's answer to a missing bearer:
+4. Try the path from the monitoring container before anything depends on it. The first command must print nothing: Alertmanager's user can read the key. The second must print `403`, the receiver's answer to a missing bearer:
 
    ```sh
-   cd /etc/pki-identity/alertmanager && curl -s -o /dev/null -w '%{http_code}\n' --cacert root_ca.crt --cert tls.crt --key tls.key \
+   docker exec alertmanager sh -c 'cat /etc/pki-identity/tls.key > /dev/null'
+   cd /etc/pki-identity/alertmanager && curl -sS -o /dev/null -w '%{http_code}\n' --cacert root_ca.crt --cert tls.crt --key tls.key \
      --connect-to receiver.mtls.home.arpa:18865:10.0.96.1:18865 -X POST https://receiver.mtls.home.arpa:18865/alertmanager
    ```
 
 5. Set `HERMES_MTLS: "on"` and merge. Within 10 minutes check that `docker logs alertmanager` has neither `hermes stays plain` nor `Notify` errors.
-6. Close 18864 last, after some days, and only when Scrutiny no longer uses it.
+6. Close 18864 last, after some days, and only when Scrutiny no longer uses it. Take the plain fallback out of `alertmanager-start.sh` first.
 
 **Back:** `HERMES_MTLS: "off"`, merge. Held alerts go out on the plain path. This works only while 18864 is open.
 
