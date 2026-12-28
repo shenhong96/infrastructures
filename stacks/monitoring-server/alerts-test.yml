@@ -151,7 +151,7 @@ tests:
   - name: a Caddy site failing its probe for five minutes alerts, not before
     interval: 1m
     input_series:
-      - series: 'probe_success{job="caddy-https",instance="https://wallabag.ahlooii.com",service="wallabag"}'
+      - series: 'probe_success{job="caddy-https",instance="https://syncthing.ahlooii.com",service="syncthing"}'
         values: '0x10'
     alert_rule_test:
       - eval_time: 4m
@@ -160,8 +160,8 @@ tests:
       - eval_time: 6m
         alertname: CaddyProbeFailed
         exp_alerts:
-          - exp_labels: {job: caddy-https, instance: "https://wallabag.ahlooii.com", service: wallabag, severity: critical, tier: warn, parent_host: proxmox, runbook: caddy-ingress}
-            exp_annotations: {summary: "https://wallabag.ahlooii.com failed its probe through Caddy"}
+          - exp_labels: {job: caddy-https, instance: "https://syncthing.ahlooii.com", service: syncthing, severity: critical, tier: warn, parent_host: proxmox, runbook: caddy-ingress}
+            exp_annotations: {summary: "https://syncthing.ahlooii.com failed its probe through Caddy"}
   - name: a container in a restart loop alerts after ten minutes; a recreate or an update does not
     interval: 1m
     input_series:
