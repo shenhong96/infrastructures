@@ -24,6 +24,16 @@ pki_client_provisioners:
       kid: 0_Vj295Grf_lVudws-FyU8NRg5R1N3VrVnsx8zB0GkQ
       use: sig
       alg: ES256
+  - name: alertmanager
+    names: [alertmanager.client.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: y9w0cGO39zXgdzusp9sBYvPj3I-jxJth0TXy5mt3HlQ
+      y: r3bD2_Zmy9uDgrNIGIfZkSyi1x9K6ZBMnK4C-mrMNzs
+      kid: 7S-7G0q04eLguxPf5cEalgt4spoMv0OlKn0OLDiKue8
+      use: sig
+      alg: ES256
 pki_server_provisioners:
   - name: gateway
     names: [gateway.mtls.home.arpa]
@@ -43,5 +53,15 @@ pki_server_provisioners:
       x: eoC1U5R4rwlpCeDDOoDiUW1Ycy9tN551jSscaiq4DkY
       y: Xo9TZZOGuskujPWhT1J40MxKSClHOx_ucUIRMqwPKpg
       kid: FahopeBliF5J6K5O-J48GZzNlV3b8i2NxkV1L_iLW4o
+      use: sig
+      alg: ES256
+  - name: receiver
+    names: [receiver.mtls.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: kLSEZvNSsx0MClCHUcwEGVfsz2MvczkaWE9DkZrQn5Q
+      y: 9aYWpbFs0QfTcEtqiYJx5zAvqdeHKWqmZ_9vxCmjSMI
+      kid: g8v65KSgRVS69wFDRIAAJcVrURD_x7-pl0MmsWKS2PM
       use: sig
       alg: ES256

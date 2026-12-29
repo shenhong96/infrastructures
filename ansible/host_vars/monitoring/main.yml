@@ -1,0 +1,7 @@
+pki_identity_list: # roles/pki_identity/README.md
+  - name: alertmanager
+    cn: alertmanager.client.home.arpa
+    owner: "65534" # Alertmanager's user in its container
+    group: "65534"
+    mode: "0400"
+    reload: "true" # Alertmanager reads its certificate for every connection
