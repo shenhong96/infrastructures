@@ -17,6 +17,7 @@
   ansible.builtin.apt:
     name: "{{ podcast_feed_packages }}"
     state: present
+    install_recommends: false
     update_cache: true
     cache_valid_time: 3600
 
@@ -47,6 +48,7 @@
   ansible.builtin.apt:
     name: tailscale
     state: present
+    install_recommends: false
 
 - name: Unattended-upgrades includes Tailscale repo
   ansible.builtin.copy:
@@ -212,6 +214,8 @@
       Never expose Funnel on an untagged user node or multi-tag node.
     quiet: true
 
+# Note: `tailscale debug prefs` is an internal interface; if upstream renames a field this
+# task conservatively reports changed and re-applies `tailscale set`.
 - name: Verify live Tailscale prefs (no routes, no CorpDNS, no SSH, bland hostname)
   ansible.builtin.command: tailscale debug prefs
   vars:
@@ -251,6 +255,34 @@
       - podcast_feed_index_stat.stat.exists
       - podcast_feed_index_stat.stat.size == 0
     fail_msg: "{{ podcast_feed_dir }}/index.html must exist and be 0 bytes to prevent directory listing."
+    quiet: true
+
+# Refuse to enable public Funnel unless Proxmox is actively enforcing CT 125's default-drop firewall.
+- name: Check Proxmox firewall service is enabled and running
+  ansible.builtin.command: pve-firewall status
+  delegate_to: proxmox
+  register: podcast_feed_pve_fw_status
+  check_mode: false
+  changed_when: false
+
+- name: Check CT 125 firewall options on Proxmox
+  ansible.builtin.command: "pvesh get /nodes/proxmox/lxc/{{ vmid }}/firewall/options --output-format json"
+  delegate_to: proxmox
+  register: podcast_feed_pve_fw_opts
+  check_mode: false
+  changed_when: false
+
+- name: Require active default-drop Proxmox firewall before exposing Funnel
+  ansible.builtin.assert:
+    that:
+      - "'Status: enabled/running' in podcast_feed_pve_fw_status.stdout"
+      - (podcast_feed_pve_fw_opts.stdout | from_json).enable == 1
+      - (podcast_feed_pve_fw_opts.stdout | from_json).policy_in == 'DROP'
+      - (podcast_feed_pve_fw_opts.stdout | from_json).policy_out == 'DROP'
+      - (podcast_feed_pve_fw_opts.stdout | from_json).ipfilter == 1
+    fail_msg: >-
+      Refusing to enable Funnel: Proxmox firewall is not actively enforcing CT {{ vmid }}'s
+      default-drop rules (pve-firewall={{ podcast_feed_pve_fw_status.stdout | trim }}).
     quiet: true
 
 # Tailscale stores directory mounts in serve/funnel JSON with a trailing slash (/<token>/).

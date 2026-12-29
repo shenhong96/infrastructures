@@ -35,16 +35,16 @@ TEST_BASE_URL = f"https://media-feed.example.ts.net/{TEST_SLUG}"
 FIXED_NOW = dt.datetime(2026, 12, 29, 12, 0, 0, tzinfo=dt.timezone.utc)
 
 
-def load_sync_module():
-    script = HOST / "files/podcast-feed-sync"
-    loader = importlib.machinery.SourceFileLoader("podcast_feed_sync", str(script))
-    spec = importlib.util.spec_from_loader("podcast_feed_sync", loader)
+def load_module(name: str, script: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(script))
+    spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
 
 
-SYNC = load_sync_module()
+SYNC = load_module("podcast_feed_sync", HOST / "files/podcast-feed-sync")
+PROM = load_module("podcast_feed_prom", HOST / "files/podcast_feed_prom.py")
 
 
 class PodcastFeedSyncTests(unittest.TestCase):
@@ -445,6 +445,93 @@ class PodcastFeedSyncTests(unittest.TestCase):
         self.assertEqual(res["linked"], 1)
         self.assertEqual(list(self.feed.iterdir()), [])
 
+    def test_parent_dir_symlink_swap_between_phases_blocks_chmod_and_publish(self):
+        outside_dir = self.base / "outside"
+        outside_file = self.write_file(outside_dir / "01.mp3", b"private-outside", mode=0o600)
+        book_dir = self.books / "swapbook"
+        self.write_file(book_dir / "01.mp3", b"legit", mode=0o640)
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Swap"
+            source = "swapbook"
+            published = "2026-12-28"
+            """
+        )
+
+        orig_fix = SYNC.fix_world_readable_at
+
+        def swap_then_fix(books_root, rel_parts, expected_dev_ino):
+            # Attacker swaps parent directory `swapbook` for a symlink to outside_dir before phase 2.
+            (book_dir / "01.mp3").unlink()
+            book_dir.rmdir()
+            book_dir.symlink_to(outside_dir)
+            return orig_fix(books_root, rel_parts, expected_dev_ino)
+
+        with mock.patch.object(SYNC, "fix_world_readable_at", side_effect=swap_then_fix):
+            with self.assertRaisesRegex(SYNC.SyncError, "symlinked or non-directory"):
+                SYNC.sync(self.manifest, self.books, self.feed, fix_perms=True, now=FIXED_NOW)
+
+        # Outside file permissions must remain untouched (0600) and nothing published to feed_dir.
+        self.assertEqual(stat.S_IMODE(os.lstat(outside_file).st_mode), 0o600)
+        self.assertEqual(list(self.feed.iterdir()), [])
+
+    def test_feed_dir_rejects_subfolders_and_stray_files_and_cleans_stale_tmps(self):
+        self.write_file(self.books / "ok/01.mp3", b"audio")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "OK"
+            source = "ok"
+            published = "2026-12-28"
+            """
+        )
+        # Subfolder in feed_dir must be rejected.
+        sub = self.feed / "subdir"
+        sub.mkdir()
+        with self.assertRaisesRegex(SYNC.SyncError, "non-regular entry"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        sub.rmdir()
+
+        # Stray file in feed_dir must be rejected.
+        stray = self.write_file(self.feed / "notes.txt", b"leak")
+        with self.assertRaisesRegex(SYNC.SyncError, "unexpected file"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        stray.unlink()
+
+        # Stale sync temp file from an interrupted prior run is cleaned up.
+        stale = self.write_file(self.feed / "feed.xml.tmp", b"partial")
+        res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertFalse(stale.exists())
+        self.assertGreaterEqual(res["pruned"], 1)
+
+
+class PodcastFeedHealthPromTests(unittest.TestCase):
+    def test_funnel_serving_json_checks_without_exposing_token(self):
+        good = json.dumps({
+            "AllowFunnel": {"media-feed.example.ts.net:443": True},
+            "Web": {"media-feed.example.ts.net:443": {"Handlers": {f"/{TEST_SLUG}/": {"Path": "/srv/feed"}}}},
+        })
+        self.assertTrue(PROM.funnel_serving(good))
+        self.assertFalse(PROM.funnel_serving("{}"))
+        self.assertFalse(PROM.funnel_serving(json.dumps({"AllowFunnel": {"x": False}, "Web": {"x": {"Handlers": {"/a/": {}}}}})))
+        self.assertFalse(PROM.funnel_serving("not-json"))
+
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "podcast-feed.prom"
+            PROM.write_metric(dest, 1)
+            body = dest.read_text()
+            self.assertIn("homelab_podcast_feed_up 1\n", body)
+            self.assertNotIn(TEST_SLUG, body)
+
 
 @unittest.skipIf(yaml is None, "needs PyYAML and Jinja2")
 class PodcastFeedInfraInvariants(unittest.TestCase):
@@ -509,7 +596,12 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         self.assertIn("/etc/pve/firewall/125.fw", text)
         self.assertIn("/mnt/storage/podcast-feed/index.html", text)
         self.assertIn("/usr/local/sbin/podcast-feed-sync", text)
+        self.assertIn("/usr/local/bin/podcast_feed_prom.py", text)
+        self.assertIn("podcast-feed-health.timer", text)
         self.assertNotIn("tags:", text)
+        alerts = (ROOT / "stacks/monitoring-server/alerts.yml").read_text()
+        self.assertIn("alert: PodcastFeedDown", alerts)
+        self.assertIn("homelab_podcast_feed_up", alerts)
 
     def test_role_hardens_tailscaled_as_non_root_and_evaluates_funnel_status_json(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
@@ -535,9 +627,12 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
             self.assertIn(line, dropin.splitlines())
         # Must not manually chown /var/lib/tailscale back to root.
         self.assertNotIn("/var/lib/tailscale", text)
-        # Must lock off Tailscale SSH and verify tag:public-feed + empty index.html.
+        # Must lock off Tailscale SSH and verify tag:public-feed, empty index.html, and Proxmox firewall.
         self.assertIn("RunSSH", text)
         self.assertIn("--ssh=false", text)
+        self.assertIn("install_recommends: false", text)
+        self.assertIn("pve-firewall status", text)
+        self.assertIn("firewall/options --output-format json", text)
         self.assertIn("podcast_feed_ts_tags == [podcast_feed_tag]", text)
         self.assertIn("podcast_feed_index_stat.stat.size == 0", text)
 

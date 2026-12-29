@@ -38,6 +38,34 @@
     group: root
     mode: "0755"
 
+- name: Podcast feed health collector script
+  ansible.builtin.copy:
+    src: podcast_feed_prom.py
+    dest: /usr/local/bin/podcast_feed_prom.py
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Podcast feed health collector units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - podcast-feed-health.service
+    - podcast-feed-health.timer
+  register: proxmox_host_podcast_feed_health_units
+
+- name: Podcast feed health runs every 5 minutes
+  ansible.builtin.systemd_service:
+    name: podcast-feed-health.timer
+    enabled: true
+    state: "{{ 'restarted' if proxmox_host_podcast_feed_health_units.changed else 'started' }}"
+    daemon_reload: "{{ proxmox_host_podcast_feed_health_units.changed }}"
+  when: not (ansible_check_mode and proxmox_host_podcast_feed_health_units.changed)
+
 # pmxcfs refuses temp files and chmod, so write with tee, as firewall.yml does.
 - name: Read the podcast feed firewall file
   ansible.builtin.slurp:
