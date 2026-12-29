@@ -239,7 +239,7 @@ cat "${{1#--config.file=}}"
 
     def test_plain_unless_switched_on_and_the_trial_survives(self):
         original = (GRAFANA / "alertmanager.yml").read_text()
-        self.assertRegex((GRAFANA / "compose.yaml").read_text(), r'HERMES_MTLS: "off"')
+        self.assertRegex((GRAFANA / "compose.yaml").read_text(), r'HERMES_MTLS: "on"')
         self.assertEqual(self.config(), original)
         self.assertEqual(self.config(HERMES_MTLS="off"), original)
         self.assertEqual(self.config(trial="exit 1", HERMES_MTLS="on"), original)

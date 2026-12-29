@@ -33,7 +33,7 @@ Scrutiny also judges non-critical attributes by failure rates seen in other peop
 
 ## Alertmanager to Hermes over mTLS
 
-Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On: the same to `10.0.96.1:18865`, where Alertmanager shows `alertmanager.client.home.arpa` and accepts only `receiver.mtls.home.arpa`. The receiver keeps its name, so nothing is sent twice.
+On since 2026-12-29. Off (`HERMES_MTLS: "off"`): plain HTTP to `10.0.96.1:18864` with the bearer. On: the same to `10.0.96.1:18865`, where Alertmanager shows `alertmanager.client.home.arpa` and accepts only `receiver.mtls.home.arpa`. The receiver keeps its name, so nothing is sent twice.
 
 **The heartbeat takes this path.** If it stops for 15 minutes the owner is paged. So, in this order:
 

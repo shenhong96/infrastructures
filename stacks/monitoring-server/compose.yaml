@@ -53,7 +53,7 @@ services:
     command:
       - '--storage.path=/alertmanager'
     environment:
-      HERMES_MTLS: "off" # "on" only after the steps in README.md: the heartbeat goes this way too
+      HERMES_MTLS: "on" # README.md says how to go back; the heartbeat goes this way too
     volumes:
       - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ./alertmanager-start.sh:/etc/alertmanager/start.sh:ro
