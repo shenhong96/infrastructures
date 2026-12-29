@@ -164,6 +164,7 @@
   gather_facts: false
   roles:
     - llama_swap
+    - gpu_private
 
 # Laptop only: a merge's Ansible runs on control, so its --limit excludes control.
 - name: Semaphore
