@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""Build a flat, read-only podcast feed directory from hardlinked audiobooks.
+
+Reads a TOML manifest (/etc/podcast-feed/manifest.toml by default), validates every book
+before mutating the feed directory, hardlinks selected audio files into a flat folder using
+stable ASCII hash filenames (bNNN-<hash12>.m4a / .mp3), prunes stale hardlinks, ensures an
+empty index.html blocks directory listings, and atomically writes an Apple Podcasts serial
+RSS 2.0 feed (feed.xml).
+
+Never runs ffprobe or other media parsers as root: exact byte sizes come from fstat(2) and
+duration is omitted (optional in Apple Podcasts).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import email.utils
+import errno
+import hashlib
+import os
+import re
+import stat
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+DEFAULT_MANIFEST = Path("/etc/podcast-feed/manifest.toml")
+DEFAULT_BOOKS_ROOT = Path("/mnt/storage/data/media/Books")
+DEFAULT_FEED_DIR = Path("/mnt/storage/podcast-feed")
+
+APPLE_EPISODE_LIMIT = 2000
+
+# Map source suffix -> (target suffix, MIME type).
+# .m4b is hardlinked as .m4a: Go's static file server has no .m4b MIME entry, and Apple
+# Podcasts delays playback 10-20+ seconds when served a generic content type.
+# audio/mp4 matches Debian media-types and Go's mime package for .m4a.
+AUDIO_TYPES: dict[str, tuple[str, str]] = {
+    ".mp3": (".mp3", "audio/mpeg"),
+    ".m4a": (".m4a", "audio/mp4"),
+    ".m4b": (".m4a", "audio/mp4"),
+}
+COVER_TYPES: dict[str, str] = {
+    ".jpg": ".jpg",
+    ".jpeg": ".jpg",
+    ".png": ".png",
+}
+
+BASE_URL_RE = re.compile(r"^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?/[0-9a-f]{32}$")
+MANAGED_LINK_RE = re.compile(r"^b\d{3}-[0-9a-f]{12}\.(mp3|m4a)$")
+NATURAL_SPLIT_RE = re.compile(r"([0-9]+)")
+XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+BOOK_ID_MAX = 999
+
+
+class SyncError(Exception):
+    """Expected operational or validation error."""
+
+
+def clean_xml_text(text: str) -> str:
+    """Strip XML 1.0 illegal control characters so odd filenames cannot produce invalid XML."""
+    return XML_ILLEGAL_RE.sub("", text)
+
+
+def natural_key(name: str) -> list[int | str]:
+    # ASCII digits only: Unicode digits like ② or fullwidth １ can crash int() or type-compare with str.
+    return [int(part) if part.isascii() and part.isdigit() else part.casefold() for part in NATURAL_SPLIT_RE.split(name)]
+
+
+def stable_rel_hash(rel_posix: str) -> str:
+    try:
+        encoded = rel_posix.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise SyncError(f"non-UTF-8 filename not supported: {rel_posix!r}") from exc
+    return hashlib.sha256(encoded).hexdigest()[:12]
+
+
+def validate_no_symlinks_under(root: Path, target: Path) -> None:
+    """Reject any symlink component between root (exclusive) and target (inclusive)."""
+    try:
+        rel = target.relative_to(root)
+    except ValueError as exc:
+        raise SyncError(f"path escapes root {root}: {target}") from exc
+    cur = root
+    for part in rel.parts:
+        if part in ("", ".", ".."):
+            raise SyncError(f"invalid path component {part!r} in {target}")
+        if part.startswith("."):
+            raise SyncError(f"dotfile or hidden directory not allowed: {target}")
+        cur = cur / part
+        if cur.is_symlink():
+            raise SyncError(f"symlink not allowed: {cur}")
+
+
+def resolve_book_source(books_root: Path, rel_source: str) -> Path:
+    if not rel_source or rel_source.startswith("/") or "\\" in rel_source:
+        raise SyncError(f"book source must be a relative POSIX path: {rel_source!r}")
+    parts = Path(rel_source).parts
+    if any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+        raise SyncError(f"book source contains forbidden component: {rel_source!r}")
+    try:
+        root_real = books_root.resolve(strict=True)
+    except OSError as exc:
+        raise SyncError(f"books_root is not accessible: {books_root}: {exc}") from exc
+    candidate = root_real.joinpath(*parts)
+    validate_no_symlinks_under(root_real, candidate)
+    if not candidate.exists():
+        raise SyncError(f"book source does not exist: {candidate}")
+    resolved = candidate.resolve(strict=True)
+    try:
+        resolved.relative_to(root_real)
+    except ValueError as exc:
+        raise SyncError(f"book source escapes books_root: {rel_source!r}") from exc
+    return candidate
+
+
+def collect_audio_files(source: Path, books_root: Path) -> list[Path]:
+    try:
+        root_real = books_root.resolve(strict=True)
+    except OSError as exc:
+        raise SyncError(f"books_root is not accessible: {books_root}: {exc}") from exc
+    if source.is_file():
+        if source.suffix.lower() not in AUDIO_TYPES:
+            raise SyncError(f"unsupported audio file extension: {source.name}")
+        return [source]
+    if not source.is_dir():
+        raise SyncError(f"book source is neither file nor directory: {source}")
+
+    def on_walk_error(exc: OSError) -> None:
+        raise SyncError(f"cannot read directory inside book source: {exc}") from exc
+
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(source, followlinks=False, onerror=on_walk_error):
+        dp = Path(dirpath)
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames, key=natural_key):
+            if d.startswith("."):
+                continue
+            sub = dp / d
+            if sub.is_symlink():
+                raise SyncError(f"symlinked directory not allowed inside book source: {sub}")
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames, key=natural_key):
+            if fname.startswith("."):
+                continue
+            fpath = dp / fname
+            if fpath.is_symlink():
+                raise SyncError(f"symlinked audio file not allowed: {fpath}")
+            if fpath.suffix.lower() in AUDIO_TYPES:
+                validate_no_symlinks_under(root_real, fpath)
+                files.append(fpath)
+
+    files.sort(key=lambda p: [natural_key(part) for part in p.relative_to(source).parts])
+    if not files:
+        raise SyncError(f"no supported audio files ({', '.join(AUDIO_TYPES)}) found in {source}")
+    return files
+
+
+def inspect_regular_file(path: Path, *, allow_fix_perms: bool) -> os.stat_result:
+    """Open with O_NOFOLLOW|O_NONBLOCK and fstat to verify regular file + readability without TOCTOU."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SyncError(f"symlink not allowed: {path}") from exc
+        raise SyncError(f"cannot open {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SyncError(f"not a regular file: {path}")
+        if not (st.st_mode & stat.S_IROTH) and not allow_fix_perms:
+            raise SyncError(
+                f"file is not world-readable (needed for unprivileged LXC): {path} "
+                f"(mode {stat.S_IMODE(st.st_mode):04o}; re-run with --fix-perms or chmod o+r)"
+            )
+        return st
+    finally:
+        os.close(fd)
+
+
+def fix_world_readable_nofollow(path: Path) -> os.stat_result:
+    """Add o+r via O_NOFOLLOW|O_NONBLOCK + fchmod so a symlink swap cannot chmod another file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SyncError(f"symlink appeared before chmod: {path}") from exc
+        raise SyncError(f"cannot open {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SyncError(f"not a regular file: {path}")
+        if not (st.st_mode & stat.S_IROTH):
+            os.fchmod(fd, stat.S_IMODE(st.st_mode) | stat.S_IROTH)
+            st = os.fstat(fd)
+        return st
+    finally:
+        os.close(fd)
+
+
+def ensure_hardlink(src: Path, expected_dev_ino: tuple[int, int], dst: Path, dry_run: bool) -> str:
+    """Create or verify a hardlink from src to dst. Never copies across filesystems.
+
+    Re-checks dst type and (st_dev, st_ino) after os.link() to defeat symlink-swap races.
+    """
+    if dst.exists() or dst.is_symlink():
+        dst_st = os.lstat(dst)
+        if not stat.S_ISREG(dst_st.st_mode):
+            raise SyncError(f"refusing to replace non-regular target: {dst}")
+        if (dst_st.st_dev, dst_st.st_ino) == expected_dev_ino:
+            return "unchanged"
+        if not dry_run:
+            dst.unlink()
+        action = "relinked"
+    else:
+        action = "linked"
+
+    if not dry_run:
+        try:
+            os.link(src, dst)
+        except OSError as exc:
+            if exc.errno == errno.EXDEV:
+                raise SyncError(
+                    f"cross-device link (EXDEV) linking {src} -> {dst}; "
+                    "ensure both paths are inside the same MergerFS pool with a non-path-preserving create policy"
+                ) from exc
+            raise SyncError(f"failed to hardlink {src} -> {dst}: {exc}") from exc
+
+        linked_st = os.lstat(dst)
+        if not stat.S_ISREG(linked_st.st_mode) or (linked_st.st_dev, linked_st.st_ino) != expected_dev_ino:
+            dst.unlink(missing_ok=True)
+            raise SyncError(f"source changed or became non-regular during hardlink: {src}")
+    return action
+
+
+def parse_published_date(raw: object, book_id: int, today_utc: dt.date) -> dt.date:
+    if isinstance(raw, dt.datetime):
+        parsed = raw.astimezone(dt.timezone.utc).date() if raw.tzinfo else raw.date()
+    elif isinstance(raw, dt.date):
+        parsed = raw
+    elif isinstance(raw, str):
+        try:
+            parsed = dt.date.fromisoformat(raw)
+        except ValueError as exc:
+            raise SyncError(f"book {book_id}: invalid published date {raw!r} (expected YYYY-MM-DD)") from exc
+    else:
+        raise SyncError(f"book {book_id}: missing or invalid published date")
+    if parsed > today_utc:
+        raise SyncError(f"book {book_id}: published date {parsed.isoformat()} is in the future (today UTC is {today_utc.isoformat()})")
+    return parsed
+
+
+def load_manifest(path: Path, today_utc: dt.date) -> dict:
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError as exc:
+        raise SyncError(f"manifest not found: {path}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise SyncError(f"invalid TOML in {path}: {exc}") from exc
+
+    feed = data.get("feed")
+    if not isinstance(feed, dict):
+        raise SyncError("manifest must contain a [feed] table")
+    base_url = str(feed.get("base_url", "")).rstrip("/")
+    if not BASE_URL_RE.fullmatch(base_url):
+        raise SyncError("feed.base_url must be https://<host>/<32-lowercase-hex-token>")
+    if not feed.get("title"):
+        raise SyncError("feed.title is required")
+
+    books = data.get("books")
+    if not isinstance(books, list) or not books:
+        raise SyncError("manifest must contain at least one [[books]] entry")
+
+    seen_ids: set[int] = set()
+    for idx, book in enumerate(books, start=1):
+        if not isinstance(book, dict):
+            raise SyncError(f"books[{idx}] must be a table")
+        bid = book.get("id")
+        if not isinstance(bid, int) or isinstance(bid, bool) or not (1 <= bid <= BOOK_ID_MAX):
+            raise SyncError(f"books[{idx}].id must be an integer between 1 and {BOOK_ID_MAX}")
+        if bid in seen_ids:
+            raise SyncError(f"duplicate book id: {bid}")
+        seen_ids.add(bid)
+        if not book.get("title"):
+            raise SyncError(f"book {bid}: title is required")
+        if not book.get("source"):
+            raise SyncError(f"book {bid}: source is required")
+        parse_published_date(book.get("published"), bid, today_utc)
+    return data
+
+
+def build_rss(feed_cfg: dict, episodes: list[dict], cover_filename: str | None) -> bytes:
+    ns_itunes = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+    ns_podcast = "https://podcastindex.org/namespace/1.0"
+    ns_atom = "http://www.w3.org/2005/Atom"
+    ET.register_namespace("itunes", ns_itunes)
+    ET.register_namespace("podcast", ns_podcast)
+    ET.register_namespace("atom", ns_atom)
+
+    base_url = str(feed_cfg["base_url"]).rstrip("/")
+    title = clean_xml_text(str(feed_cfg["title"]))
+    description = clean_xml_text(str(feed_cfg.get("description", feed_cfg["title"])))
+    author = clean_xml_text(str(feed_cfg.get("author", feed_cfg["title"])))
+    language = clean_xml_text(str(feed_cfg.get("language", "zh-Hans")))
+
+    rss = ET.Element("rss", {"version": "2.0"})
+    ch = ET.SubElement(rss, "channel")
+
+    ET.SubElement(ch, "title").text = title
+    ET.SubElement(ch, "link").text = f"{base_url}/"
+    ET.SubElement(ch, "description").text = description
+    ET.SubElement(ch, "language").text = language
+    ET.SubElement(
+        ch,
+        f"{{{ns_atom}}}link",
+        {"href": f"{base_url}/feed.xml", "rel": "self", "type": "application/rss+xml"},
+    )
+    ET.SubElement(ch, f"{{{ns_itunes}}}author").text = author
+    ET.SubElement(ch, f"{{{ns_itunes}}}type").text = "serial"
+    ET.SubElement(ch, f"{{{ns_itunes}}}explicit").text = "false"
+    ET.SubElement(ch, f"{{{ns_itunes}}}block").text = "yes"
+    ET.SubElement(ch, f"{{{ns_podcast}}}locked").text = "yes"
+
+    if cover_filename:
+        cover_url = f"{base_url}/{cover_filename}"
+        ET.SubElement(ch, f"{{{ns_itunes}}}image", {"href": cover_url})
+        img = ET.SubElement(ch, "image")
+        ET.SubElement(img, "url").text = cover_url
+        ET.SubElement(img, "title").text = title
+        ET.SubElement(img, "link").text = f"{base_url}/"
+
+    for ep in episodes:
+        item = ET.SubElement(ch, "item")
+        ET.SubElement(item, "title").text = clean_xml_text(ep["title"])
+        guid = ET.SubElement(item, "guid", {"isPermaLink": "false"})
+        guid.text = ep["guid"]
+        ET.SubElement(item, "pubDate").text = email.utils.format_datetime(ep["pub_date"], usegmt=True)
+        ET.SubElement(
+            item,
+            "enclosure",
+            {
+                "url": f"{base_url}/{ep['filename']}",
+                "length": str(ep["size"]),
+                "type": ep["mime"],
+            },
+        )
+        ET.SubElement(item, f"{{{ns_itunes}}}season").text = str(ep["book_id"])
+        ET.SubElement(item, f"{{{ns_itunes}}}episode").text = str(ep["episode_num"])
+        ET.SubElement(item, f"{{{ns_itunes}}}episodeType").text = "full"
+
+    ET.indent(rss, space="  ")
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(rss, encoding="utf-8") + b"\n"
+
+
+def atomic_write_public(path: Path, content: bytes, dry_run: bool) -> bool:
+    """Atomically write a world-readable non-dotfile to path. Returns True if changed."""
+    if path.is_file() and not path.is_symlink():
+        try:
+            if path.read_bytes() == content and stat.S_IMODE(os.lstat(path).st_mode) == 0o644:
+                return False
+        except OSError:
+            pass
+    if dry_run:
+        return True
+    # No leading dot: Tailscale's static file server serves dotfiles.
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def sync(
+    manifest_path: Path,
+    books_root: Path,
+    feed_dir: Path,
+    *,
+    fix_perms: bool = False,
+    dry_run: bool = False,
+    now: dt.datetime | None = None,
+) -> dict:
+    now_utc = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+    today_utc = now_utc.date()
+
+    # Phase 1: Validate everything read-only before mutating feed_dir or any permissions.
+    data = load_manifest(manifest_path, today_utc)
+    feed_cfg = data["feed"]
+    books = data["books"]
+
+    if not feed_dir.is_dir() or feed_dir.is_symlink():
+        raise SyncError(f"feed_dir must be an existing real directory: {feed_dir}")
+    feed_mode = stat.S_IMODE(os.lstat(feed_dir).st_mode)
+    if (feed_mode & (stat.S_IROTH | stat.S_IXOTH)) != (stat.S_IROTH | stat.S_IXOTH):
+        raise SyncError(f"feed_dir must be world-readable and traversable (o+rx): {feed_dir}")
+
+    for entry in feed_dir.iterdir():
+        if entry.name.startswith("."):
+            raise SyncError(f"dotfile found in feed_dir (would be served publicly): {entry}")
+
+    cover_plan: tuple[Path, tuple[int, int], str] | None = None
+    if feed_cfg.get("cover"):
+        cover_src = resolve_book_source(books_root, str(feed_cfg["cover"]))
+        cover_st = inspect_regular_file(cover_src, allow_fix_perms=fix_perms)
+        ext = COVER_TYPES.get(cover_src.suffix.lower())
+        if not ext:
+            raise SyncError(f"unsupported cover format (use .jpg or .png): {cover_src.name}")
+        cover_plan = (cover_src, (cover_st.st_dev, cover_st.st_ino), f"cover{ext}")
+
+    planned_episodes: list[dict] = []
+    seen_filenames: set[str] = set()
+
+    for book in sorted(books, key=lambda b: b["id"]):
+        book_id: int = book["id"]
+        book_title = str(book["title"])
+        pub_day = parse_published_date(book["published"], book_id, today_utc)
+        # Anchor at 00:00:00 UTC on published day and count backwards 1s per episode so all
+        # timestamps are deterministic and never in the future (pub_day <= today_utc).
+        anchor = dt.datetime(pub_day.year, pub_day.month, pub_day.day, 0, 0, 0, tzinfo=dt.timezone.utc)
+        src_path = resolve_book_source(books_root, str(book["source"]))
+        audio_files = collect_audio_files(src_path, books_root)
+        total = len(audio_files)
+
+        for ep_num, audio in enumerate(audio_files, start=1):
+            st = inspect_regular_file(audio, allow_fix_perms=fix_perms)
+            rel_posix = audio.name if src_path.is_file() else audio.relative_to(src_path).as_posix()
+            file_hash = stable_rel_hash(rel_posix)
+            target_ext, mime = AUDIO_TYPES[audio.suffix.lower()]
+            filename = f"b{book_id:03d}-{file_hash}{target_ext}"
+            if filename in seen_filenames:
+                raise SyncError(f"filename hash collision on {filename} for {audio}")
+            seen_filenames.add(filename)
+
+            chapter_label = audio.stem
+            ep_title = book_title if total == 1 else f"{book_title} - {chapter_label}"
+            planned_episodes.append(
+                {
+                    "book_id": book_id,
+                    "episode_num": ep_num,
+                    "title": ep_title,
+                    "src": audio,
+                    "dev_ino": (st.st_dev, st.st_ino),
+                    "size": st.st_size,
+                    "filename": filename,
+                    "mime": mime,
+                    "guid": f"urn:podcast-feed:b{book_id:03d}-{file_hash}",
+                    "pub_date": anchor - dt.timedelta(seconds=total - ep_num),
+                }
+            )
+
+    # Phase 2: Apply permission fixes, hardlinks, pruning, and atomic RSS/index writes.
+    stats = {"linked": 0, "relinked": 0, "unchanged": 0, "pruned": 0, "warnings": []}
+
+    cover_filename: str | None = None
+    if cover_plan:
+        cover_src, cover_dev_ino, cover_filename = cover_plan
+        if fix_perms and not dry_run:
+            st = fix_world_readable_nofollow(cover_src)
+            cover_dev_ino = (st.st_dev, st.st_ino)
+        ensure_hardlink(cover_src, cover_dev_ino, feed_dir / cover_filename, dry_run=dry_run)
+
+    for ep in planned_episodes:
+        if fix_perms and not dry_run:
+            st = fix_world_readable_nofollow(ep["src"])
+            ep["dev_ino"] = (st.st_dev, st.st_ino)
+            ep["size"] = st.st_size
+        res = ensure_hardlink(ep["src"], ep["dev_ino"], feed_dir / ep["filename"], dry_run=dry_run)
+        stats[res] += 1
+
+    if len(planned_episodes) > APPLE_EPISODE_LIMIT:
+        stats["warnings"].append(
+            f"feed has {len(planned_episodes)} episodes; Apple Podcasts only displays the latest {APPLE_EPISODE_LIMIT}"
+        )
+
+    for entry in sorted(feed_dir.iterdir()):
+        if entry.name in ("feed.xml", "index.html", cover_filename):
+            continue
+        if MANAGED_LINK_RE.fullmatch(entry.name) or entry.name in ("cover.jpg", "cover.png"):
+            if entry.name not in seen_filenames and entry.name != cover_filename:
+                if not dry_run:
+                    entry.unlink()
+                stats["pruned"] += 1
+
+    planned_episodes.sort(key=lambda e: (e["pub_date"], e["book_id"], e["episode_num"]), reverse=True)
+    rss_bytes = build_rss(feed_cfg, planned_episodes, cover_filename)
+
+    stats["feed_changed"] = atomic_write_public(feed_dir / "feed.xml", rss_bytes, dry_run=dry_run)
+    stats["index_changed"] = atomic_write_public(feed_dir / "index.html", b"", dry_run=dry_run)
+    stats["episodes"] = len(planned_episodes)
+    return stats
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Sync hardlinked audiobooks and regenerate feed.xml.")
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="Path to manifest.toml")
+    parser.add_argument("--books-root", type=Path, default=DEFAULT_BOOKS_ROOT, help="Root folder of audiobooks")
+    parser.add_argument("--feed-dir", type=Path, default=DEFAULT_FEED_DIR, help="Output flat feed folder")
+    parser.add_argument("--fix-perms", action="store_true", help="Add o+r to source audio files missing world-read")
+    parser.add_argument("--dry-run", action="store_true", help="Validate and report changes without writing")
+    args = parser.parse_args(argv)
+
+    try:
+        res = sync(
+            args.manifest,
+            args.books_root,
+            args.feed_dir,
+            fix_perms=args.fix_perms,
+            dry_run=args.dry_run,
+        )
+    except SyncError as exc:
+        print(f"podcast-feed-sync: error: {exc}", file=sys.stderr)
+        return 1
+
+    for warn in res["warnings"]:
+        print(f"podcast-feed-sync: warning: {warn}", file=sys.stderr)
+    mode = "dry-run" if args.dry_run else "synced"
+    print(
+        f"podcast-feed-sync: {mode}: episodes={res['episodes']} "
+        f"linked={res['linked']} relinked={res['relinked']} unchanged={res['unchanged']} "
+        f"pruned={res['pruned']} feed_changed={res['feed_changed']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

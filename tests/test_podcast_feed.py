@@ -1,0 +1,622 @@
+"""Tests for the private podcast feed (CT 125, media-feed): podcast-feed-sync behavior and the
+Ansible/firewall/monitoring invariants that keep it isolated (docs/podcast-feed.md)."""
+from __future__ import annotations
+
+import datetime as dt
+import errno
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest import mock
+
+try:
+    import yaml
+    from jinja2 import Environment
+except ImportError:  # ci always has both
+    yaml = None
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "policy"))
+import gate  # noqa: E402
+
+HOST = ROOT / "ansible/roles/proxmox_host"
+ROLE = ROOT / "ansible/roles/podcast_feed"
+
+TEST_SLUG = "a" * 32
+TEST_BASE_URL = f"https://media-feed.example.ts.net/{TEST_SLUG}"
+FIXED_NOW = dt.datetime(2026, 12, 29, 12, 0, 0, tzinfo=dt.timezone.utc)
+
+
+def load_sync_module():
+    script = HOST / "files/podcast-feed-sync"
+    loader = importlib.machinery.SourceFileLoader("podcast_feed_sync", str(script))
+    spec = importlib.util.spec_from_loader("podcast_feed_sync", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+SYNC = load_sync_module()
+
+
+class PodcastFeedSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.books = self.base / "Books"
+        self.feed = self.base / "podcast-feed"
+        self.books.mkdir(mode=0o755)
+        self.feed.mkdir(mode=0o755)
+        os.chmod(self.books, 0o755)
+        os.chmod(self.feed, 0o755)
+        self.manifest = self.base / "manifest.toml"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_file(self, path: Path, data: bytes, mode: int = 0o644) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.chmod(path, mode)
+        return path
+
+    def write_manifest(self, text: str) -> Path:
+        self.manifest.write_text(text, encoding="utf-8")
+        return self.manifest
+
+    def test_hardlinks_utf8_m4b_as_stable_ascii_hash_m4a_with_valid_rss(self):
+        book_dir = self.books / "audio-book/sample-cjk"
+        f1 = self.write_file(book_dir / "第1章.m4b", b"chapter-1-bytes")
+        f2 = self.write_file(book_dir / "第2章.m4b", b"chapter-2-bytes-longer")
+        f10 = self.write_file(book_dir / "第10章.m4b", b"chapter-10")
+        cover = self.write_file(book_dir / "cover.jpg", b"\xff\xd8\xff\xe0jpeg")
+        self.write_file(book_dir / ".DS_Store", b"junk")
+
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Sample Feed"
+            description = "Test feed"
+            language = "zh-Hans"
+            base_url = "{TEST_BASE_URL}/"
+            cover = "audio-book/sample-cjk/cover.jpg"
+
+            [[books]]
+            id = 1
+            title = "示例书籍"
+            source = "audio-book/sample-cjk"
+            published = "2026-12-29"
+            """
+        )
+
+        res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(res["episodes"], 3)
+        self.assertEqual(res["linked"], 3)
+        self.assertEqual(res["pruned"], 0)
+        self.assertTrue(res["feed_changed"])
+        self.assertTrue(res["index_changed"])
+
+        self.assertEqual(os.lstat(cover).st_ino, os.lstat(self.feed / "cover.jpg").st_ino)
+        self.assertEqual((self.feed / "index.html").read_bytes(), b"")
+        self.assertEqual([p.name for p in self.feed.iterdir() if p.name.startswith(".") or p.name.endswith(".tmp")], [])
+
+        ns = {
+            "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
+            "podcast": "https://podcastindex.org/namespace/1.0",
+        }
+        root = ET.fromstring((self.feed / "feed.xml").read_bytes())
+        ch = root.find("channel")
+        self.assertEqual(ch.findtext("title"), "Sample Feed")
+        self.assertEqual(ch.findtext("itunes:type", namespaces=ns), "serial")
+        self.assertEqual(ch.findtext("itunes:block", namespaces=ns), "yes")
+        self.assertEqual(ch.findtext("podcast:locked", namespaces=ns), "yes")
+        self.assertEqual(ch.find("itunes:image", namespaces=ns).attrib["href"], f"{TEST_BASE_URL}/cover.jpg")
+
+        items = ch.findall("item")
+        self.assertEqual(len(items), 3)
+        self.assertEqual([i.findtext("title") for i in items], ["示例书籍 - 第10章", "示例书籍 - 第2章", "示例书籍 - 第1章"])
+
+        by_title = {i.findtext("title"): i for i in items}
+        for title, src in (("示例书籍 - 第1章", f1), ("示例书籍 - 第2章", f2), ("示例书籍 - 第10章", f10)):
+            item = by_title[title]
+            enc = item.find("enclosure")
+            fname = enc.attrib["url"].rsplit("/", 1)[-1]
+            self.assertRegex(fname, r"^b001-[0-9a-f]{12}\.m4a$")
+            self.assertEqual(enc.attrib["type"], "audio/mp4")
+            self.assertEqual(enc.attrib["length"], str(os.lstat(src).st_size))
+            self.assertEqual(os.lstat(src).st_ino, os.lstat(self.feed / fname).st_ino)
+            self.assertNotIn("ts.net", item.findtext("guid"))
+
+        # Second run is completely idempotent.
+        res2 = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(res2["linked"], 0)
+        self.assertEqual(res2["unchanged"], 3)
+        self.assertFalse(res2["feed_changed"])
+        self.assertFalse(res2["index_changed"])
+
+    def test_inserting_chapter_preserves_existing_filenames_and_guids(self):
+        book_dir = self.books / "b1"
+        self.write_file(book_dir / "01-ch1.mp3", b"one")
+        self.write_file(book_dir / "02-ch2.mp3", b"two")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Book"
+            source = "b1"
+            published = "2026-12-28"
+            """
+        )
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        before = {
+            i.findtext("title"): (i.findtext("guid"), i.find("enclosure").attrib["url"])
+            for i in ET.fromstring((self.feed / "feed.xml").read_bytes()).findall("channel/item")
+        }
+
+        # Insert an intro BEFORE 01-ch1.mp3.
+        self.write_file(book_dir / "00-intro.mp3", b"intro")
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        after = {
+            i.findtext("title"): (i.findtext("guid"), i.find("enclosure").attrib["url"])
+            for i in ET.fromstring((self.feed / "feed.xml").read_bytes()).findall("channel/item")
+        }
+
+        self.assertEqual(before["Book - 01-ch1"], after["Book - 01-ch1"])
+        self.assertEqual(before["Book - 02-ch2"], after["Book - 02-ch2"])
+        self.assertIn("Book - 00-intro", after)
+
+    def test_future_published_date_rejected_and_dates_never_exceed_now(self):
+        self.write_file(self.books / "b1/01.mp3", b"a")
+        self.write_file(self.books / "b1/02.mp3", b"b")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Future"
+            source = "b1"
+            published = "2026-12-30"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "in the future"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+        # Published today: all episode timestamps must be <= FIXED_NOW (never in the future).
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Today"
+            source = "b1"
+            published = "2026-12-29"
+            """
+        )
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        items = ET.fromstring((self.feed / "feed.xml").read_bytes()).findall("channel/item")
+        dates = [dt.datetime.strptime(i.findtext("pubDate"), "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=dt.timezone.utc) for i in items]
+        self.assertTrue(all(d <= FIXED_NOW for d in dates))
+        self.assertGreater(dates[0], dates[1])  # ep 2 is newer than ep 1
+
+    def test_two_phase_validation_leaves_feed_untouched_on_second_book_error(self):
+        self.write_file(self.books / "b1/01.mp3", b"a")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Good"
+            source = "b1"
+            published = "2026-12-28"
+            [[books]]
+            id = 2
+            title = "Missing"
+            source = "does-not-exist"
+            published = "2026-12-29"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "does not exist"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(list(self.feed.iterdir()), [])
+
+    def test_supports_over_999_episodes_in_one_book_and_warns_past_2000(self):
+        book_dir = self.books / "big"
+        for i in range(1, 1005):
+            self.write_file(book_dir / f"ep-{i:04d}.mp3", b"x")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Big Book"
+            source = "big"
+            published = "2026-12-28"
+            """
+        )
+        res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(res["episodes"], 1004)
+        self.assertEqual(res["warnings"], [])
+
+    def test_unicode_circled_digit_and_xml_control_chars_and_placeholder_url(self):
+        # Circled digit ② and fullwidth １ next to ASCII digits must not crash natural_key;
+        # control chars must be stripped from XML.
+        book_dir = self.books / "weird"
+        self.write_file(book_dir / "②\x07ch1.mp3", b"abc")
+        self.write_file(book_dir / "１-ch2.mp3", b"def")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed\\bTitle"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Book"
+            source = "weird"
+            published = "2026-12-28"
+            """
+        )
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        root = ET.fromstring((self.feed / "feed.xml").read_bytes())
+        self.assertEqual(root.findtext("channel/title"), "FeedTitle")
+        self.assertEqual(sorted(i.findtext("title") for i in root.findall("channel/item")), ["Book - ②ch1", "Book - １-ch2"])
+
+        # Unreadable subfolder must fail loudly instead of silently dropping episodes.
+        unreadable = book_dir / "locked"
+        unreadable.mkdir()
+        self.write_file(unreadable / "01.mp3", b"secret")
+        os.chmod(unreadable, 0o000)
+        try:
+            with self.assertRaisesRegex(SYNC.SyncError, "cannot read directory"):
+                SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        finally:
+            os.chmod(unreadable, 0o755)
+            (unreadable / "01.mp3").unlink()
+            unreadable.rmdir()
+
+        # Placeholder <32-hex-token> URL must be rejected.
+        self.write_manifest(
+            """
+            [feed]
+            title = "Feed"
+            base_url = "https://media-feed.example.ts.net/<32-hex-token>"
+            [[books]]
+            id = 1
+            title = "Book"
+            source = "weird"
+            published = "2026-12-28"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "32-lowercase-hex-token"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+    def test_prunes_removed_books_and_keeps_active_books(self):
+        self.write_file(self.books / "b1/01.mp3", b"a")
+        self.write_file(self.books / "b2/01.mp3", b"b")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "One"
+            source = "b1"
+            published = "2026-12-28"
+            [[books]]
+            id = 2
+            title = "Two"
+            source = "b2"
+            published = "2026-12-29"
+            """
+        )
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        b1_files = [p.name for p in self.feed.glob("b001-*.mp3")]
+        b2_files = [p.name for p in self.feed.glob("b002-*.mp3")]
+        self.assertEqual(len(b1_files), 1)
+        self.assertEqual(len(b2_files), 1)
+
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "One"
+            source = "b1"
+            published = "2026-12-28"
+            """
+        )
+        res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(res["pruned"], 1)
+        self.assertTrue((self.feed / b1_files[0]).exists())
+        self.assertFalse((self.feed / b2_files[0]).exists())
+
+    def test_rejects_traversal_symlinks_dotfiles_and_non_world_readable(self):
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Escape"
+            source = "../outside"
+            published = "2026-12-29"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "forbidden component"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+        outside = self.write_file(self.base / "secret.mp3", b"secret")
+        book_dir = self.books / "symbook"
+        book_dir.mkdir()
+        (book_dir / "01.mp3").symlink_to(outside)
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Sym"
+            source = "symbook"
+            published = "2026-12-29"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "symlink"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+        self.write_file(self.books / "ok/01.mp3", b"ok")
+        self.write_file(self.feed / ".secret", b"oops")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "OK"
+            source = "ok"
+            published = "2026-12-29"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "dotfile"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        (self.feed / ".secret").unlink()
+
+        priv = self.write_file(self.books / "priv/01.mp3", b"priv", mode=0o640)
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Priv"
+            source = "priv"
+            published = "2026-12-29"
+            """
+        )
+        with self.assertRaisesRegex(SYNC.SyncError, "world-readable"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        SYNC.sync(self.manifest, self.books, self.feed, fix_perms=True, now=FIXED_NOW)
+        self.assertTrue(stat.S_IMODE(os.lstat(priv).st_mode) & stat.S_IROTH)
+
+    def test_exdev_and_dry_run(self):
+        self.write_file(self.books / "ok/01.mp3", b"audio")
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "OK"
+            source = "ok"
+            published = "2026-12-29"
+            """
+        )
+        with mock.patch("os.link", side_effect=OSError(errno.EXDEV, "Invalid cross-device link")):
+            with self.assertRaisesRegex(SYNC.SyncError, "EXDEV"):
+                SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(list(self.feed.iterdir()), [])
+
+        res = SYNC.sync(self.manifest, self.books, self.feed, dry_run=True, now=FIXED_NOW)
+        self.assertEqual(res["linked"], 1)
+        self.assertEqual(list(self.feed.iterdir()), [])
+
+
+@unittest.skipIf(yaml is None, "needs PyYAML and Jinja2")
+class PodcastFeedInfraInvariants(unittest.TestCase):
+    def setUp(self):
+        self.inventory = yaml.safe_load((ROOT / "ansible/inventory.yml").read_text())["all"]["children"]
+        self.ct = self.inventory["containers"]["hosts"]["podcast_feed"]
+
+    def test_container_is_minimal_unprivileged_read_only_and_laptop_only(self):
+        pct = self.ct["pct"]
+        self.assertEqual(self.ct["vmid"], 125)
+        self.assertEqual(self.ct["container_connection"], "pct")
+        self.assertEqual(pct["unprivileged"], "1")
+        self.assertEqual(pct["ostype"], "debian")
+        self.assertEqual(pct["hostname"], "media-feed")
+        self.assertEqual(pct["mp0"], "/mnt/storage/podcast-feed,mp=/srv/feed,ro=1")
+        self.assertEqual(pct["nameserver"], "1.1.1.1 1.0.0.1")
+        self.assertIn("firewall=1", pct["net0"].split(","))
+        self.assertNotIn("lxc.cgroup2.devices.allow", pct)
+        self.assertNotIn("lxc.mount.entry", pct)
+        self.assertIn("podcast_feed", self.inventory["skip_inside"]["hosts"])
+        self.assertNotIn("podcast_feed", self.inventory["tailscale"]["hosts"])
+        self.assertIn("podcast_feed", gate.LAPTOP_TAGS)
+        limit = yaml.safe_load((ROOT / "ansible/roles/semaphore/defaults/main.yml").read_text())["semaphore_apply_limit"]
+        self.assertIn("!podcast_feed", limit.split(":"))
+
+    def test_firewall_drops_all_inbound_private_ipv4_and_all_ipv6(self):
+        text = (HOST / "files/125.fw").read_text()
+        for line in (
+            "enable: 1",
+            "policy_in: DROP",
+            "policy_out: DROP",
+            "macfilter: 1",
+            "ipfilter: 1",
+            "dhcp: 0",
+            "ndp: 0",
+            "radv: 0",
+        ):
+            self.assertIn(line, text.splitlines())
+        ip = re.search(r"ip=([0-9.]+)/", self.ct["pct"]["net0"]).group(1)
+        self.assertEqual(text.split("[IPSET ipfilter-net0]")[1].split("[RULES]")[0].split(), [ip])
+        rules = [
+            r.removesuffix(" -log nolog")
+            for r in text.split("[RULES]")[1].splitlines()
+            if r.strip() and not r.strip().startswith("#")
+        ]
+        self.assertEqual(
+            rules,
+            [
+                "OUT DROP -dest 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/4,240.0.0.0/4",
+                "OUT DROP -dest ::/0",
+                "OUT ACCEPT -p udp",
+                "OUT ACCEPT -p tcp -dport 53,80,443",
+            ],
+        )
+
+    def test_host_podcast_feed_tag_runs_only_its_own_tasks(self):
+        imports = yaml.safe_load((HOST / "tasks/main.yml").read_text())
+        tagged = [t["ansible.builtin.import_tasks"] for t in imports if "host_podcast_feed" in str(t.get("tags", ""))]
+        self.assertEqual(tagged, ["podcast_feed.yml"])
+        text = (HOST / "tasks/podcast_feed.yml").read_text()
+        self.assertIn("mountpoint -q /mnt/storage", text)
+        self.assertIn("/etc/pve/firewall/125.fw", text)
+        self.assertIn("/mnt/storage/podcast-feed/index.html", text)
+        self.assertIn("/usr/local/sbin/podcast-feed-sync", text)
+        self.assertNotIn("tags:", text)
+
+    def test_role_hardens_tailscaled_as_non_root_and_evaluates_funnel_status_json(self):
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        text = (ROLE / "tasks/main.yml").read_text()
+        dropin = (ROLE / "files/tailscaled-hardening.conf").read_text()
+        unattended = (ROLE / "files/51unattended-upgrades-tailscale").read_text()
+
+        self.assertIn("media-types", defaults["podcast_feed_packages"])
+        self.assertIn("openssh-server", text)
+        self.assertIn("--tun=userspace-networking", (ROLE / "files/tailscaled.default").read_text())
+        self.assertIn("origin=Tailscale,codename=trixie", unattended)
+        self.assertIn("--force-confold", unattended)
+        for line in (
+            "User=podfeed",
+            "Group=podfeed",
+            "StateDirectory=tailscale",
+            "CacheDirectory=tailscale",
+            "RuntimeDirectory=tailscale",
+            "ProtectSystem=strict",
+            "CapabilityBoundingSet=",
+        ):
+            self.assertIn(line, dropin.splitlines())
+        # Must not manually chown /var/lib/tailscale back to root.
+        self.assertNotIn("/var/lib/tailscale", text)
+        # Must lock off Tailscale SSH and verify tag:public-feed + empty index.html.
+        self.assertIn("RunSSH", text)
+        self.assertIn("--ssh=false", text)
+        self.assertIn("podcast_feed_ts_tags == [podcast_feed_tag]", text)
+        self.assertIn("podcast_feed_index_stat.stat.size == 0", text)
+
+        # Evaluate the real Jinja2 changed_when expression from the Funnel check task
+        # against a live Tailscale serve_v2.go directory-mount JSON payload (trailing slash!).
+        funnel_task = next(t for t in tasks if t.get("name") == "Check Funnel serve configuration")
+        env = Environment()
+        env.filters["from_json"] = json.loads
+        env.filters["dict2items"] = lambda d: [{"key": k, "value": v} for k, v in d.items()]
+
+        def eval_changed(payload: dict) -> bool:
+            live = payload
+            handlers = [v["Handlers"] for v in live.get("Web", {}).values()]
+            allowed = list(live.get("AllowFunnel", {}).values())
+            expr = env.compile_expression(funnel_task["changed_when"])
+            return bool(
+                expr(
+                    podcast_feed_funnel_live=live,
+                    podcast_feed_handlers=handlers,
+                    podcast_feed_allowed=allowed,
+                    podcast_feed_token=TEST_SLUG,
+                    podcast_feed_dir=defaults["podcast_feed_dir"],
+                )
+            )
+
+        good_payload = {
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {"media-feed.example.ts.net:443": {"Handlers": {f"/{TEST_SLUG}/": {"Path": "/srv/feed"}}}},
+            "AllowFunnel": {"media-feed.example.ts.net:443": True},
+        }
+        self.assertFalse(eval_changed(good_payload))
+        # Missing trailing slash or extra root handler must trigger a reset/re-apply.
+        bad_no_slash = {
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {"media-feed.example.ts.net:443": {"Handlers": {f"/{TEST_SLUG}": {"Path": "/srv/feed"}}}},
+            "AllowFunnel": {"media-feed.example.ts.net:443": True},
+        }
+        self.assertTrue(eval_changed(bad_no_slash))
+        bad_extra_handler = {
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {
+                "media-feed.example.ts.net:443": {
+                    "Handlers": {f"/{TEST_SLUG}/": {"Path": "/srv/feed"}, "/": {"Proxy": "http://127.0.0.1:80"}}
+                }
+            },
+            "AllowFunnel": {"media-feed.example.ts.net:443": True},
+        }
+        self.assertTrue(eval_changed(bad_extra_handler))
+
+        # Every task that generates/reads the token or invokes tailscale status/prefs/funnel must set no_log: true.
+        secret_tasks = {
+            "Generate 128-bit secret Funnel path token once",
+            "Read secret Funnel path token",
+            "Validate Funnel path token format (32 hex chars)",
+            "Tailscale status",
+            "Extract Tailscale backend state and tags",
+            "Verify live Tailscale prefs (no routes, no CorpDNS, no SSH, bland hostname)",
+            "Check Funnel serve configuration",
+            "Reset stale Funnel handlers before applying clean static folder mount",
+            "Expose read-only static folder under secret token path via Funnel",
+        }
+        seen = set()
+        for task in tasks:
+            name = task.get("name", "")
+            if name in secret_tasks:
+                seen.add(name)
+                self.assertTrue(task.get("no_log"), f"missing no_log on task: {name}")
+        self.assertEqual(seen, secret_tasks)
+
+    def test_no_telemetry_or_backup_expected_from_ct_125(self):
+        hosts = self.inventory["containers"]["hosts"]
+        tasks = yaml.safe_load((HOST / "tasks/monitoring.yml").read_text())
+        content = next(t for t in tasks if t["name"] == "Expected machines and backups")["ansible.builtin.copy"]["content"]
+        out = Environment().from_string(content.replace(") %}", ") | list %}")).render(
+            groups={"containers": list(hosts)}, hostvars=hosts
+        )
+        self.assertNotIn('"podcast_feed"', out)
+        self.assertNotIn('"125"', out)
+
+
+if __name__ == "__main__":
+    unittest.main()

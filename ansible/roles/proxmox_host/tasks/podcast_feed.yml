@@ -1,0 +1,54 @@
+# What CT 125 needs from the host. Run it before --tags lxc, so the container never boots
+# unfiltered and the bind-mount start guard sees a non-empty /mnt/storage/podcast-feed.
+- name: MergerFS pool is mounted before touching /mnt/storage/podcast-feed
+  ansible.builtin.command: mountpoint -q /mnt/storage
+  changed_when: false
+
+- name: Podcast feed folder on the storage pool
+  ansible.builtin.file:
+    path: /mnt/storage/podcast-feed
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Empty index.html blocks directory listing in Tailscale's static file server and satisfies the
+# lxc role's non-empty bind-mount start guard before the first podcast-feed-sync run.
+- name: Empty index.html blocks directory listing
+  ansible.builtin.copy:
+    content: ""
+    dest: /mnt/storage/podcast-feed/index.html
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Feed manifest folder (holds the private Funnel base_url, never in git)
+  ansible.builtin.file:
+    path: /etc/podcast-feed
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Feed sync script
+  ansible.builtin.copy:
+    src: podcast-feed-sync
+    dest: /usr/local/sbin/podcast-feed-sync
+    owner: root
+    group: root
+    mode: "0755"
+
+# pmxcfs refuses temp files and chmod, so write with tee, as firewall.yml does.
+- name: Read the podcast feed firewall file
+  ansible.builtin.slurp:
+    src: /etc/pve/firewall/125.fw
+  register: proxmox_host_podcast_feed_fw
+  failed_when: false
+
+- name: Podcast feed firewall
+  ansible.builtin.command:
+    cmd: tee /etc/pve/firewall/125.fw
+    stdin: "{{ lookup('ansible.builtin.file', '125.fw') }}"
+    stdin_add_newline: true
+  when: (proxmox_host_podcast_feed_fw.content | default('') | b64decode | trim) != lookup('ansible.builtin.file', '125.fw') | trim
+  changed_when: true

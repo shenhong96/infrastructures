@@ -1,0 +1,289 @@
+# The template's 56 MB dpkg/available costs every apt run ~190 MB RSS (thrashes a 256 MB CT).
+- name: Stale dpkg available list emptied
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/lib/dpkg/available
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Unused daemons removed
+  ansible.builtin.apt:
+    name: [postfix, openssh-server, cron]
+    state: absent
+    purge: true
+
+- name: Minimal packages installed
+  ansible.builtin.apt:
+    name: "{{ podcast_feed_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Tailscale apt keyring
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../tailscale/files/tailscale-archive-keyring.gpg"
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    owner: root
+    group: root
+    mode: "0644"
+  register: podcast_feed_ts_keyring
+
+- name: Tailscale apt source (Debian 13 trixie)
+  ansible.builtin.copy:
+    src: tailscale.list
+    dest: /etc/apt/sources.list.d/tailscale.list
+    owner: root
+    group: root
+    mode: "0644"
+  register: podcast_feed_ts_source
+
+- name: Refresh package lists for Tailscale repo
+  ansible.builtin.apt:
+    update_cache: true
+  when: (podcast_feed_ts_keyring is changed or podcast_feed_ts_source is changed) and not ansible_check_mode
+
+- name: Tailscale package installed
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+
+- name: Unattended-upgrades includes Tailscale repo
+  ansible.builtin.copy:
+    src: 51unattended-upgrades-tailscale
+    dest: /etc/apt/apt.conf.d/51unattended-upgrades-tailscale
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Daily unattended upgrades enabled
+  ansible.builtin.copy:
+    src: 20auto-upgrades
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apt daily upgrade timers enabled
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer
+  when: not ansible_check_mode
+
+# Unprivileged service user so a compromised tailscaled cannot regain capabilities via systemd-run.
+- name: Dedicated unprivileged user for tailscaled
+  ansible.builtin.user:
+    name: "{{ podcast_feed_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Tailscaled runs in userspace-networking mode
+  ansible.builtin.copy:
+    src: tailscaled.default
+    dest: /etc/default/tailscaled
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart tailscaled
+
+- name: Tailscaled systemd drop-in folder
+  ansible.builtin.file:
+    path: /etc/systemd/system/tailscaled.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Tailscaled systemd hardening drop-in
+  ansible.builtin.copy:
+    src: tailscaled-hardening.conf
+    dest: /etc/systemd/system/tailscaled.service.d/hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: podcast_feed_ts_dropin
+  notify: Restart tailscaled
+
+- name: Apply tailscaled config changes before querying state
+  ansible.builtin.meta: flush_handlers
+
+- name: Tailscaled enabled and running
+  ansible.builtin.systemd_service:
+    name: tailscaled.service
+    enabled: true
+    state: started
+    daemon_reload: "{{ podcast_feed_ts_dropin is changed }}"
+  when: not (ansible_check_mode and podcast_feed_ts_dropin is changed)
+
+- name: Token folder (root-only, never in git)
+  ansible.builtin.file:
+    path: "{{ podcast_feed_token_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Generate 128-bit secret Funnel path token once
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    openssl rand -hex 16 > "{{ podcast_feed_token_file }}"
+  args:
+    creates: "{{ podcast_feed_token_file }}"
+    executable: /bin/bash
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Token file permissions
+  ansible.builtin.file:
+    path: "{{ podcast_feed_token_file }}"
+    state: file
+    owner: root
+    group: root
+    mode: "0600"
+  when: not ansible_check_mode
+
+- name: Check token file exists
+  ansible.builtin.stat:
+    path: "{{ podcast_feed_token_file }}"
+  register: podcast_feed_token_stat
+
+- name: Read secret Funnel path token
+  ansible.builtin.slurp:
+    src: "{{ podcast_feed_token_file }}"
+  register: podcast_feed_token_raw
+  when: podcast_feed_token_stat.stat.exists
+  no_log: true
+
+- name: Validate Funnel path token format (32 hex chars)
+  ansible.builtin.assert:
+    that:
+      - (podcast_feed_token_raw.content | b64decode | trim) is match('^[0-9a-f]{32}$')
+    fail_msg: "{{ podcast_feed_token_file }} must contain a 32-character lowercase hex token."
+    quiet: true
+  when: podcast_feed_token_stat.stat.exists
+  no_log: true
+
+# Only BackendState and Self.Tags leave these tasks; full status holds node keys.
+# Retry briefly in case tailscaled just restarted and is still reconnecting.
+- name: Tailscale status
+  ansible.builtin.command: tailscale status --json
+  register: podcast_feed_ts_status
+  until: >-
+    podcast_feed_ts_status.rc == 0
+    and (podcast_feed_ts_status.stdout | default('{}', true) | from_json).BackendState | default('') in ['Running', 'NeedsLogin', 'Stopped']
+  retries: 6
+  delay: 2
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Extract Tailscale backend state and tags
+  ansible.builtin.set_fact:
+    podcast_feed_ts_state: "{{ (podcast_feed_ts_status.stdout | default('{}', true) | from_json).BackendState | default('unknown') }}"
+    podcast_feed_ts_tags: "{{ ((podcast_feed_ts_status.stdout | default('{}', true) | from_json).Self | default({})).Tags | default([], true) }}"
+  no_log: true
+
+# Joining is manual on purpose: no Tailscale auth key is stored in git.
+- name: Machine is joined to the tailnet
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} is not on the tailnet (state {{ podcast_feed_ts_state }}).
+      First ensure your tailnet policy restricts {{ podcast_feed_tag }} (docs/podcast-feed.md),
+      then on the Proxmox host run:
+      pct exec {{ vmid }} -- tailscale up --advertise-tags={{ podcast_feed_tag }}
+      --hostname={{ podcast_feed_hostname }} --accept-dns=false --accept-routes=false --ssh=false
+      Disable key expiry in the Tailscale admin console, then re-run --tags podcast_feed.
+  when: podcast_feed_ts_state != 'Running'
+
+# Refuse to enable public Funnel unless this node is strictly isolated to tag:public-feed.
+- name: Machine carries only the isolated public-feed tag
+  ansible.builtin.assert:
+    that:
+      - podcast_feed_ts_tags == [podcast_feed_tag]
+    fail_msg: >-
+      Refusing to enable Funnel: expected Self.Tags == [{{ podcast_feed_tag }}], got {{ podcast_feed_ts_tags }}.
+      Never expose Funnel on an untagged user node or multi-tag node.
+    quiet: true
+
+- name: Verify live Tailscale prefs (no routes, no CorpDNS, no SSH, bland hostname)
+  ansible.builtin.command: tailscale debug prefs
+  vars:
+    podcast_feed_prefs_live: "{{ podcast_feed_prefs_raw.stdout | from_json }}"
+  register: podcast_feed_prefs_raw
+  check_mode: false
+  changed_when: >-
+    podcast_feed_prefs_live.Hostname | default('') != podcast_feed_hostname
+    or podcast_feed_prefs_live.CorpDNS | default(true) != false
+    or podcast_feed_prefs_live.RouteAll | default(true) != false
+    or podcast_feed_prefs_live.RunSSH | default(true) != false
+    or (podcast_feed_prefs_live.AdvertiseRoutes | default([], true)) != []
+  no_log: true
+
+- name: Enforce locked-down Tailscale prefs
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - set
+      - "--hostname={{ podcast_feed_hostname }}"
+      - "--accept-dns=false"
+      - "--accept-routes=false"
+      - "--ssh=false"
+      - "--advertise-exit-node=false"
+      - "--advertise-routes="
+  when: podcast_feed_prefs_raw is changed and not ansible_check_mode
+  changed_when: true
+
+- name: Verify read-only feed mount has empty index.html
+  ansible.builtin.stat:
+    path: "{{ podcast_feed_dir }}/index.html"
+  register: podcast_feed_index_stat
+
+- name: Require empty index.html before exposing Funnel
+  ansible.builtin.assert:
+    that:
+      - podcast_feed_index_stat.stat.exists
+      - podcast_feed_index_stat.stat.size == 0
+    fail_msg: "{{ podcast_feed_dir }}/index.html must exist and be 0 bytes to prevent directory listing."
+    quiet: true
+
+# Tailscale stores directory mounts in serve/funnel JSON with a trailing slash (/<token>/).
+- name: Check Funnel serve configuration
+  ansible.builtin.command: tailscale funnel status --json
+  vars:
+    podcast_feed_token: "{{ podcast_feed_token_raw.content | b64decode | trim }}"
+    podcast_feed_funnel_live: "{{ podcast_feed_funnel_raw.stdout | default('{}', true) | from_json }}"
+    podcast_feed_handlers: "{{ podcast_feed_funnel_live.Web | default({}) | dict2items | map(attribute='value.Handlers') | list }}"
+    podcast_feed_allowed: "{{ podcast_feed_funnel_live.AllowFunnel | default({}) | dict2items | map(attribute='value') | list }}"
+  register: podcast_feed_funnel_raw
+  check_mode: false
+  changed_when: >-
+    (podcast_feed_funnel_live.TCP | default({})) != {'443': {'HTTPS': true}}
+    or podcast_feed_handlers != [{'/' ~ podcast_feed_token ~ '/': {'Path': podcast_feed_dir}}]
+    or podcast_feed_allowed != [true]
+  when: podcast_feed_token_stat.stat.exists
+  no_log: true
+
+- name: Reset stale Funnel handlers before applying clean static folder mount
+  ansible.builtin.command: tailscale funnel reset
+  when: podcast_feed_token_stat.stat.exists and podcast_feed_funnel_raw is changed and not ansible_check_mode
+  changed_when: true
+  no_log: true
+
+- name: Expose read-only static folder under secret token path via Funnel
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - funnel
+      - "--bg"
+      - "--set-path=/{{ podcast_feed_token_raw.content | b64decode | trim }}"
+      - "{{ podcast_feed_dir }}"
+  when: podcast_feed_token_stat.stat.exists and podcast_feed_funnel_raw is changed and not ansible_check_mode
+  changed_when: true
+  no_log: true

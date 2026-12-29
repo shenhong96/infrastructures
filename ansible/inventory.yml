@@ -23,6 +23,7 @@ all:
         diag: # no sshd, so no base role
         bao_pve:
         pki: # no sshd, so no base role
+        podcast_feed: # no sshd, so no base role
     komodo:
       hosts:
         apps:
@@ -297,4 +298,23 @@ all:
             ostype: ubuntu
             rootfs: ZFS-DATA:124/vm-124-disk-0.raw,size=8G
             swap: '0'
+            unprivileged: '1'
+        # Laptop only: public Tailscale Funnel over a read-only folder (docs/podcast-feed.md).
+        podcast_feed:
+          vmid: 125
+          dataset: ZFS-DATA/proxmox-dataset/images/media-feed
+          container_connection: pct # no sshd inside
+          pct:
+            arch: amd64
+            cores: '1'
+            features: nesting=1 # Debian 13's systemd needs it
+            hostname: media-feed
+            memory: '256'
+            mp0: /mnt/storage/podcast-feed,mp=/srv/feed,ro=1
+            nameserver: 1.1.1.1 1.0.0.1
+            net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.9.2,hwaddr=BC:24:11:C0:4E:25,ip=192.168.9.247/24,type=veth
+            onboot: '1'
+            ostype: debian
+            rootfs: ZFS-DATA:125/vm-125-disk-0.raw,size=4G
+            swap: '128'
             unprivileged: '1'

@@ -189,7 +189,7 @@ class AptEvidence(unittest.TestCase):
     def test_every_container_at_its_limit_still_fits_the_unit_timeout(self):
         unit = (SOURCE.parent / 'apt-evidence.service').read_text()
         minutes = int(re.search(r'^TimeoutStartSec=(\d+)min$', unit, re.M)[1])
-        containers = 10  # nine containers and room for one more
+        containers = 13  # twelve running containers (through CT 125) and room for one more
         worst = 60 + (self.a.SIMULATE + self.a.PROBE) + containers * (
             self.a.UPDATE + self.a.SIMULATE + self.a.PROBE + 3 * 15)
         self.assertLess(worst, minutes * 60)

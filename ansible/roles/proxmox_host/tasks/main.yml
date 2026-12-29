@@ -23,6 +23,10 @@
   ansible.builtin.import_tasks: pki.yml
   tags: host_pki
 
+- name: What CT 125 needs from the host
+  ansible.builtin.import_tasks: podcast_feed.yml
+  tags: host_podcast_feed
+
 - name: What the monitoring server reads
   ansible.builtin.import_tasks: monitoring.yml
   tags: host_monitoring
