@@ -120,8 +120,8 @@ def lab(tmp):
     docker("run", "-d", "--name", POD, "--cap-add", "NET_ADMIN", "-v", f"{server}:/server:ro", "python:3.13-alpine", "sh", "-c",
            "ip addr add 10.0.96.1/32 dev lo; exec python3 -c \"$0\"", RECEIVER)
 
-    print("-- as deployed")
-    say("starts without a certificate", True, start(tmp))
+    print("-- switched off")
+    say("starts without a certificate", True, start(tmp, HERMES_MTLS="off"))
     d = heartbeat() or {}
     say("plain, with the bearer", (18864, "/alertmanager", "Bearer t0ken", "hermes"), tuple(d.get(k) for k in ("port", "path", "auth", "receiver")))
 
@@ -183,7 +183,7 @@ def lab(tmp):
     say("renewed: the held alert arrives by itself", 18865, (arrived(f"beat{count}", 60) or {}).get("port"))
 
     print("-- switched off")
-    say("starts", True, start(tmp))
+    say("starts", True, start(tmp, HERMES_MTLS="off"))
     say("plain again", 18864, (heartbeat() or {}).get("port"))
 
 
