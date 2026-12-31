@@ -22,6 +22,14 @@
     group: root
     mode: "0755"
 
+- name: The gateway's access log stays small
+  ansible.builtin.copy:
+    src: homelab-gateway.logrotate
+    dest: /etc/logrotate.d/homelab-gateway
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Backup result hook
   ansible.builtin.copy:
     src: vzdump-prom-hook

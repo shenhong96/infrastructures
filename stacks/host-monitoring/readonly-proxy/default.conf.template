@@ -10,7 +10,7 @@ map $uri $log_uri {
     "~^/api/v1/"               $uri;
     "~^/homepage/"             $uri;
     "~^/coverage/"             $uri;
-    "~^/logs/v1/(units|lines|patterns)$" $uri;
+    "~^/logs/v1/(units|lines|patterns|security)$" $uri;
     "~^/loki/api/v1/push$"     $uri;
     "~^/diag/"                 "/diag/$diag_app/[path withheld]";
 }

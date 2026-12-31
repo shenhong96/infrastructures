@@ -1,15 +1,18 @@
 """Scrubbed read-only door to Loki. Never accept LogQL or search text: a filter is a yes/no oracle over hidden text."""
+import ipaddress
 import json
 import math
 import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOKI = os.environ.get('LOKI_URL', 'http://loki:3100')
+LOKI_ORACLE = os.environ.get('LOKI_ORACLE_URL', 'http://192.168.9.162:3101')
 MAX_RESPONSE = 262144
 MAX_UPSTREAM = 16 * 1024 * 1024
 MAX_LINE = 4096  # longer lines are cut before any regex runs
@@ -164,8 +167,8 @@ def since(params):
     return seconds
 
 
-def loki(path, query):
-    with urllib.request.urlopen(LOKI + path + '?' + urllib.parse.urlencode(query), timeout=20) as r:
+def loki(path, query, base=None, timeout=20):
+    with urllib.request.urlopen((base or LOKI) + path + '?' + urllib.parse.urlencode(query), timeout=timeout) as r:
         data = r.read(MAX_UPSTREAM + 1)
     if len(data) > MAX_UPSTREAM:
         raise BadRequest('too much: narrow since or limit')
@@ -365,7 +368,83 @@ def patterns(params):
     return body
 
 
-ROUTES = {'/logs/v1/units': units, '/logs/v1/lines': lines, '/logs/v1/patterns': patterns}
+JOURNAL, DOCKER = ('job="oracle/%s",host="oracle-arm"' % j for j in ('journal', 'docker'))
+SUDO = '{%s} | identifier="sudo" | exe="/usr/bin/sudo" | target_user!="" ' % JOURNAL
+SUDO_OK = r'`^\s*\S+ : (TTY|PWD|USER)=`'  # a refusal puts its reason there
+# Security: a stranger picks the name in a failed login, so ssh_attempts must not show it.
+# Logins come first: a flood in the others must not use up their time.
+SECURITY = (
+    ('ssh_accepted', ('src_ip', 'user'), 100, '{%s,unit="ssh.service"} |~ `^Accepted ` | src_ip!=""' % JOURNAL),
+    ('tailscale_ssh', ('src_ip', 'ts_user', 'user'), 100, '{%s,unit="tailscaled.service"} | ts_user!=""' % JOURNAL),
+    ('sudo_denied', ('user', 'target_user'), 100, SUDO + '!~ ' + SUDO_OK),
+    ('sudo_allowed', ('user', 'target_user'), 100, SUDO + '|~ ' + SUDO_OK),
+    ('ssh_attempts', ('src_ip',), 20,
+     '{%s,unit="ssh.service"} |~ `^(Invalid user|Failed )|(authenticating|invalid) user` | src_ip!=""' % JOURNAL),
+    ('firewall', ('fw_action', 'src_ip', 'proto', 'dst_port'), 20, '{%s} | transport="kernel" | fw_action!=""' % JOURNAL),
+    ('web', ('container', 'status', 'country'), 20, '{%s} | status!=""' % DOCKER),
+    ('web_refused', ('src_ip', 'container', 'status'), 20, '{%s} | status=~"4.."' % DOCKER),
+)
+NAMES = r'[A-Za-z0-9._@-]{1,64}'
+COLUMNS = {
+    'user': NAMES, 'target_user': NAMES, 'ts_user': NAMES, 'src_ip': r'[0-9A-Fa-f.:]{2,45}|-',
+    'status': r'[0-9]{3}', 'country': r'[A-Z0-9]{2}|-', 'container': r'[a-z0-9-]{1,32}',
+    'fw_action': r'(LIMIT )?BLOCK|ALLOW|AUDIT( INVALID)?', 'proto': r'[A-Z0-9]{1,8}', 'dst_port': r'[0-9]{1,5}',
+}
+ODD = '[odd]'
+QUERY_SECONDS, REPLY_SECONDS = 5, 20  # the gateway gives up after 30
+
+
+def checked(column, value):
+    """A broken-in host can write anything into any field."""
+    if not value:
+        return ''
+    if not re.fullmatch(COLUMNS[column], value):
+        return ODD
+    if column == 'src_ip' and value != '-':
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            return ODD
+    return value
+
+
+def security(params):
+    window, deadline = since(params), time.monotonic() + REPLY_SECONDS
+
+    def ask(q):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return loki('/loki/api/v1/query', {'query': q, 'time': str(time.time())}, LOKI_ORACLE,
+                    min(QUERY_SECONDS, left))['data']['result']
+
+    recent = ask('sum(count_over_time({host="oracle-arm"}[30m]))')
+    tables = []
+    for title, by, top, q in SECURITY:
+        table = {'table': title, 'rows': [], 'complete': False}
+        tables.append(table)
+        groups = f'sum by ({", ".join(by)}) (count_over_time({q} [{window}s]))'
+        try:
+            rows, distinct = ask(f'topk({top}, {groups})'), ask(f'count({groups})')
+        except urllib.error.HTTPError as e:
+            flood = e.code == 400 and b'maximum number of series' in e.read(4096)
+            table['problem'] = 'too many different rows: a flood, or somebody hiding' if flood else 'loki refused the query'
+            continue
+        except (OSError, ValueError):
+            table['problem'] = 'no answer in time'
+            continue
+        counts = {}
+        for r in rows:
+            key = tuple(checked(c, r['metric'].get(c, '')) for c in by)
+            counts[key] = counts.get(key, 0) + int(float(r['value'][1]))
+        table['rows'] = [{**dict(zip(by, key)), 'lines': n} for key, n in sorted(counts.items(), key=lambda i: -i[1])]
+        table['distinct'] = int(float(distinct[0]['value'][1])) if distinct else 0
+        table['complete'] = table['distinct'] <= top
+    return {'host': 'oracle-arm', 'since_seconds': window,
+            'lines_last_30m': int(float(recent[0]['value'][1])) if recent else 0, 'untrusted_data': tables}
+
+
+ROUTES = {'/logs/v1/units': units, '/logs/v1/lines': lines, '/logs/v1/patterns': patterns, '/logs/v1/security': security}
 
 
 def render(body):
@@ -382,6 +461,7 @@ def render(body):
 
 
 SLOTS = threading.BoundedSemaphore(MAX_INFLIGHT)
+SECURITY_SLOT = threading.BoundedSemaphore(1)  # its own: a slow loki-oracle must not hold up the homelab's logs
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -393,11 +473,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         route = ROUTES.get(url.path.rstrip('/'))
+        slots = SECURITY_SLOT if route is security else SLOTS
         if url.path == '/healthz':
             status, body = 200, {'ok': True}
         elif route is None:
             status, body = 404, {'error': 'routes: ' + ', '.join(ROUTES)}
-        elif not SLOTS.acquire(blocking=False):
+        elif not slots.acquire(blocking=False):
             status, body = 503, {'error': 'busy', 'retry_after': 5}
         else:
             try:
@@ -407,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 status, body = 502, {'error': 'loki unavailable'}
             finally:
-                SLOTS.release()
+                slots.release()
         data = render(body)
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')

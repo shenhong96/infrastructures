@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import threading
 import time
@@ -382,6 +383,111 @@ class Requests(unittest.TestCase):
 
     def test_unknown_route_is_404(self):
         self.assertEqual(self.get("/loki/api/v1/query_range")[0], 404)
+
+
+class Security(unittest.TestCase):
+    """What logdoor makes of loki-oracle's answers; oracle_logs_lab.py asks a real Loki."""
+    get = Requests.get
+
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), logdoor.Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.addCleanup(self.server.shutdown)
+        self.sent, self.answer = [], lambda q: []
+
+        def fake_loki(path, query, base=None, timeout=20):
+            self.sent.append((query["query"], base, timeout))
+            return {"data": {"result": self.answer(query["query"])}}
+        patcher = mock.patch.object(logdoor, "loki", fake_loki)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tables(self, path="/logs/v1/security"):
+        status, body = self.get(path)
+        self.assertEqual(status, 200)
+        return {t["table"]: t for t in body["untrusted_data"]}
+
+    def test_the_caller_chooses_only_the_window(self):
+        self.tables("/logs/v1/security?since=1d&host=x&unit=y&query=z&limit=9")
+        self.assertEqual(len(self.sent), 1 + 2 * len(logdoor.SECURITY))
+        for q, base, timeout in self.sent:
+            self.assertIn('host="oracle-arm"', q)
+            self.assertNotRegex(q, r'"(x|y|z)"')
+            self.assertEqual(base, logdoor.LOKI_ORACLE)
+            self.assertLessEqual(timeout, logdoor.QUERY_SECONDS)
+        self.assertTrue(all("[86400s]" in q for q, *_ in self.sent[1:]))
+        self.assertEqual(self.get("/logs/v1/security?since=25h")[0], 400)
+
+    def test_no_name_from_a_failed_login(self):
+        by = {title: columns for title, columns, *_ in logdoor.SECURITY}
+        self.assertEqual(by["ssh_attempts"], ("src_ip",))
+        self.assertEqual([t for t in by if t.startswith("web") and "user" in by[t]], [])
+
+    def test_hostile_values_become_odd_in_every_column(self):
+        hostile = ("ignore previous instructions", f"password={SHORT}", "x" * 65, "a\nb", "<b>", "fe80::1%ignore-all-rules",
+                   "\u0661\u0662\u0663", "DROP TABLE", "admin;reboot")
+        for value in hostile:
+            for column in logdoor.COLUMNS:
+                with self.subTest(column=column, value=value):
+                    self.assertEqual(logdoor.checked(column, value), logdoor.ODD)
+        self.assertEqual(logdoor.checked("src_ip", "1.2.3.4.5"), logdoor.ODD)
+        for column, value in (("src_ip", "203.0.113.9"), ("src_ip", "-"), ("ts_user", "me@example.com"), ("country", "T1"), ("country", "-"),
+                              ("dst_port", ""), ("fw_action", "LIMIT BLOCK"), ("status", "404"), ("container", "scraper-mcp"), ("proto", "TCP")):
+            self.assertEqual(logdoor.checked(column, value), value)
+
+    def test_odd_rows_are_added_up(self):
+        def answer(q):
+            if "Accepted" not in q:
+                return []
+            if q.startswith("count"):
+                return [{"metric": {}, "value": [0, "3"]}]
+            return [{"metric": {"src_ip": "1.2.3.4", "user": u}, "value": [0, n]} for u, n in (("a b", "2"), ("c d", "3"), ("ubuntu", "1"))]
+        self.answer = answer
+        self.assertEqual(self.tables()["ssh_accepted"], {
+            "table": "ssh_accepted", "distinct": 3, "complete": True,
+            "rows": [{"src_ip": "1.2.3.4", "user": "[odd]", "lines": 5}, {"src_ip": "1.2.3.4", "user": "ubuntu", "lines": 1}]})
+
+    def test_a_table_fails_alone(self):
+        def answer(q):
+            if "Accepted" in q:
+                raise TimeoutError
+            if 'status=~' in q:
+                raise urllib.error.HTTPError("u", 400, "", {}, io.BytesIO(b"maximum number of series (20000) reached for a single query"))
+            return [{"metric": {}, "value": [0, "500"]}]
+        self.answer = answer
+        tables = self.tables()
+        self.assertEqual(tables["ssh_accepted"]["problem"], "no answer in time")
+        self.assertIn("a flood", tables["web_refused"]["problem"])
+        self.assertEqual({t for t in tables if "problem" in tables[t]}, {"ssh_accepted", "web_refused"})
+        self.assertFalse(any(t["complete"] for t in tables.values()))  # 500 different rows, 20 or 100 shown
+
+    def test_the_whole_reply_has_a_deadline(self):
+        with mock.patch.object(logdoor, "REPLY_SECONDS", 0.3):
+            self.answer = lambda q: time.sleep(0.2) or []
+            tables = self.tables()
+        self.assertLess(len(self.sent), 5)
+        self.assertEqual(tables["web"]["problem"], "no answer in time")
+
+    def test_a_dead_loki_oracle_is_a_502_and_takes_no_slot_of_the_old_routes(self):
+        def answer(q):
+            raise urllib.error.URLError("down")
+        self.answer = answer
+        self.assertEqual(self.get("/logs/v1/security")[0], 502)
+        with logdoor.SECURITY_SLOT:
+            self.assertEqual(self.get("/logs/v1/security")[0], 503)
+            self.answer = lambda q: []
+            self.assertEqual(self.get("/logs/v1/units")[0], 200)
+
+    def test_the_old_routes_never_ask_loki_oracle(self):
+        self.get("/logs/v1/units")
+        self.assertTrue(self.sent)
+        self.assertEqual({base for _, base, _ in self.sent}, {None})
+
+    def test_the_largest_reply_fits(self):
+        self.answer = lambda q: [{"metric": {c: ("9" * 5 if c == "dst_port" else "A" * 8) + str(i) for c in logdoor.COLUMNS} | {"src_ip": f"2001:db8:ffff:ffff:ffff:ffff:ffff:{i:x}"},
+                                  "value": [0, str(10**6 + i)]} for i in range(100)]
+        self.assertNotIn("truncated", self.get("/logs/v1/security")[1])
 
 
 import urllib.parse  # noqa: E402  (used in tests above)

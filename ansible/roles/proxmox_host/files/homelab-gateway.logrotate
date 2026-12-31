@@ -1,0 +1,10 @@
+/var/lib/docker/volumes/opt_proxylog/_data/access.json {
+    daily
+    maxsize 100M
+    rotate 4
+    compress
+    delaycompress
+    copytruncate
+    missingok
+    notifempty
+}

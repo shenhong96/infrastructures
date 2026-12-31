@@ -8,6 +8,11 @@ datasources:
     access: proxy
     url: http://loki:3100
     isDefault: true
+  - name: loki-oracle
+    uid: loki-oracle
+    type: loki
+    access: proxy
+    url: http://192.168.9.162:3101
   - name: prometheus
     uid: ceog2753mbr40d
     type: prometheus

@@ -34,7 +34,7 @@ class H(BaseHTTPRequestHandler):
     def address_string(self): return "-"
     def log_message(self, *a): pass
 class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
-for port in (9090, 3100, 3110, 7777):
+for port in (9090, 3100, 3101, 3110, 7777):
     threading.Thread(target=ThreadingHTTPServer(("", port), H).serve_forever).start()
 if os.path.exists("/wake/diag.sock"): os.unlink("/wake/diag.sock")
 u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever()
@@ -280,7 +280,7 @@ def lab():
     leaf("expired", CALLER, life="--not-before -48h --not-after -24h")
     leaf("serveronly", CALLER, usage="serverAuth")
     for name, reason in {"alien": "unable to|self.signed", "expired": "certificate has expired", "serveronly": "unsuitable certificate purpose|unsupported"}.items():
-        say(f"{name} certificate", re.compile("^400 (?s:.*)The SSL certificate error"), mtls(cert=name))
+        say(f"{name} certificate", re.compile("^503 "), mtls(cert=name))
         chain = host(f"openssl verify -purpose sslclient -CAfile /lab/root.crt -untrusted /lab/{name}.crt /lab/{name}.crt 2>&1", check=False)
         say(f"  because", re.compile(reason), chain.stdout + chain.stderr)
     for i, cn in enumerate(["alertmanager.client.home.arpa", "x" + CALLER, CALLER + ".evil", CALLER.upper(), CALLER.replace(".", "-")]):
@@ -300,6 +300,10 @@ def lab():
     say("push of 5 MB", re.compile("^413 "), mtls(push, "--data-binary", "@/lab/big", cert="logs"))
     last = json.loads(docker("exec", HOST, "tail", "-1", "/log/access.json").stdout)
     say("  leaves a line that names the client", ("CN=oracle-logs.client.home.arpa", "SUCCESS", 413, push), tuple(last[k] for k in ("client", "verify", "status", "uri")))
+    for encoding, want in (("snappy", "200"), ("gzip", "415"), ("snappy, gzip", "415"), ("deflate", "415")):
+        say(f"push, Content-Encoding: {encoding}", re.compile(f"^{want} "), mtls(push, "-H", f"Content-Encoding: {encoding}", "-d", "x", cert="logs"))
+    leaf("logsexpired", "oracle-logs.client.home.arpa", life="--not-before -48h --not-after -24h")
+    say("push, expired certificate: Alloy keeps the lines", re.compile("^503 "), mtls(push, "-d", "x", cert="logsexpired"))
     for what, args in {"read the push path": (push,), "query metrics": ("/api/v1/query",), "read logs": ("/logs/v1/lines",),
                        "read Loki": ("/loki/api/v1/query_range",), "delete from Loki": ("/loki/api/v1/delete", "-d", "x"),
                        "below the push path": (push + "/x", "-d", "x"), "escape it": (push + "/%2e%2e/delete", "--path-as-is", "-d", "x"),
@@ -338,7 +342,7 @@ def lab():
     mtls(f"/{CANARY}?k={CANARY}", cert=None)
     mtls(f"/{CANARY}?k={CANARY}", cert="alien")
     mtls(f"/{CANARY}?k={CANARY}", cert="wrong0")
-    say("refused callers' unknown paths are withheld too", [("[withheld]", 400), ("[withheld]", 400), ("[withheld]", 403)],
+    say("refused callers' unknown paths are withheld too", [("[withheld]", 400), ("[withheld]", 503), ("[withheld]", 403)],
         [(x["uri"], x["status"]) for x in logged()[n:]])
     everything = docker("logs", NGINX)
     say("no canary in any log", 0, (everything.stdout + everything.stderr + docker("exec", HOST, "cat", "/log/access.json").stdout).count(CANARY))

@@ -7,6 +7,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = ROOT / "stacks/monitoring"
 GRAFANA = ROOT / "stacks/monitoring-server"
@@ -140,10 +142,12 @@ class ReadOnlyProxy(unittest.TestCase):
             body = re.search(r"^server \{\n(.*?)^\}", text, re.M | re.S).group(1)
             body, push = re.sub(r"^    location .*?^    \}\n", "", body, flags=re.M | re.S), re.findall(r"^    location .*?^    \}\n", body, re.M | re.S)
             self.assertEqual([p.split("{")[0].strip() for p in push],
-                             ["location = /loki/api/v1/push"] if name == "mtls.conf" else [])
+                             ["location @bad_certificate", "location = /loki/api/v1/push"] if name == "mtls.conf" else [])
             if push:
-                self.assertIn("proxy_pass http://192.168.9.162:3100/loki/api/v1/push;", push[0])
-                self.assertIn("limit_req zone=push", push[0])
+                self.assertEqual(push[0].split("{")[1].split(), ["return", "503;", "}"])
+                self.assertIn("proxy_pass http://192.168.9.162:3101/loki/api/v1/push;", push[1])  # never the homelab's Loki
+                self.assertIn("limit_req zone=push", push[1])
+                self.assertIn("if ($push_encoding_ok = 0) { return 415; }", push[1])
             servers[name] = [l.strip() for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
         shared = "include /etc/nginx/gateway/gateway.conf;"
         self.assertEqual(servers["default.conf.template"], ["listen 9091;", shared])
@@ -153,7 +157,8 @@ class ReadOnlyProxy(unittest.TestCase):
         for line in ("ssl_verify_client on;", "ssl_client_certificate /etc/nginx/pki/root_ca.crt;",
                      "ssl_session_tickets off;", "ssl_protocols TLSv1.2 TLSv1.3;"):
             self.assertIn(line, extra)
-        self.assertTrue(all(l.startswith("ssl_") for l in extra[1:-2]), extra)
+        self.assertEqual(extra[-3], "error_page 495 =503 @bad_certificate;")
+        self.assertTrue(all(l.startswith("ssl_") for l in extra[1:-3]), extra)
 
     def test_who_may_do_what_on_9443(self):
         text = (HOST / "readonly-proxy/mtls.conf").read_text()
@@ -162,7 +167,8 @@ class ReadOnlyProxy(unittest.TestCase):
             "caller": ["default", '"-";', r'"~^CN=hermes\.client\.home\.arpa\z"', "hermes;",
                        r'"~^CN=oracle-logs\.client\.home\.arpa\z"', "oracle-logs;"],
             "caller_ok": ["default", "0;", '"~^hermes:[A-Z]+:(?!/loki/)"', "1;", r'"~^oracle-logs:POST:/loki/api/v1/push\z"', "1;"],
-            "push_refused": ["default", "1;", "~^2", "0;"]})
+            "push_refused": ["default", "1;", "~^2", "0;"],
+            "push_encoding_ok": ["default", "0;", '""', "1;", "snappy", "1;"]})
 
     def test_coverage_goes_over_mtls_and_checks_the_server(self):
         proxy = HOST / "readonly-proxy"
@@ -195,6 +201,7 @@ class ReadOnlyProxy(unittest.TestCase):
                                                 "/api/v1/labels", "/api/v1/metadata",
                                                 "^/api/v1/label/[^/]+/values$", "/homepage/", "/coverage/",
                                                 "/diag/", "/logs/v1/lines", "/logs/v1/patterns", "/logs/v1/units",
+                                                "/logs/v1/security",
                                                 "/api/v1/rules", "/api/v1/alerts", "/api/v1/targets"]))
         # everything else, /api/v1/admin/ and /api/v1/status/ included, stays refused
         self.assertIn("location / { return 403; }", conf)
@@ -267,6 +274,40 @@ cat "${{1#--config.file=}}"
         self.assertEqual(urls(on)["hermes"], "https://10.0.96.1:18865/alertmanager")
         self.assertIn("server_name: receiver.mtls.home.arpa", on)
         self.assertNotIn("insecure_skip_verify", on)
+
+
+class OracleLoki(unittest.TestCase):
+    def setUp(self):
+        self.compose = yaml.safe_load((GRAFANA / "compose.yaml").read_text())
+        self.svc = self.compose["services"]
+
+    def test_same_version_and_storage_as_the_other_loki(self):
+        self.assertEqual(self.svc["loki-oracle"]["image"], self.svc["loki"]["image"])
+        ours, theirs = (yaml.safe_load((GRAFANA / f).read_text()) for f in ("loki-oracle-config.yaml", "loki-config.yaml"))
+        for part in ("auth_enabled", "common", "schema_config", "compactor"):
+            self.assertEqual(ours[part], theirs[part])
+        self.assertNotIn("ruler", ours)
+        self.assertEqual(ours["limits_config"]["retention_period"], ours["limits_config"]["max_query_lookback"])
+
+    def test_it_is_fenced_in(self):
+        s = self.svc["loki-oracle"]
+        self.assertEqual((s["mem_limit"], s["memswap_limit"]), ("1g", "1g"))
+        self.assertEqual((s["cap_drop"], s["read_only"]), (["ALL"], True))
+        self.assertEqual([n for n, x in self.svc.items() if "networks" in x], ["loki-oracle"])
+        self.assertEqual(self.compose["networks"], {"loki-oracle": {"driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}}})
+        data = [v.split(":")[0] for n in ("loki", "loki-oracle") for v in self.svc[n]["volumes"] if v.startswith("/")]
+        self.assertEqual(len(set(data)), 2)
+
+    def test_its_readers_use_the_published_port(self):
+        self.assertEqual(self.svc["loki-oracle"]["ports"], ["192.168.9.162:3101:3100"])
+        for name in ("prometheus.yml", "grafana-datasources/datasources.yaml", "logdoor/logdoor.py"):
+            self.assertIn("192.168.9.162:3101", (GRAFANA / name).read_text())
+
+    def test_the_gateways_log_is_the_one_that_gets_rotated(self):
+        stack = tomllib.loads((HOST / "komodo.toml").read_text())["stack"][0]["config"]
+        path = (ROOT / "ansible/roles/proxmox_host/files/homelab-gateway.logrotate").read_text().split(" ")[0]
+        self.assertEqual(path, f"/var/lib/docker/volumes/{stack['project_name']}_proxylog/_data/access.json")
+        self.assertIn("proxylog:/var/log/proxy\n", (HOST / "compose.yaml").read_text())
 
 
 class Probes(unittest.TestCase):

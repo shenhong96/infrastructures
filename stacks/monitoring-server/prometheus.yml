@@ -131,6 +131,14 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
+  - job_name: "loki-oracle"
+    static_configs:
+      - targets: ["192.168.9.162:3101"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: loki_distributor_(lines|bytes)_received_total|loki_discarded_samples_total|loki_ingester_memory_streams|process_(resident_memory_bytes|start_time_seconds)
+        action: keep
+
   - job_name: "blackbox"
     static_configs:
       - targets: ["blackbox:9115"]

@@ -51,9 +51,11 @@ class MonitoringServerConfig(unittest.TestCase):
                          {n: "hermes" if n == "Watchdog" or n.startswith("Smart") else "digest" for n in names})
 
     def test_loki_config_verifies(self):
-        code, out = run("docker", "run", "--rm", "-v", f"{SERVER / 'loki-config.yaml'}:/etc/loki/loki-config.yaml:ro",
-                        image("grafana/loki"), "-config.file=/etc/loki/loki-config.yaml", "-verify-config")
-        self.assertEqual(code, 0, out)
+        for name in ("loki-config.yaml", "loki-oracle-config.yaml"):
+            with self.subTest(name):
+                code, out = run("docker", "run", "--rm", "-v", f"{SERVER / name}:/etc/loki/loki-config.yaml:ro",
+                                image("grafana/loki"), "-config.file=/etc/loki/loki-config.yaml", "-verify-config")
+                self.assertEqual(code, 0, out)
 
 
 @unittest.skipUnless(docker_up(), "a Docker daemon is needed")
