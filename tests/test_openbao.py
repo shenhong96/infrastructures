@@ -79,6 +79,8 @@ class Files(unittest.TestCase):
                 self.assertEqual(re.findall(r'path "(.*)"', policy), [f"kv/data/home/stacks/{name.removeprefix('stacks-')}/*"])
             elif name == "semaphore":
                 self.assertEqual(re.findall(r'path "(.*)"', policy), ["kv/data/home/ansible/shared/*"])
+            elif name == "oracle-arm":
+                self.assertEqual(re.findall(r'path "(.*)"', policy), ["kv/data/oracle/ansible", "kv/data/oracle/hermes/*"])
             else:
                 self.assertNotRegex(policy, r"[*+]")
 
