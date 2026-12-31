@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import stat
 import subprocess
@@ -15,7 +16,8 @@ import time
 from pathlib import Path
 
 OUT = Path("/var/lib/node_exporter/textfile/podcast-feed.prom")
-FEED = Path("/mnt/storage/podcast-feed/feed.xml")
+FEED_DIR = Path("/mnt/storage/podcast-feed")
+FEED_RE = re.compile(r"b[0-9]{3}-[0-9a-f]{24}\.xml")
 VMID = "125"
 MAX_OUTPUT = 256 * 1024  # bytes of one command's output held in memory; the guest writes it
 
@@ -69,12 +71,24 @@ def node_online(raw_json: str) -> bool:
     return data.get("BackendState") == "Running" and isinstance(node, dict) and node.get("Online") is True
 
 
-def feed_published(path: Path) -> bool:
+def public_size(path: Path) -> int:
+    """Size of a regular file the unprivileged guest can read, else -1."""
     try:
         info = path.lstat()
     except OSError:
+        return -1
+    return info.st_size if stat.S_ISREG(info.st_mode) and info.st_mode & stat.S_IROTH else -1
+
+
+def feed_published(feed_dir: Path) -> bool:
+    # Without a readable index.html the web server lists every feed name.
+    if public_size(feed_dir / "index.html") != 0:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+    try:
+        names = os.listdir(feed_dir)
+    except OSError:
+        return False
+    return any(FEED_RE.fullmatch(name) and public_size(feed_dir / name) > 0 for name in names)
 
 
 def funnel_serving(raw_json: str) -> bool:
@@ -90,7 +104,7 @@ def funnel_serving(raw_json: str) -> bool:
 
 
 def check_up() -> int:
-    if not feed_published(FEED):
+    if not feed_published(FEED_DIR):
         return 0
     rc, out = run_pct(["systemctl", "is-active", "tailscaled"])
     if rc != 0 or out.strip() != "active":
@@ -104,7 +118,7 @@ def check_up() -> int:
 
 def write_metric(dest: Path, value: int) -> None:
     content = (
-        "# HELP homelab_podcast_feed_up 1 when feed.xml is published, CT 125 is online on the tailnet and Funnel is configured.\n"
+        "# HELP homelab_podcast_feed_up 1 when a book feed is published, CT 125 is online on the tailnet and Funnel is configured.\n"
         "# TYPE homelab_podcast_feed_up gauge\n"
         f"homelab_podcast_feed_up {value}\n"
     )

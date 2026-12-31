@@ -3,9 +3,16 @@
 
 Reads a TOML manifest (/etc/podcast-feed/manifest.toml by default), validates every book
 before mutating the feed directory, hardlinks selected audio files into a flat folder using
-stable ASCII hash filenames (bNNN-<hash12>.m4a / .mp3), prunes stale hardlinks, ensures an
-empty index.html blocks directory listings, and atomically writes an Apple Podcasts serial
-RSS 2.0 feed (feed.xml).
+keyed ASCII filenames (bNNN-<key24>.m4a / .mp3), prunes stale hardlinks, ensures an empty
+index.html blocks directory listings, and atomically writes one Apple Podcasts serial RSS 2.0
+feed per book (bNNN-<key24>.xml).
+
+Each show's author, description and cover come from the metadata.json and cover image that
+Audiobookshelf keeps in the book folder. Those files are untrusted: links, folder names used as
+authors, text holding one of feed.release_tags and image metadata are left out.
+
+Every public name is an HMAC of feed.secret, so someone holding one book's URL (and with it the
+shared Funnel token) cannot work out the names of another book's feed or audio.
 
 Source traversal opens each path component relative to books_root using O_NOFOLLOW|O_DIRECTORY
 and links via src_dir_fd with follow_symlinks=False, verifying (st_dev, st_ino) before any
@@ -23,6 +30,9 @@ import datetime as dt
 import email.utils
 import errno
 import hashlib
+import hmac
+import html
+import json
 import os
 import re
 import secrets
@@ -36,8 +46,6 @@ DEFAULT_MANIFEST = Path("/etc/podcast-feed/manifest.toml")
 DEFAULT_BOOKS_ROOT = Path("/mnt/storage/data/media/Books")
 DEFAULT_FEED_DIR = Path("/mnt/storage/podcast-feed")
 
-APPLE_EPISODE_LIMIT = 2000
-
 # Map source suffix -> (target suffix, MIME type).
 # .m4b is hardlinked as .m4a: Go's static file server has no .m4b MIME entry, and Apple
 # Podcasts delays playback 10-20+ seconds when served a generic content type.
@@ -47,19 +55,27 @@ AUDIO_TYPES: dict[str, tuple[str, str]] = {
     ".m4a": (".m4a", "audio/mp4"),
     ".m4b": (".m4a", "audio/mp4"),
 }
-COVER_TYPES: dict[str, str] = {
-    ".jpg": ".jpg",
-    ".jpeg": ".jpg",
-    ".png": ".png",
-}
+COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png")
+COVER_MAX = 20 * 1024 * 1024
+METADATA_MAX = 16 * 1024 * 1024  # holds every chapter: 1.5 MB for a 10,000-chapter book
+DESCRIPTION_MIN = 20
+DESCRIPTION_MAX = 4000  # Apple's limit
+URL_RE = re.compile(r"(?:https?://|www\.)[!-~]+|(?<![A-Za-z0-9-])(?<![A-Za-z0-9-]\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:/[!-~]*)?", re.IGNORECASE)
+# The only APPn segments kept: JFIF, ICC colour profile, Adobe colour transform.
+JPEG_KEEP_APP = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
+JPEG_MARKER_RE = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
+HTML_TAG_RE = re.compile(r"<[^<>]*>")
 
 BASE_URL_RE = re.compile(r"^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?/[0-9a-f]{32}$")
-MANAGED_LINK_RE = re.compile(r"^b[0-9]{3}-[0-9a-f]{12}\.(mp3|m4a)$")
+SECRET_RE = re.compile(r"^[0-9a-f]{32}$")
+# 12-hex audio names, feed.xml and cover.* are from the single-feed version; they stay listed here so they get pruned.
+MANAGED_FILE_RE = re.compile(r"^b[0-9]{3}-(?:[0-9a-f]{12}\.(mp3|m4a)|[0-9a-f]{24}\.(mp3|m4a|xml|jpg|png))$")
+STALE_FEED_TMP_RE = re.compile(r"^b[0-9]{3}-[0-9a-f]{24}\.(xml|jpg|png)\.tmp$")
 TEMP_LINK_RE = re.compile(r"^link-[0-9a-f]{12}\.tmp$")
 ALLOWED_STATIC_NAMES = frozenset({"feed.xml", "index.html", "cover.jpg", "cover.png"})
 STALE_TMP_NAMES = frozenset({"feed.xml.tmp", "index.html.tmp"})
 NATURAL_SPLIT_RE = re.compile(r"([0-9]+)")
-XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 BOOK_ID_MAX = 999
 
 DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
@@ -87,6 +103,14 @@ def stable_rel_hash(rel_posix: str) -> str:
     except UnicodeEncodeError as exc:
         raise SyncError(f"non-UTF-8 filename not supported: {rel_posix!r}") from exc
     return hashlib.sha256(encoded).hexdigest()[:12]
+
+
+def keyed_name(secret: str, message: str) -> str:
+    return hmac.new(secret.encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+
+
+def feed_filename(secret: str, book_id: int) -> str:
+    return f"b{book_id:03d}-{keyed_name(secret, str(book_id))}.xml"
 
 
 def fsync_dir(path: Path) -> None:
@@ -163,6 +187,107 @@ def inspect_regular_file_at(
             return st
         finally:
             os.close(fd)
+
+
+def read_small_file_at(books_root: Path, rel_parts: tuple[str, ...], limit: int) -> bytes | None:
+    """Read a regular file without following symlinks; None when it does not exist."""
+    with open_parent_dirfd(books_root, rel_parts) as (parent_fd, leaf):
+        try:
+            fd = os.open(leaf, FILE_OPEN_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise SyncError(f"cannot open {'/'.join(rel_parts)}: {exc}") from exc
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+                raise SyncError(f"not a regular file under {limit} bytes: {'/'.join(rel_parts)}")
+            return fh.read(limit)
+
+
+def strip_image_metadata(raw: bytes) -> tuple[bytes, str]:
+    """Return (image without EXIF, XMP, comments or trailing data, file suffix)."""
+    if raw.startswith(b"\xff\xd8"):
+        out, pos, scanned = bytearray(raw[:2]), 2, False
+        while pos + 2 <= len(raw) and raw[pos] == 0xFF:
+            marker = raw[pos + 1]
+            if marker == 0xFF:  # fill byte
+                pos += 1
+                continue
+            if marker == 0xD9:
+                if not scanned:
+                    break
+                return bytes(out + b"\xff\xd9"), ".jpg"
+            end = pos + 2 + int.from_bytes(raw[pos + 2 : pos + 4], "big")
+            if end < pos + 4 or end > len(raw):
+                break
+            keep = not (0xE0 <= marker <= 0xEF or marker == 0xFE)
+            if keep or raw.startswith(JPEG_KEEP_APP.get(marker, b"\xff"), pos + 4):
+                out += raw[pos:end]
+            if marker == 0xDA:
+                following = JPEG_MARKER_RE.search(raw, end)
+                if not following:
+                    break
+                out += raw[end : following.start()]
+                end, scanned = following.start(), True
+            pos = end
+    elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        out, pos = bytearray(raw[:8]), 8
+        while pos + 12 <= len(raw):
+            kind = raw[pos + 4 : pos + 8]
+            end = pos + 12 + int.from_bytes(raw[pos : pos + 4], "big")
+            if end > len(raw):
+                break
+            if kind in (b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP"):
+                out += raw[pos:end]
+            if kind == b"IEND" and end == pos + 12:
+                return bytes(out), ".png"
+            pos = end
+    raise SyncError("not a complete JPEG or PNG image")
+
+
+def book_details(metadata: object, source_parts: tuple[str, ...], release_tags: list[str]) -> tuple[str, str]:
+    """Return (author, description) from Audiobookshelf metadata, "" for each one not fit to publish."""
+    if isinstance(metadata, dict) and isinstance(metadata.get("metadata"), dict):
+        metadata = metadata["metadata"]
+    if not isinstance(metadata, dict):
+        return "", ""
+
+    def tagged(text: str) -> bool:
+        return any(tag.casefold() in text.casefold() for tag in release_tags)
+
+    folders = {part.casefold() for part in source_parts}
+    authors = metadata.get("authors")
+    names = [clean_xml_text(a).strip() for a in authors if isinstance(a, str)] if isinstance(authors, list) else []
+    author = ", ".join(a for a in names if a and a.casefold() not in folders and not tagged(a) and not URL_RE.search(a))
+
+    raw = metadata.get("description")
+    text = clean_xml_text(html.unescape(HTML_TAG_RE.sub("", raw))) if isinstance(raw, str) else ""
+    text = "" if tagged(text) else URL_RE.sub("", text).strip()
+    return author, text[:DESCRIPTION_MAX] if len(text) >= DESCRIPTION_MIN else ""
+
+
+def load_book_extras(
+    books_root: Path, source_parts: tuple[str, ...], release_tags: list[str], warnings: list[str]
+) -> tuple[str, str, tuple[bytes, str] | None]:
+    """Return (author, description, cover). Bad metadata or covers only warn: the audio still publishes."""
+    author = description = ""
+    cover = None
+    try:
+        raw = read_small_file_at(books_root, (*source_parts, "metadata.json"), METADATA_MAX)
+        if raw is not None:
+            author, description = book_details(json.loads(raw), source_parts, release_tags)
+    except (SyncError, ValueError, RecursionError) as exc:
+        warnings.append(f"ignored metadata.json in {'/'.join(source_parts)}: {exc}")
+    for name in COVER_NAMES:
+        try:
+            raw = read_small_file_at(books_root, (*source_parts, name), COVER_MAX)
+            if raw is not None:
+                cover = strip_image_metadata(raw)
+                break
+        except SyncError as exc:
+            warnings.append(f"ignored {name} in {'/'.join(source_parts)}: {exc}")
+    return author, description, cover
 
 
 def collect_audio_rel_parts(books_root: Path, source_parts: tuple[str, ...]) -> tuple[list[tuple[str, ...]], bool]:
@@ -357,8 +482,15 @@ def load_manifest(path: Path, today_utc: dt.date) -> dict:
     base_url = str(feed.get("base_url", "")).rstrip("/")
     if not BASE_URL_RE.fullmatch(base_url):
         raise SyncError("feed.base_url must be https://<host>/<32-lowercase-hex-token>")
-    if not feed.get("title"):
-        raise SyncError("feed.title is required")
+    if not isinstance(feed.get("secret"), str) or not SECRET_RE.fullmatch(feed["secret"]):
+        raise SyncError("feed.secret must be 32 lowercase hex characters (openssl rand -hex 16)")
+    if feed["secret"] == base_url.rsplit("/", 1)[-1]:
+        raise SyncError("feed.secret must differ from the token in feed.base_url, which every listener knows")
+
+    for key in ("remove_from_titles", "release_tags"):
+        texts = feed.get(key, [])
+        if not isinstance(texts, list) or not all(isinstance(text, str) and text for text in texts):
+            raise SyncError(f"feed.{key} must be a list of non-empty strings")
 
     books = data.get("books")
     if not isinstance(books, list) or not books:
@@ -382,7 +514,15 @@ def load_manifest(path: Path, today_utc: dt.date) -> dict:
     return data
 
 
-def build_rss(feed_cfg: dict, episodes: list[dict], cover_filename: str | None) -> bytes:
+def build_rss(
+    feed_cfg: dict,
+    book_title: str,
+    feed_name: str,
+    episodes: list[dict],
+    author: str,
+    description: str,
+    cover_filename: str | None,
+) -> bytes:
     ns_itunes = "http://www.itunes.com/dtds/podcast-1.0.dtd"
     ns_podcast = "https://podcastindex.org/namespace/1.0"
     ns_atom = "http://www.w3.org/2005/Atom"
@@ -391,9 +531,7 @@ def build_rss(feed_cfg: dict, episodes: list[dict], cover_filename: str | None) 
     ET.register_namespace("atom", ns_atom)
 
     base_url = str(feed_cfg["base_url"]).rstrip("/")
-    title = clean_xml_text(str(feed_cfg["title"]))
-    description = clean_xml_text(str(feed_cfg.get("description", feed_cfg["title"])))
-    author = clean_xml_text(str(feed_cfg.get("author", feed_cfg["title"])))
+    title = clean_xml_text(book_title)
     language = clean_xml_text(str(feed_cfg.get("language", "zh-cn")))
 
     rss = ET.Element("rss", {"version": "2.0"})
@@ -401,14 +539,15 @@ def build_rss(feed_cfg: dict, episodes: list[dict], cover_filename: str | None) 
 
     ET.SubElement(ch, "title").text = title
     ET.SubElement(ch, "link").text = f"{base_url}/"
-    ET.SubElement(ch, "description").text = description
+    ET.SubElement(ch, "description").text = description or title
     ET.SubElement(ch, "language").text = language
     ET.SubElement(
         ch,
         f"{{{ns_atom}}}link",
-        {"href": f"{base_url}/feed.xml", "rel": "self", "type": "application/rss+xml"},
+        {"href": f"{base_url}/{feed_name}", "rel": "self", "type": "application/rss+xml"},
     )
-    ET.SubElement(ch, f"{{{ns_itunes}}}author").text = author
+    if author:
+        ET.SubElement(ch, f"{{{ns_itunes}}}author").text = author
     ET.SubElement(ch, f"{{{ns_itunes}}}type").text = "serial"
     ET.SubElement(ch, f"{{{ns_itunes}}}explicit").text = "false"
     ET.SubElement(ch, f"{{{ns_itunes}}}block").text = "yes"
@@ -437,7 +576,6 @@ def build_rss(feed_cfg: dict, episodes: list[dict], cover_filename: str | None) 
                 "type": ep["mime"],
             },
         )
-        ET.SubElement(item, f"{{{ns_itunes}}}season").text = str(ep["book_id"])
         ET.SubElement(item, f"{{{ns_itunes}}}episode").text = str(ep["episode_num"])
         ET.SubElement(item, f"{{{ns_itunes}}}episodeType").text = "full"
 
@@ -495,10 +633,10 @@ def validate_feed_dir(feed_dir: Path) -> list[Path]:
             raise SyncError(f"dotfile found in feed_dir (would be served publicly): {entry}")
         if not stat.S_ISREG(est.st_mode):
             raise SyncError(f"non-regular entry in feed_dir (subfolders/symlinks are forbidden): {entry}")
-        if entry.name in STALE_TMP_NAMES or TEMP_LINK_RE.fullmatch(entry.name):
+        if entry.name in STALE_TMP_NAMES or TEMP_LINK_RE.fullmatch(entry.name) or STALE_FEED_TMP_RE.fullmatch(entry.name):
             stale_temps.append(entry)
             continue
-        if entry.name in ALLOWED_STATIC_NAMES or MANAGED_LINK_RE.fullmatch(entry.name):
+        if entry.name in ALLOWED_STATIC_NAMES or MANAGED_FILE_RE.fullmatch(entry.name):
             continue
         raise SyncError(f"unexpected file in feed_dir (would be served publicly): {entry}")
     return stale_temps
@@ -523,17 +661,10 @@ def sync(
 
     stale_temps = validate_feed_dir(feed_dir)
 
-    cover_plan: tuple[tuple[str, ...], tuple[int, int], str] | None = None
-    if feed_cfg.get("cover"):
-        cover_parts = parse_rel_parts(str(feed_cfg["cover"]))
-        cover_st = inspect_regular_file_at(books_root, cover_parts, allow_fix_perms=fix_perms)
-        ext = COVER_TYPES.get(Path(cover_parts[-1]).suffix.lower())
-        if not ext:
-            raise SyncError(f"unsupported cover format (use .jpg or .png): {cover_parts[-1]}")
-        cover_plan = (cover_parts, (cover_st.st_dev, cover_st.st_ino), f"cover{ext}")
-
     planned_episodes: list[dict] = []
     seen_filenames: set[str] = set()
+    warnings: list[str] = []
+    extras: dict[int, tuple[str, str, tuple[bytes, str] | None]] = {}
 
     for book in sorted(books, key=lambda b: b["id"]):
         book_id: int = book["id"]
@@ -546,19 +677,27 @@ def sync(
         audio_parts_list, is_single_file = collect_audio_rel_parts(books_root, source_parts)
         total = len(audio_parts_list)
         src_depth = len(source_parts)
+        extras[book_id] = (
+            ("", "", None)
+            if is_single_file
+            else load_book_extras(books_root, source_parts, feed_cfg.get("release_tags", []), warnings)
+        )
 
         for ep_num, audio_parts in enumerate(audio_parts_list, start=1):
             st = inspect_regular_file_at(books_root, audio_parts, allow_fix_perms=fix_perms)
             rel_posix = audio_parts[-1] if is_single_file else "/".join(audio_parts[src_depth:])
             file_hash = stable_rel_hash(rel_posix)
             target_ext, mime = AUDIO_TYPES[Path(audio_parts[-1]).suffix.lower()]
-            filename = f"b{book_id:03d}-{file_hash}{target_ext}"
+            filename = f"b{book_id:03d}-{keyed_name(feed_cfg['secret'], f'{book_id}/{rel_posix}')}{target_ext}"
             if filename in seen_filenames:
                 raise SyncError(f"filename hash collision on {filename} for {'/'.join(audio_parts)}")
             seen_filenames.add(filename)
 
             chapter_label = Path(audio_parts[-1]).stem
-            ep_title = book_title if total == 1 else f"{book_title} - {chapter_label}"
+            for text in feed_cfg.get("remove_from_titles", []):
+                chapter_label = chapter_label.replace(text, "")
+            chapter_label = clean_xml_text(chapter_label).strip() or f"{ep_num}"
+            ep_title = book_title if total == 1 else chapter_label
             planned_episodes.append(
                 {
                     "book_id": book_id,
@@ -575,21 +714,15 @@ def sync(
             )
 
     # Phase 2: Apply permission fixes, hardlinks, pruning, and atomic RSS/index writes.
-    stats = {"linked": 0, "relinked": 0, "unchanged": 0, "pruned": 0, "warnings": []}
+    stats = {"linked": 0, "relinked": 0, "unchanged": 0, "pruned": 0, "warnings": warnings}
+
+    # First: without it the web server lists every name in the folder.
+    stats["index_changed"] = atomic_write_public(feed_dir / "index.html", b"", dry_run=dry_run)
 
     for stale in stale_temps:
         if not dry_run:
             stale.unlink(missing_ok=True)
         stats["pruned"] += 1
-
-    cover_filename: str | None = None
-    cover_changed = False
-    if cover_plan:
-        cover_parts, cover_dev_ino, cover_filename = cover_plan
-        if fix_perms and not dry_run:
-            fix_world_readable_at(books_root, cover_parts, cover_dev_ino)
-        cover_res = ensure_hardlink_at(books_root, cover_parts, cover_dev_ino, feed_dir / cover_filename, dry_run=dry_run)
-        cover_changed = cover_res != "unchanged"
 
     for ep in planned_episodes:
         if fix_perms and not dry_run:
@@ -597,41 +730,55 @@ def sync(
         res = ensure_hardlink_at(books_root, ep["rel_parts"], ep["dev_ino"], feed_dir / ep["filename"], dry_run=dry_run)
         stats[res] += 1
 
-    if len(planned_episodes) > APPLE_EPISODE_LIMIT:
-        stats["warnings"].append(
-            f"feed has {len(planned_episodes)} episodes; Apple Podcasts only displays the latest {APPLE_EPISODE_LIMIT}"
-        )
-
-    planned_episodes.sort(key=lambda e: (e["pub_date"], e["book_id"], e["episode_num"]), reverse=True)
-    rss_bytes = build_rss(feed_cfg, planned_episodes, cover_filename)
-
-    stats["feed_changed"] = atomic_write_public(feed_dir / "feed.xml", rss_bytes, dry_run=dry_run)
-    stats["index_changed"] = atomic_write_public(feed_dir / "index.html", b"", dry_run=dry_run)
-    # Prune last, so a failed write never leaves the live feed.xml pointing at deleted files.
+    stats["feeds"] = len(books)
+    stats["feeds_changed"] = 0
+    for book in books:
+        feed_name = feed_filename(feed_cfg["secret"], book["id"])
+        episodes = [e for e in reversed(planned_episodes) if e["book_id"] == book["id"]]
+        author, description, cover = extras[book["id"]]
+        cover_filename = None
+        if cover:
+            # Apple caches artwork by URL, so a new image needs a new name.
+            cover_digest = hashlib.sha256(cover[0]).hexdigest()
+            cover_key = keyed_name(feed_cfg["secret"], f"{book['id']}//cover/{cover_digest}")
+            cover_filename = f"b{book['id']:03d}-{cover_key}{cover[1]}"
+            atomic_write_public(feed_dir / cover_filename, cover[0], dry_run=dry_run)
+            seen_filenames.add(cover_filename)
+        rss_bytes = build_rss(feed_cfg, str(book["title"]), feed_name, episodes, author, description, cover_filename)
+        stats["feeds_changed"] += atomic_write_public(feed_dir / feed_name, rss_bytes, dry_run=dry_run)
+        seen_filenames.add(feed_name)
+    # Prune last, so a failed write never leaves a live feed pointing at deleted files.
     for entry in sorted(feed_dir.iterdir()):
-        if entry.name in ("feed.xml", "index.html", cover_filename):
+        if entry.name == "index.html":
             continue
-        if MANAGED_LINK_RE.fullmatch(entry.name) or entry.name in ("cover.jpg", "cover.png"):
-            if entry.name not in seen_filenames and entry.name != cover_filename:
+        if MANAGED_FILE_RE.fullmatch(entry.name) or entry.name in ("feed.xml", "cover.jpg", "cover.png"):
+            if entry.name not in seen_filenames:
                 if not dry_run:
                     entry.unlink()
                 stats["pruned"] += 1
-    if not dry_run and (cover_changed or stats["linked"] or stats["relinked"] or stats["pruned"]):
+    if not dry_run and (stats["linked"] or stats["relinked"] or stats["pruned"] or stats["feeds_changed"]):
         fsync_dir(feed_dir)
     stats["episodes"] = len(planned_episodes)
     return stats
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Sync hardlinked audiobooks and regenerate feed.xml.")
+    parser = argparse.ArgumentParser(description="Sync hardlinked audiobooks and write one podcast feed per book.")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="Path to manifest.toml")
     parser.add_argument("--books-root", type=Path, default=DEFAULT_BOOKS_ROOT, help="Root folder of audiobooks")
     parser.add_argument("--feed-dir", type=Path, default=DEFAULT_FEED_DIR, help="Output flat feed folder")
     parser.add_argument("--fix-perms", action="store_true", help="Add o+r to source audio files missing world-read")
     parser.add_argument("--dry-run", action="store_true", help="Validate and report changes without writing")
+    parser.add_argument("--links", action="store_true", help="Print each book's title and private feed URL, change nothing")
     args = parser.parse_args(argv)
 
     try:
+        if args.links:
+            data = load_manifest(args.manifest, dt.datetime.now(dt.timezone.utc).date())
+            base_url = str(data["feed"]["base_url"]).rstrip("/")
+            for book in data["books"]:
+                print(f"{book['title']}\t{base_url}/{feed_filename(data['feed']['secret'], book['id'])}")
+            return 0
         res = sync(
             args.manifest,
             args.books_root,
@@ -647,9 +794,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"podcast-feed-sync: warning: {warn}", file=sys.stderr)
     mode = "dry-run" if args.dry_run else "synced"
     print(
-        f"podcast-feed-sync: {mode}: episodes={res['episodes']} "
+        f"podcast-feed-sync: {mode}: books={res['feeds']} episodes={res['episodes']} "
         f"linked={res['linked']} relinked={res['relinked']} unchanged={res['unchanged']} "
-        f"pruned={res['pruned']} feed_changed={res['feed_changed']}"
+        f"pruned={res['pruned']} feeds_changed={res['feeds_changed']}"
     )
     return 0
 

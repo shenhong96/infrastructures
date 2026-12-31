@@ -1,7 +1,7 @@
 # Private Podcast Feed (CT 125, `media-feed`)
 
 One minimal Debian 13 LXC (CT 125, `media-feed`) serves a flat, read-only directory of hardlinked
-audio files and a generated `feed.xml` over **Tailscale Funnel**, allowing any standard podcast
+audio files and one generated feed per book over **Tailscale Funnel**, allowing any standard podcast
 client (such as Apple Podcasts "Follow a Show by URL...") to subscribe once without a VPN app on
 the listener's device.
 
@@ -17,8 +17,8 @@ Audiobookshelf on CT 111 remains private on the tailnet.
 | **Unprivileged userspace Tailscale** | `tailscaled` runs as dedicated non-root user `podfeed` with `--tun=userspace-networking`, `ProtectSystem=strict`, `CapabilityBoundingSet=`, `NoNewPrivileges=yes`, and daily `unattended-upgrades` including `origin=Tailscale,codename=trixie` (`--force-confold` keeps `/etc/default/tailscaled`). |
 | **Tailnet ACL isolation** | Node must carry **only** `tag:public-feed` (enforced by Ansible before enabling Funnel), `--accept-routes=false`, `--accept-dns=false`, `--ssh=false`. Tailnet policy denies `tag:public-feed` access to all peers and LAN subnet routes (`192.168.9.0/24`). |
 | **Proxmox LXC firewall (`125.fw`)** | `policy_in: DROP`, `policy_out: DROP`, `macfilter: 1`, `ipfilter: 1` (`192.168.9.247`), `dhcp: 0`, `ndp: 0`, `radv: 0`. Drops all non-public IPv4 and all IPv6 (`::/0`) before permitting outbound public UDP and TCP `53,80,443`. Uses public DNS (`1.1.1.1`, `1.0.0.1`). Ansible refuses to enable Funnel unless `pve-firewall` is `enabled/running` and CT 125's options enforce default-drop + `ipfilter`, `net0` has `firewall=1`, and the live `125.fw` matches the repo. |
-| **Health monitoring** | Host timer `podcast-feed-health.timer` (every 5 min) runs `/usr/local/bin/podcast_feed_prom.py` to check that `feed.xml` is published, `tailscaled` is running and online, and Funnel is configured, without exposing the token. It exports `homelab_podcast_feed_up`; `PodcastFeedDown` fires when that is 0 or missing, or not refreshed for 30 minutes. It stays 0 until the first book is published. |
-| **No secrets in git** | The 128-bit Funnel path token lives only in `/etc/podcast-feed/token` (`0600`) inside CT 125 and `/etc/podcast-feed/manifest.toml` (`0600`) on Proxmox. Back it up in OpenBao or a password manager so a rebuild keeps the same URL. |
+| **Health monitoring** | Host timer `podcast-feed-health.timer` (every 5 min) runs `/usr/local/bin/podcast_feed_prom.py` to check that at least one book feed is published, `tailscaled` is running and online, and Funnel is configured, without exposing the token. It exports `homelab_podcast_feed_up`; `PodcastFeedDown` fires when that is 0 or missing, or not refreshed for 30 minutes. It stays 0 until the first book is published. |
+| **No secrets in git** | The 128-bit Funnel path token lives only in `/etc/podcast-feed/token` (`0600`) inside CT 125 and `/etc/podcast-feed/manifest.toml` (`0600`) on Proxmox. Back up the token and `feed.secret` in OpenBao or a password manager so a rebuild keeps the same URLs. |
 
 > **Note on `lan_guard`:** As with CTs 123 and 124, do **not** enroll CT 125 in `lan_guard.py`—it
 > would replace the strict `125.fw` rules.
@@ -127,13 +127,14 @@ On Proxmox (`chmod 600 /etc/podcast-feed/manifest.toml`):
 
 ```toml
 [feed]
-title = "Sample Audiobooks"
-description = "Private audiobook feed"
-author = "Library"
 language = "zh-cn"
 base_url = "https://media-feed.example.ts.net/<32-hex-token>"
-# Optional cover image relative to /mnt/storage/data/media/Books (jpg or png):
-# cover = "audio-book/SampleBook/cover.jpg"
+# Names every feed and audio file; never the same as the token. openssl rand -hex 16
+secret = "<32-hex-secret>"
+# Optional: text to drop from episode titles, which come from the file names
+# remove_from_titles = ["-example"]
+# Optional: an author or description holding one of these is not published
+# release_tags = ["example-group"]
 
 [[books]]
 id = 1
@@ -155,11 +156,19 @@ ssh proxmox "/usr/local/sbin/podcast-feed-sync --dry-run"
 ssh proxmox "/usr/local/sbin/podcast-feed-sync"
 ```
 
+List each book's private feed URL (these URLs are the only access control, so keep the file outside this repo):
+
+```sh
+(umask 077 && ssh proxmox "/usr/local/sbin/podcast-feed-sync --links" > ~/podcast-links.tsv)
+```
+
 Notes:
-- `.m4b` files are hardlinked as `.m4a` (`audio/mp4`) with stable ASCII hash filenames (`b001-<12-hex>.m4a`) and stable GUIDs (`urn:podcast-feed:b001-<12-hex>`), while UTF-8 titles stay in `feed.xml` `<title>` tags. Inserting a chapter does not shift later episodes' filenames or GUIDs.
+- `.m4b` files are hardlinked as `.m4a` (`audio/mp4`) with stable keyed filenames (`b001-<24-hex>.m4a`) and stable GUIDs (`urn:podcast-feed:b001-<12-hex>`), while UTF-8 titles stay in the feed `<title>` tags. Inserting a chapter does not shift later episodes' filenames or GUIDs.
 - `podcast-feed-sync` validates every book and `feed_dir` (rejecting subfolders, dotfiles, and stray files) before creating or pruning any link, walks source folders via `O_NOFOLLOW|O_DIRECTORY` dirfds, checks `(st_dev, st_ino)` before `--fix-perms` `fchmod` and after `os.link(..., follow_symlinks=False)`, and refuses future `published` dates or cross-device copies (`EXDEV`). Hardlink identity matching requires MergerFS `inodecalc` to give hardlinks the same inode (default `hybrid-hash` works; `path-hash` does not).
-- Uses one permanent `itunes:type = serial` feed (each book is a season); Apple Podcasts displays up to the latest 2,000 episodes. Give each book a distinct `published` date so chapters from different books do not interleave.
-- **In Apple Podcasts:** `Library` → `...` → `Follow a Show by URL...` → paste `https://media-feed.example.ts.net/<32-hex-token>/feed.xml`. Disable the show's **Hide Played Episodes** / **Unplayed** filter so finished chapters stay visible.
+- Each book is its own `itunes:type = serial` show at `b001-<24-hex>.xml`. Apple Podcasts listed all 3,045 episodes of one book on an iPhone (2026-12-31), so books are not split; longer ones are untested.
+- Author, description and cover come from `metadata.json` and `cover.jpg`/`.png` in the book folder. Edit them in Audiobookshelf, then sync again. The sync removes links and image metadata, and skips an author that is a folder name in the book's path and a description under 20 characters. A bad file only prints a warning. The title comes from the manifest. Tags inside the audio files are published unchanged.
+- Feed, cover and audio names are an HMAC of `feed.secret`. A listener's URL reveals the shared token but not another book's names. Changing `secret` changes every URL, so listeners must follow again.
+- **In Apple Podcasts:** `Library` → `...` → `Follow a Show by URL...` → paste `https://media-feed.example.ts.net/<32-hex-token>/b001-<24-hex>.xml`. Disable the show's **Hide Played Episodes** / **Unplayed** filter so finished chapters stay visible.
 
 ## Step 4: Acceptance Checks
 
@@ -169,9 +178,10 @@ Run from **outside the tailnet** (e.g., cellular network or an external host):
 HOST=media-feed.example.ts.net
 TOKEN=<32-hex-token>
 BASE="https://$HOST/$TOKEN"
-FIRST=$(curl -fsS "$BASE/feed.xml" | grep -oE 'b[0-9]{3}-[0-9a-f]{12}\.(mp3|m4a)' | head -n 1)
+FEED=b001-<24-hex>.xml   # from podcast-feed-sync --links
+FIRST=$(curl -fsS "$BASE/$FEED" | grep -oE 'b[0-9]{3}-[0-9a-f]{24}\.(mp3|m4a)' | head -n 1)
 
-curl -fsSI "$BASE/feed.xml"                                       # 200, application/xml or text/xml
+curl -fsSI "$BASE/$FEED"                                       # 200, application/xml or text/xml
 curl -fsSI "$BASE/$FIRST"                                         # 200, audio/mp4 or audio/mpeg
 curl -s -r 0-99 -o /dev/null -w '%{http_code}\n' "$BASE/$FIRST"   # 206 (Range support)
 curl -s "$BASE/" | wc -c                                          # 0 (empty index.html, no listing)
@@ -197,4 +207,4 @@ Finally, **reboot the Proxmox host** once and re-run the off-tailnet `curl` chec
 1. Replace `/etc/podcast-feed/token` inside CT 125 with a fresh 32-char lowercase hex token (`openssl rand -hex 16`, mode `0600`), and back up the new value.
 2. Re-run `ansible-playbook site.yml --tags podcast_feed` (resets the old Funnel path and publishes only the new `/<token>/`).
 3. Update `base_url` in `/etc/podcast-feed/manifest.toml` on Proxmox and run `/usr/local/sbin/podcast-feed-sync`.
-4. Re-subscribe the client to the new `feed.xml` URL. (`PodcastFeedDown` alerts if `tailscaled` stops or goes offline, or the Funnel config is gone; still verify off-tailnet reachability after rotation.)
+4. Re-subscribe the client to the new feed URLs. (`PodcastFeedDown` alerts if `tailscaled` stops or goes offline, or the Funnel config is gone; still verify off-tailnet reachability after rotation.)

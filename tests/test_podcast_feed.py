@@ -2,16 +2,19 @@
 Ansible/firewall/monitoring invariants that keep it isolated (docs/podcast-feed.md)."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import errno
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
 import stat
 import sys
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -31,6 +34,7 @@ HOST = ROOT / "ansible/roles/proxmox_host"
 ROLE = ROOT / "ansible/roles/podcast_feed"
 
 TEST_SLUG = "a" * 32
+TEST_SECRET = "b" * 32
 TEST_BASE_URL = f"https://media-feed.example.ts.net/{TEST_SLUG}"
 FIXED_NOW = dt.datetime(2026, 12, 29, 12, 0, 0, tzinfo=dt.timezone.utc)
 
@@ -69,15 +73,19 @@ class PodcastFeedSyncTests(unittest.TestCase):
         return path
 
     def write_manifest(self, text: str) -> Path:
+        if "secret =" not in text:
+            text = text.replace("[feed]", f'[feed]\nsecret = "{TEST_SECRET}"', 1)
         self.manifest.write_text(text, encoding="utf-8")
         return self.manifest
+
+    def rss(self, book_id: int = 1) -> ET.Element:
+        return ET.fromstring((self.feed / SYNC.feed_filename(TEST_SECRET, book_id)).read_bytes())
 
     def test_hardlinks_utf8_m4b_as_stable_ascii_hash_m4a_with_valid_rss(self):
         book_dir = self.books / "audio-book/sample-cjk"
         f1 = self.write_file(book_dir / "第1章.m4b", b"chapter-1-bytes")
         f2 = self.write_file(book_dir / "第2章.m4b", b"chapter-2-bytes-longer")
         f10 = self.write_file(book_dir / "第10章.m4b", b"chapter-10")
-        cover = self.write_file(book_dir / "cover.jpg", b"\xff\xd8\xff\xe0jpeg")
         self.write_file(book_dir / ".DS_Store", b"junk")
 
         self.write_manifest(
@@ -87,7 +95,6 @@ class PodcastFeedSyncTests(unittest.TestCase):
             description = "Test feed"
             language = "zh-Hans"
             base_url = "{TEST_BASE_URL}/"
-            cover = "audio-book/sample-cjk/cover.jpg"
 
             [[books]]
             id = 1
@@ -101,10 +108,9 @@ class PodcastFeedSyncTests(unittest.TestCase):
         self.assertEqual(res["episodes"], 3)
         self.assertEqual(res["linked"], 3)
         self.assertEqual(res["pruned"], 0)
-        self.assertTrue(res["feed_changed"])
+        self.assertEqual(res["feeds_changed"], 1)
         self.assertTrue(res["index_changed"])
 
-        self.assertEqual(os.lstat(cover).st_ino, os.lstat(self.feed / "cover.jpg").st_ino)
         self.assertEqual((self.feed / "index.html").read_bytes(), b"")
         self.assertEqual([p.name for p in self.feed.iterdir() if p.name.startswith(".") or p.name.endswith(".tmp")], [])
 
@@ -112,24 +118,24 @@ class PodcastFeedSyncTests(unittest.TestCase):
             "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
             "podcast": "https://podcastindex.org/namespace/1.0",
         }
-        root = ET.fromstring((self.feed / "feed.xml").read_bytes())
+        root = self.rss()
         ch = root.find("channel")
-        self.assertEqual(ch.findtext("title"), "Sample Feed")
+        self.assertEqual(ch.findtext("title"), "示例书籍")
         self.assertEqual(ch.findtext("itunes:type", namespaces=ns), "serial")
         self.assertEqual(ch.findtext("itunes:block", namespaces=ns), "yes")
         self.assertEqual(ch.findtext("podcast:locked", namespaces=ns), "yes")
-        self.assertEqual(ch.find("itunes:image", namespaces=ns).attrib["href"], f"{TEST_BASE_URL}/cover.jpg")
+        self.assertIsNone(ch.find("itunes:image", namespaces=ns))
 
         items = ch.findall("item")
         self.assertEqual(len(items), 3)
-        self.assertEqual([i.findtext("title") for i in items], ["示例书籍 - 第10章", "示例书籍 - 第2章", "示例书籍 - 第1章"])
+        self.assertEqual([i.findtext("title") for i in items], ["第10章", "第2章", "第1章"])
 
         by_title = {i.findtext("title"): i for i in items}
-        for title, src in (("示例书籍 - 第1章", f1), ("示例书籍 - 第2章", f2), ("示例书籍 - 第10章", f10)):
+        for title, src in (("第1章", f1), ("第2章", f2), ("第10章", f10)):
             item = by_title[title]
             enc = item.find("enclosure")
             fname = enc.attrib["url"].rsplit("/", 1)[-1]
-            self.assertRegex(fname, r"^b001-[0-9a-f]{12}\.m4a$")
+            self.assertRegex(fname, r"^b001-[0-9a-f]{24}\.m4a$")
             self.assertEqual(enc.attrib["type"], "audio/mp4")
             self.assertEqual(enc.attrib["length"], str(os.lstat(src).st_size))
             self.assertEqual(os.lstat(src).st_ino, os.lstat(self.feed / fname).st_ino)
@@ -139,7 +145,7 @@ class PodcastFeedSyncTests(unittest.TestCase):
         res2 = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         self.assertEqual(res2["linked"], 0)
         self.assertEqual(res2["unchanged"], 3)
-        self.assertFalse(res2["feed_changed"])
+        self.assertEqual(res2["feeds_changed"], 0)
         self.assertFalse(res2["index_changed"])
 
     def test_inserting_chapter_preserves_existing_filenames_and_guids(self):
@@ -161,7 +167,7 @@ class PodcastFeedSyncTests(unittest.TestCase):
         SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         before = {
             i.findtext("title"): (i.findtext("guid"), i.find("enclosure").attrib["url"])
-            for i in ET.fromstring((self.feed / "feed.xml").read_bytes()).findall("channel/item")
+            for i in self.rss().findall("channel/item")
         }
 
         # Insert an intro BEFORE 01-ch1.mp3.
@@ -169,12 +175,12 @@ class PodcastFeedSyncTests(unittest.TestCase):
         SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         after = {
             i.findtext("title"): (i.findtext("guid"), i.find("enclosure").attrib["url"])
-            for i in ET.fromstring((self.feed / "feed.xml").read_bytes()).findall("channel/item")
+            for i in self.rss().findall("channel/item")
         }
 
-        self.assertEqual(before["Book - 01-ch1"], after["Book - 01-ch1"])
-        self.assertEqual(before["Book - 02-ch2"], after["Book - 02-ch2"])
-        self.assertIn("Book - 00-intro", after)
+        self.assertEqual(before["01-ch1"], after["01-ch1"])
+        self.assertEqual(before["02-ch2"], after["02-ch2"])
+        self.assertIn("00-intro", after)
 
     def test_future_published_date_rejected_and_dates_never_exceed_now(self):
         self.write_file(self.books / "b1/01.mp3", b"a")
@@ -208,7 +214,7 @@ class PodcastFeedSyncTests(unittest.TestCase):
             """
         )
         SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
-        items = ET.fromstring((self.feed / "feed.xml").read_bytes()).findall("channel/item")
+        items = self.rss().findall("channel/item")
         dates = [dt.datetime.strptime(i.findtext("pubDate"), "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=dt.timezone.utc) for i in items]
         self.assertTrue(all(d <= FIXED_NOW for d in dates))
         self.assertGreater(dates[0], dates[1])  # ep 2 is newer than ep 1
@@ -236,7 +242,7 @@ class PodcastFeedSyncTests(unittest.TestCase):
             SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         self.assertEqual(list(self.feed.iterdir()), [])
 
-    def test_supports_over_999_episodes_in_one_book_and_warns_past_2000(self):
+    def test_supports_over_999_episodes_in_one_book(self):
         book_dir = self.books / "big"
         for i in range(1, 1005):
             self.write_file(book_dir / f"ep-{i:04d}.mp3", b"x")
@@ -255,10 +261,6 @@ class PodcastFeedSyncTests(unittest.TestCase):
         res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         self.assertEqual(res["episodes"], 1004)
         self.assertEqual(res["warnings"], [])
-        with mock.patch.object(SYNC, "APPLE_EPISODE_LIMIT", 1003):
-            res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
-        self.assertEqual(len(res["warnings"]), 1)
-        self.assertIn("latest 1003", res["warnings"][0])
 
     def test_failed_feed_write_keeps_the_files_the_live_feed_points_at(self):
         for name in ("a.mp3", "b.mp3"):
@@ -278,7 +280,14 @@ class PodcastFeedSyncTests(unittest.TestCase):
         SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         before = {p.name for p in self.feed.iterdir()}
         (self.books / "book/b.mp3").unlink()
-        with mock.patch.object(SYNC, "atomic_write_public", side_effect=OSError(errno.ENOSPC, "full")):
+        write = SYNC.atomic_write_public
+
+        def full_disk(path, content, dry_run):
+            if path.suffix == ".xml":
+                raise OSError(errno.ENOSPC, "full")
+            return write(path, content, dry_run)
+
+        with mock.patch.object(SYNC, "atomic_write_public", side_effect=full_disk):
             with self.assertRaises(OSError):
                 SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         self.assertEqual({p.name for p in self.feed.iterdir()}, before)
@@ -293,19 +302,19 @@ class PodcastFeedSyncTests(unittest.TestCase):
         self.write_manifest(
             f"""
             [feed]
-            title = "Feed\\bTitle"
+            title = "Feed"
             base_url = "{TEST_BASE_URL}"
             [[books]]
             id = 1
-            title = "Book"
+            title = "Bo\\bok"
             source = "weird"
             published = "2026-12-28"
             """
         )
         SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
-        root = ET.fromstring((self.feed / "feed.xml").read_bytes())
-        self.assertEqual(root.findtext("channel/title"), "FeedTitle")
-        self.assertEqual(sorted(i.findtext("title") for i in root.findall("channel/item")), ["Book - ②ch1", "Book - １-ch2"])
+        root = self.rss()
+        self.assertEqual(root.findtext("channel/title"), "Book")
+        self.assertEqual(sorted(i.findtext("title") for i in root.findall("channel/item")), ["②ch1", "１-ch2"])
 
         # Unreadable subfolder must fail loudly instead of silently dropping episodes.
         unreadable = book_dir / "locked"
@@ -375,7 +384,7 @@ class PodcastFeedSyncTests(unittest.TestCase):
             """
         )
         res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
-        self.assertEqual(res["pruned"], 1)
+        self.assertEqual(res["pruned"], 2)  # audio and feed
         self.assertTrue((self.feed / b1_files[0]).exists())
         self.assertFalse((self.feed / b2_files[0]).exists())
 
@@ -467,7 +476,8 @@ class PodcastFeedSyncTests(unittest.TestCase):
         with mock.patch("os.link", side_effect=OSError(errno.EXDEV, "Invalid cross-device link")):
             with self.assertRaisesRegex(SYNC.SyncError, "EXDEV"):
                 SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
-        self.assertEqual(list(self.feed.iterdir()), [])
+        self.assertEqual([p.name for p in self.feed.iterdir()], ["index.html"])
+        (self.feed / "index.html").unlink()
 
         res = SYNC.sync(self.manifest, self.books, self.feed, dry_run=True, now=FIXED_NOW)
         self.assertEqual(res["linked"], 1)
@@ -506,7 +516,7 @@ class PodcastFeedSyncTests(unittest.TestCase):
 
         # Outside file permissions must remain untouched (0600) and nothing published to feed_dir.
         self.assertEqual(stat.S_IMODE(os.lstat(outside_file).st_mode), 0o600)
-        self.assertEqual(list(self.feed.iterdir()), [])
+        self.assertEqual([p.name for p in self.feed.iterdir()], ["index.html"])
 
     def test_feed_dir_rejects_subfolders_and_stray_files_and_cleans_stale_tmps(self):
         self.write_file(self.books / "ok/01.mp3", b"audio")
@@ -537,9 +547,147 @@ class PodcastFeedSyncTests(unittest.TestCase):
 
         # Stale sync temp file from an interrupted prior run is cleaned up.
         stale = self.write_file(self.feed / "feed.xml.tmp", b"partial")
+        stale_book = self.write_file(self.feed / f"b001-{'0' * 24}.xml.tmp", b"partial")
         res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         self.assertFalse(stale.exists())
+        self.assertFalse(stale_book.exists())
         self.assertGreaterEqual(res["pruned"], 1)
+
+
+    def test_each_book_gets_its_own_feed_with_names_nobody_can_derive_from_the_token(self):
+        for name in ("b1", "b2"):
+            self.write_file(self.books / name / "01.mp3", name.encode())
+        self.write_file(self.feed / "b001-0123456789ab.mp3", b"single-feed version")
+        self.write_file(self.feed / "feed.xml", b"single-feed version")
+        books = "".join(
+            f'[[books]]\nid = {i}\ntitle = "T{i}"\nsource = "b{i}"\npublished = "2026-12-28"\n' for i in (1, 2)
+        )
+        head = f'[feed]\nbase_url = "{TEST_BASE_URL}"\n'
+        self.write_manifest(head + books)
+        res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual((res["feeds"], res["feeds_changed"], res["pruned"]), (2, 2, 2))
+        self.assertFalse((self.feed / "feed.xml").exists())
+        first, second = self.rss(1), self.rss(2)
+        self.assertEqual([r.findtext("channel/title") for r in (first, second)], ["T1", "T2"])
+        self.assertEqual([len(r.findall("channel/item")) for r in (first, second)], [1, 1])
+        keys = set()
+        for i, r in enumerate((first, second), start=1):
+            name = r.find("channel/item/enclosure").attrib["url"].removeprefix(TEST_BASE_URL + "/")
+            self.assertTrue((self.feed / name).is_file())
+            keys.add(name.split("-")[1])
+            link = r.find("channel/{http://www.w3.org/2005/Atom}link").attrib["href"]
+            self.assertEqual(link, f"{TEST_BASE_URL}/{SYNC.feed_filename(TEST_SECRET, i)}")
+        self.assertEqual(len(keys), 2)  # same file name in both books, different key
+        self.assertNotIn(SYNC.feed_filename(TEST_SECRET, 2).encode(), ET.tostring(first))
+        before = {p.name for p in self.feed.iterdir()}
+
+        self.write_manifest(head.replace("[feed]", f'[feed]\nsecret = "{"c" * 32}"') + books)
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(before & {p.name for p in self.feed.iterdir()}, {"index.html"})
+
+        for bad in ('""', '"short"', f'"{TEST_SLUG}"', "1" * 32):
+            self.write_manifest(head.replace("[feed]", f"[feed]\nsecret = {bad}") + books)
+            with self.assertRaisesRegex(SYNC.SyncError, "feed.secret"):
+                SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+    def test_remove_from_titles_cleans_titles_and_keeps_identity(self):
+        for name in ("01 One-tag.mp3", "-tag.mp3", "\x07-tag.mp3"):
+            self.write_file(self.books / "b1" / name, b"a")
+        book = '[[books]]\nid = 1\ntitle = "T"\nsource = "b1"\npublished = "2026-12-28"\n'
+        head = f'[feed]\nbase_url = "{TEST_BASE_URL}"\n'
+        self.write_manifest(head + book)
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        guids = {i.findtext("guid") for i in self.rss().iter("item")}
+        self.write_manifest(head + 'remove_from_titles = ["-tag"]\n' + book)
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        items = list(self.rss().iter("item"))
+        self.assertIn("01 One", [i.findtext("title") for i in items])
+        self.assertTrue(all(i.findtext("title") for i in items))
+        self.assertEqual({i.findtext("guid") for i in items}, guids)
+        self.write_manifest(head + 'remove_from_titles = "-tag"\n' + book)
+        with self.assertRaisesRegex(SYNC.SyncError, "remove_from_titles"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+    def test_book_details_publish_without_links_folder_names_tags_or_image_metadata(self):
+        def seg(marker, body):
+            return b"\xff" + bytes([marker]) + (len(body) + 2).to_bytes(2, "big") + body
+
+        def chunk(kind, body):
+            return len(body).to_bytes(4, "big") + kind + body + b"crc!"
+
+        scan = seg(0xDA, b"hdr") + b"pixels\xff\x00\xff\xd0more"
+        jfif, table, eoi = seg(0xE0, b"JFIF\0"), seg(0xDB, b"q"), b"\xff\xd9"
+        jpeg = b"\xff\xd8" + jfif + seg(0xE1, b"Exif secret") + seg(0xE2, b"MPF\0secret") + table + scan
+        jpeg += seg(0xFE, b"secret") + scan + eoi
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"i") + chunk(b"tEXt", b"secret") + chunk(b"IDAT", b"d") + chunk(b"IEND", b"")
+        itunes = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+        self.write_file(self.books / "Shelf/b1/01.mp3", b"a")
+        self.write_manifest(
+            f'[feed]\nbase_url = "{TEST_BASE_URL}"\nrelease_tags = ["GRP"]\n[[books]]\nid = 1\ntitle = "T"\n'
+            'source = "Shelf/b1"\npublished = "2026-12-28"\n'
+        )
+
+        def publish(cover_name, cover, **meta):
+            for name in SYNC.COVER_NAMES:
+                (self.books / "Shelf/b1" / name).unlink(missing_ok=True)
+            self.write_file(self.books / "Shelf/b1" / cover_name, cover)
+            self.write_file(self.books / "Shelf/b1/metadata.json", json.dumps(meta).encode())
+            res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+            ch = self.rss().find("channel")
+            image = ch.find(itunes + "image")
+            covers = [q for q in self.feed.iterdir() if q.suffix in (".jpg", ".png")]
+            self.assertEqual([f"{TEST_BASE_URL}/{q.name}" for q in covers], [] if image is None else [image.attrib["href"]])
+            return ch.findtext(itunes + "author"), ch.findtext("description"), [q.read_bytes() for q in covers], res["warnings"]
+
+        text = "一个足够长的故事简介，讲的是一个人和一座城，还有很多年以后的事。"
+        author, description, covers, warnings = publish(
+            "cover.jpg", jpeg + b"secret" + eoi, authors=["shelf", "sh\x00elf", "作者", "G\x00RP-x"],
+            description=f"<p>{text}</p>\ud800\uffffht\x00tps://a.example/x?y=1 见 files.example.org/z",
+        )
+        self.assertEqual((author, description, warnings), ("作者", f"{text} 见", []))
+        self.assertEqual(covers, [b"\xff\xd8" + jfif + table + scan + scan + eoi])
+
+        first_name = next(q.name for q in self.feed.iterdir() if q.suffix == ".jpg")
+        publish("cover.jpg", jpeg.replace(b"pixels", b"PIXELS"))
+        self.assertFalse((self.feed / first_name).exists())  # a new image gets a new URL
+
+        start = time.monotonic()
+        SYNC.book_details({"description": "a." * 200_000 + "!"}, ("b",), [])
+        self.assertLess(time.monotonic() - start, 5)
+
+        with self.assertRaises(SYNC.SyncError):
+            SYNC.strip_image_metadata(png[:-12] + chunk(b"IEND", b"secret"))
+
+        author, description, covers, warnings = publish("cover.png", png + b"secret", authors=["Shelf"], description=text + "grp")
+        self.assertEqual((author, description, warnings), (None, "T", []))
+        self.assertEqual(len(covers), 1)
+        self.assertNotIn(b"secret", covers[0])
+
+        author, description, covers, warnings = publish("cover.jpg", b"not an image", authors="x", description="短")
+        self.assertEqual((author, description, covers, len(warnings)), (None, "T", [], 1))
+
+        self.write_file(self.books / "Shelf/b1/metadata.json", b"{broken")
+        res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(len(res["warnings"]), 2)
+
+        (self.books / "Shelf/b1/cover.jpg").unlink()
+        (self.books / "Shelf/b1/cover.jpg").symlink_to(self.write_file(self.base / "outside.jpg", jpeg))
+        with self.assertRaisesRegex(SYNC.SyncError, "symlink"):
+            SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+
+    def test_links_match_the_published_feeds(self):
+        self.write_file(self.books / "b1/01.mp3", b"a")
+        self.write_manifest(
+            f'[feed]\nbase_url = "{TEST_BASE_URL}"\n[[books]]\nid = 1\ntitle = "T"\nsource = "b1"\npublished = "2026-12-28"\n'
+        )
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(SYNC.main(["--manifest", str(self.manifest), "--links"]), 0)
+        title, url = out.getvalue().rstrip("\n").split("\t")
+        self.assertEqual(title, "T")
+        self.assertEqual(url, f"{TEST_BASE_URL}/{SYNC.feed_filename(TEST_SECRET, 1)}")
+        self.assertTrue((self.feed / url.rsplit("/", 1)[-1]).is_file())
 
 
 class PodcastFeedOrderTests(unittest.TestCase):
@@ -590,17 +738,28 @@ class PodcastFeedHealthPromTests(unittest.TestCase):
         ):
             self.assertFalse(PROM.node_online(raw))
 
-    def test_feed_must_be_a_non_empty_regular_file(self):
+    def test_needs_a_readable_book_feed_and_an_empty_index(self):
         with tempfile.TemporaryDirectory() as td:
-            feed = Path(td) / "feed.xml"
-            self.assertFalse(PROM.feed_published(feed))
+            feeds = Path(td)
+            index, feed = feeds / "index.html", feeds / f"b001-{'0' * 24}.xml"
+            index.touch()
+            index.chmod(0o644)
+            (feeds / "backup.xml").write_text("<rss/>")
+            self.assertFalse(PROM.feed_published(feeds))
+            feed.symlink_to(feeds / "backup.xml")
+            self.assertFalse(PROM.feed_published(feeds))
+            feed.unlink()
             feed.touch()
-            self.assertFalse(PROM.feed_published(feed))
+            feed.chmod(0o644)
+            self.assertFalse(PROM.feed_published(feeds))
             feed.write_text("<rss/>")
-            self.assertTrue(PROM.feed_published(feed))
-            link = Path(td) / "link.xml"
-            link.symlink_to(feed)
-            self.assertFalse(PROM.feed_published(link))
+            self.assertTrue(PROM.feed_published(feeds))
+            for path in (feed, index):
+                path.chmod(0o600)
+                self.assertFalse(PROM.feed_published(feeds))
+                path.chmod(0o644)
+            index.unlink()
+            self.assertFalse(PROM.feed_published(feeds))
 
     def test_guest_output_is_capped_decoded_and_timed_out(self):
         with tempfile.TemporaryDirectory() as td:
