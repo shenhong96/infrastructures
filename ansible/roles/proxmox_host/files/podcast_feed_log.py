@@ -24,6 +24,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -43,15 +44,18 @@ MAX_BATCH = 8 * 1024 * 1024
 MAX_GEO = 64 * 1024 * 1024
 MAX_GEO_TEXT = 256 * 1024 * 1024
 MAX_PENDING = 20
+MAX_DAY_FILE = 64 * 1024 * 1024  # a week of these still fits the summary's time and memory
+MAX_NAMES = 500  # different names counted per list; the guest makes them up if it is broken into
 
 AS_WEB = ["runuser", "-u", "podweb", "--"]
 # Rename, let nginx open a new file, then read the old one. It is deleted only after it is stored here.
 TAKE = f"""cd /var/log/podcast-web || exit 1
-if [ ! -e access.log.1 ]; then
+if [ ! -s access.log.1 ]; then
   [ -s access.log ] || exit 0
-  mv access.log access.log.1 || exit 1
-  kill -USR1 "$(cat /run/podcast-web/nginx.pid)" && sleep 1
+  mv -f access.log access.log.1 || exit 1
 fi
+kill -USR1 "$(cat /run/podcast-web/nginx.pid)" || exit 1
+sleep 1
 head -c {MAX_BATCH} access.log.1"""
 DROP = ["rm", "-f", "/var/log/podcast-web/access.log.1"]
 
@@ -76,7 +80,7 @@ def parse_line(line: str, now: float) -> dict | None:
         agent, path, span = raw["ua"], raw["p"], raw["r"]
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
         return None
-    if not all(isinstance(v, str) for v in (agent, path, span)) or not 100 <= status <= 599 or size < 0:
+    if not all(isinstance(v, str) for v in (agent, path, span)) or not 100 <= status <= 599 or not 0 <= size < 10**12:
         return None
     if not math.isfinite(when) or not now - KEEP_DAYS * DAY < when < now + 300:
         when = now
@@ -127,7 +131,7 @@ def locate(ips: set[str], db: Path) -> dict[str, tuple[int, str, str]]:
                         found[str(ipaddress.ip_address(raws[i]))] = (
                             int(asn), country if re.fullmatch("[A-Z]{2}", country) else "", plain(name, 40))
                     i += 1
-    except (OSError, EOFError, ValueError) as e:
+    except (OSError, EOFError, ValueError, zlib.error) as e:
         print(f"network table not usable: {e}", file=sys.stderr)
     return found
 
@@ -154,7 +158,7 @@ def refresh_geo(db: Path, state: dict, now: float) -> None:
         if rows < 100_000:
             raise ValueError(f"only {rows} rows")
         os.replace(tmp, db)
-    except (OSError, EOFError, ValueError) as e:
+    except (OSError, EOFError, ValueError, zlib.error) as e:
         print(f"network table not refreshed: {e}", file=sys.stderr)
         tmp.unlink(missing_ok=True)
 
@@ -181,11 +185,16 @@ def log_file(when: float) -> Path:
     return STORE / f"{dt.date.fromtimestamp(when)}.jsonl"
 
 
-def append_events(events: list[dict], now: float) -> None:
+def append_events(events: list[dict], now: float) -> bool:
+    """False when today's file is full; the rest of the day is then not stored."""
     with open(log_file(now), "a", encoding="utf-8") as f:
-        f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in events)
+        for e in events:
+            if f.tell() >= MAX_DAY_FILE:
+                return False
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
+    return True
 
 
 def prune(now: float) -> None:
@@ -209,7 +218,7 @@ def stored_events(since: float):
                         yield event
 
 
-def find_alerts(new: list[dict], state: dict, now: float) -> list[str]:
+def find_alerts(new: list[dict], stored: bool, state: dict, now: float) -> list[str]:
     countries = {e["cc"] for e in new if e["cc"]} - set(state["countries"])
     state["countries"] = sorted(countries | set(state["countries"]))
     if now - state["started"] < LEARN_DAYS * DAY:
@@ -226,14 +235,23 @@ def find_alerts(new: list[dict], state: dict, now: float) -> list[str]:
     if apps := sorted({app_name(e["ua"]) for e in new if not APPLE_RE.match(e["ua"])}):
         once_a_day("app", f"used by something other than Apple Podcasts: {', '.join(apps[:5])}")
     if new:
-        recent = list(stored_events(now - 3600))
-        files = {audio_file(e) for e in recent} - {None}
+        files, missing = set(), set()
+        for e in stored_events(now - 3600):
+            files.add(audio_file(e))
+            if e["s"] == 404 and e["t"] >= now - 600:
+                missing.add(e["p"])
+        files.discard(None)
         if len(files) > BULK_FILES:
             once_a_day("bulk", f"{len(files)} different audio files read within an hour")
-        missing = {e["p"] for e in recent if e["s"] == 404 and e["t"] >= now - 600}
         if len(missing) > MISSING_PATHS:
             once_a_day("missing", f"{len(missing)} files that don't exist asked for within 10 minutes")
+    if not stored:
+        once_a_day("full", "so many requests that today's log is full")
     return alerts
+
+
+def tally(counter: collections.Counter, name: str) -> None:
+    counter[name if name in counter or len(counter) < MAX_NAMES else "others"] += 1
 
 
 def book_title(book: str) -> str:
@@ -253,14 +271,16 @@ def digest(now: float) -> str:
         total += 1
         size += e["b"]
         missing += e["s"] == 404
-        (apps if APPLE_RE.match(e["ua"]) else others)[app_name(e["ua"])] += 1
+        tally(apps if APPLE_RE.match(e["ua"]) else others, app_name(e["ua"]))
         if device := device_name(e["ua"]):
-            devices[device] += 1
-        networks[e["net"]] += 1
-        addresses[e["net"]].add(e["ip"])
+            tally(devices, device)
+        tally(networks, e["net"])
+        if e["net"] in networks and len(addresses[e["net"]]) < MAX_NAMES:
+            addresses[e["net"]].add(e["ip"])
         if e["cc"]:
             countries[e["cc"]] += 1
-        if path := audio_file(e):
+        path = audio_file(e)
+        if path and len(books[path[1:5]]) < 10_000:
             books[path[1:5]].add(path)
     if not total:
         return "Podcast feed, last 7 days: nobody used it."
@@ -309,48 +329,47 @@ def flush_messages(state: dict) -> None:
         save_state(state)
 
 
-def take_events(state: dict, now: float) -> list[dict]:
-    rc, text = run_pct([*AS_WEB, "sh", "-c", TAKE], limit=MAX_BATCH + 1024)
-    if rc != 0:
-        sys.exit("could not read the access log in CT 125")
-    if not text:
-        return []
-    batch = hashlib.sha256(text.encode()).hexdigest()
-    events = []
-    if batch != state["last_batch"]:  # the same batch again means the last run stopped before the delete below
-        lines = text.splitlines()
-        events = [e for line in lines if (e := parse_line(line, now))]
-        if len(events) < len(lines):
-            print(f"{len(lines) - len(events)} unreadable log lines dropped", file=sys.stderr)
-        if not text.endswith("\n"):
-            print("the log was longer than one batch; the rest is lost", file=sys.stderr)
-        where = locate({e["ip"] for e in events}, STORE / "ip2asn.tsv.gz")
-        for e in events:
-            asn, e["cc"], name = where.get(e["ip"], (0, "", ""))
-            inside = any(ipaddress.ip_address(e["ip"]) in net for net in TAILNET)
-            e["net"] = f"AS{asn} {name}" if asn else "own tailnet" if inside else "unknown network"
-        append_events(events, now)
-        state["last_batch"] = batch
-        save_state(state)
-    if run_pct([*AS_WEB, *DROP])[0] != 0:
-        sys.exit("could not delete the stored log in CT 125")
+def parse_batch(text: str, now: float) -> list[dict]:
+    lines = text.splitlines()
+    events = [e for line in lines if (e := parse_line(line, now))]
+    if len(events) < len(lines):
+        print(f"{len(lines) - len(events)} unreadable log lines dropped", file=sys.stderr)
+    if not text.endswith("\n"):
+        print("the log was longer than one batch; the rest is lost", file=sys.stderr)
+    where = locate({e["ip"] for e in events}, STORE / "ip2asn.tsv.gz")
+    for e in events:
+        asn, e["cc"], name = where.get(e["ip"], (0, "", ""))
+        inside = any(ipaddress.ip_address(e["ip"]) in net for net in TAILNET)
+        e["net"] = f"AS{asn} {name}" if asn else "own tailnet" if inside else "unknown network"
     return events
 
 
 def pull(now: float) -> None:
     state = load_state(now)
     refresh_geo(STORE / "ip2asn.tsv.gz", state, now)
-    events = take_events(state, now)
-    if alerts := find_alerts(events, state, now):
+    rc, text = run_pct([*AS_WEB, "sh", "-c", TAKE], limit=MAX_BATCH + 1024)
+    if rc != 0:
+        sys.exit("could not read the access log in CT 125")
+    batch = hashlib.sha256(text.encode()).hexdigest()
+    events, stored = [], True
+    if text and batch != state["last_batch"]:  # the same batch again means the last run could not delete it
+        events = parse_batch(text, now)
+        stored = append_events(events, now)
+        state["last_batch"] = batch
+    if alerts := find_alerts(events, stored, state, now):
         state["pending"].append("Podcast feed: " + "\n".join(alerts)
                                 + "\nIf that isn't the listener, change the token (docs/podcast-feed.md).")
+    save_state(state)  # lines and alerts are safe here before the guest's copy goes
+    dropped = not text or run_pct([*AS_WEB, *DROP])[0] == 0
     local = dt.datetime.fromtimestamp(now)
     if local.weekday() == 6 and local.hour >= 18 and now - state["last_digest"] > DAY:
-        state["last_digest"] = now
         state["pending"].append(digest(now))
-    save_state(state)
+        state["last_digest"] = now
+        save_state(state)
     flush_messages(state)
     prune(now)
+    if not dropped:
+        sys.exit("could not delete the stored log in CT 125")
     write_prom(PROM_OUT, (
         "# HELP homelab_podcast_log_unsent Telegram messages about the podcast feed that could not be sent yet.\n"
         "# TYPE homelab_podcast_log_unsent gauge\n"

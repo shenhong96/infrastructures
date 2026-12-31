@@ -807,6 +807,12 @@ class PodcastFeedLogTests(unittest.TestCase):
         os.utime(self.store / "ip2asn.tsv.gz", (self.NOW, self.NOW))
         self.sent = []
         self.fail_delete = False
+        nginx = subprocess.Popen(["sh", "-c", "trap : USR1; echo ready; while :; do sleep 0.1; done"], stdout=subprocess.PIPE)
+        self.addCleanup(nginx.stdout.close)
+        self.addCleanup(nginx.wait)
+        self.addCleanup(nginx.kill)
+        nginx.stdout.readline()
+        (self.dir / "nginx.pid").write_text(f"{nginx.pid}\n")
         for patch in (
             mock.patch.multiple(LOG, STORE=self.store, FEED_DIR=self.feeds, PROM_OUT=self.dir / "podcast-log.prom",
                                 send=self.sent.append, run_pct=self.run_pct),
@@ -821,7 +827,8 @@ class PodcastFeedLogTests(unittest.TestCase):
         self.assertEqual(args[:4], ["runuser", "-u", "podweb", "--"])
         if self.fail_delete and args[4] == "rm":
             return 1, ""
-        cmd = [a.replace("/var/log/podcast-web", str(self.guest)).replace("sleep 1", "true") for a in args[4:]]
+        cmd = [a.replace("/var/log/podcast-web", str(self.guest)).replace("sleep 1", "true")
+               .replace("/run/podcast-web/nginx.pid", str(self.dir / "nginx.pid")) for a in args[4:]]
         run = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
         return run.returncode, run.stdout
 
@@ -866,11 +873,57 @@ class PodcastFeedLogTests(unittest.TestCase):
         self.pull()
         self.assertEqual(len(list(LOG.stored_events(0))), 3)
 
+    def test_an_empty_leftover_does_not_stop_the_log(self):
+        (self.guest / "access.log.1").touch()
+        self.log()
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 1)
+
+    def test_the_old_log_is_kept_until_nginx_lets_go_of_it(self):
+        pid = (self.dir / "nginx.pid").read_text()
+        (self.dir / "nginx.pid").write_text("")
+        self.log()
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.pull()
+        self.assertFalse((self.dir / "podcast-log.prom").exists())
+        (self.dir / "nginx.pid").write_text(pid)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 1)
+
+    def test_a_flood_fills_neither_disk_nor_summary(self):
+        self.arm()
+        with mock.patch.multiple(LOG, MAX_DAY_FILE=5000, MAX_NAMES=5):
+            self.log(100)
+            self.pull()
+            self.assertLess(LOG.log_file(self.NOW).stat().st_size, 5500)
+            self.assertIn("today's log is full", self.sent[0])
+        counter = LOG.collections.Counter()
+        with mock.patch.object(LOG, "MAX_NAMES", 2):
+            for name in "aabcde":
+                LOG.tally(counter, name)
+        self.assertEqual(counter, {"a": 2, "b": 1, "others": 3})
+
+    def test_alerts_survive_a_failed_delete(self):
+        self.arm()
+        self.log(ip="2.0.0.1")
+        self.fail_delete = True
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.pull()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_broken_network_table_is_not_fatal(self):
+        db = self.store / "ip2asn.tsv.gz"
+        db.write_bytes(db.read_bytes()[:10] + b"\xff" * 50)
+        self.assertEqual(LOG.locate({"1.0.0.0"}, db), {})
+
     def test_hostile_lines_are_dropped_or_cleaned(self):
         self.log(ua="x\u202e\x1b[31m" + "y" * 500, ip="100.64.0.9")
         self.log(ip="not-an-ip")
         self.log(s="9" * 5000)
         self.log(t="nan")
+        self.log(b="9" * 400)
         with open(self.guest / "access.log", "ab") as f:
             f.write(b"\xff\n[]\nnull\n" + b"[" * 100_000 + b"\n")
         self.pull()
@@ -1143,6 +1196,8 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         for private in ("referer", "$host", "$http_host", "$request_uri", '"$request"'):
             self.assertNotIn(private, log_format)
         self.assertIn("\nerror_log stderr crit;\n", conf)
+        self.assertIn("\nthread_pool default threads=4;", conf)
+        self.assertNotRegex(conf, r"(?m)^\s*(return|if) ")
         for line in ("User=podweb", "Group=podfeed", "RuntimeDirectoryMode=0750", "PrivateNetwork=yes", "CapabilityBoundingSet=",
                      "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "NoNewPrivileges=yes"):
             self.assertIn(line, unit)
