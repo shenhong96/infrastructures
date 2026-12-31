@@ -1,0 +1,49 @@
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_server_max_recv_msg_size: 16777216
+
+common:
+  path_prefix: /tmp/loki
+  storage:
+    filesystem:
+      chunks_directory: /tmp/loki/chunks
+      rules_directory: /tmp/loki/rules
+  replication_factor: 1
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+query_range:
+  cache_results: true
+
+limits_config:
+  ingestion_rate_mb: 0.2
+  ingestion_burst_size_mb: 4
+  max_global_streams_per_user: 500
+  # A scan from thousands of addresses must not break logdoor's tables: the default is 500.
+  max_query_series: 20000
+  # 6 months: keep max_query_lookback and retention_period equal.
+  max_query_lookback: 4392h
+  retention_period: 4392h
+
+compactor:
+  working_directory: /tmp/loki/retention
+  delete_request_store: filesystem
+  retention_enabled: true
+
+ingester:
+  wal:
+    replay_memory_ceiling: 128MB

@@ -34,6 +34,16 @@ pki_client_provisioners:
       kid: 7S-7G0q04eLguxPf5cEalgt4spoMv0OlKn0OLDiKue8
       use: sig
       alg: ES256
+  - name: oracle-logs
+    names: [oracle-logs.client.home.arpa]
+    key:
+      kty: EC
+      crv: P-256
+      x: _kSrJXMxnHs4rJmBgCgPoqG1qLlaAW1uOto4feDMipk
+      y: aG6fnaCduVzJFhJOX3arHZfXG4PNZpNuEYDqkRqE8fU
+      kid: ntv8TEQQMvw8voQsFCe0OuHASf2sEw3yg7g5Vxv5-Ms
+      use: sig
+      alg: ES256
 pki_server_provisioners:
   - name: gateway
     names: [gateway.mtls.home.arpa]

@@ -240,6 +240,38 @@ groups:
         for: 10m
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: private-ca}
         annotations: {summary: "The private CA fails its probe, or the probe is gone. While it is down, mTLS certificates stop renewing and expire within days"}
+      # Runbook oracle-logs: README.md, "The Oracle server's own Loki".
+      - alert: OracleLokiDown
+        expr: up{job="loki-oracle"} == 0
+        for: 5m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+        annotations: {summary: "loki-oracle does not answer. Grafana does not have its log: pct exec 122 -- docker logs --tail 50 loki-oracle"}
+      - alert: OracleLokiDown
+        expr: changes(process_start_time_seconds{job="loki-oracle"}[30m]) > 2
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+        annotations: {summary: "loki-oracle keeps restarting, as it does when a push unpacks to more memory than it has. The lines are still in the journal on oracle-arm"}
+      - alert: OracleLogsStopped
+        expr: (sum(increase(loki_distributor_lines_received_total{job="loki-oracle"}[30m])) or vector(0)) == 0
+        for: 5m
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+        annotations: {summary: "No log line from oracle-arm in 30 minutes; about 1,500 are normal"}
+      # Loki creates a reason's counter at its first refusal, and increase() misses that one.
+      # Alloy sends rate-limited lines again, as after an outage.
+      - alert: OracleLogsRefused
+        expr: |
+          sum by (reason) (increase(loki_discarded_samples_total{job="loki-oracle",reason!="rate_limited"}[15m])) > 0
+          or (sum by (reason) (loki_discarded_samples_total{job="loki-oracle",reason!="rate_limited"}) > 0
+              unless sum by (reason) (loki_discarded_samples_total{job="loki-oracle"} offset 15m))
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+        annotations: {summary: "loki-oracle refuses lines from oracle-arm for good: {{ $labels.reason }}"}
+      - alert: OracleLogsRefused
+        expr: sum(loki_ingester_memory_streams{job="loki-oracle"}) > 400
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+        annotations: {summary: "loki-oracle is near its limit of 500 streams, and refuses new ones after it. Somebody may be using them up"}
+      - alert: OracleLogsFlood
+        expr: sum(increase(loki_distributor_bytes_received_total{job="loki-oracle"}[1h])) > 100e6
+        labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+        annotations: {summary: "oracle-arm sent over 100 MB of logs in an hour"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 7 * 86400
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: certificate}

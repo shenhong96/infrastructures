@@ -73,6 +73,28 @@ If Alertmanager cannot use the certificate files when it starts (missing, damage
 
 `tests/mtls_alertmanager_lab.py` runs this against the real Alertmanager. Run it before an Alertmanager upgrade: that a renewed certificate needs no reload is a property of the version.
 
+## The Oracle server's own Loki
+
+`loki-oracle` holds the logs of `oracle-arm` and nothing else. Alloy there pushes through the gateway (`docs/pki.md`); Grafana has it as the data source `loki-oracle`.
+
+It is separate because Loki unpacks a push before it checks any limit. A push of 0.5 MB with 5 million empty entries killed a Loki with 1 GB. A tenant in the homelab's Loki would not have stopped that.
+
+- **Memory:** 1 GB. With 512 MB it restarted again and again after 80,000 fresh lines.
+- **Network:** its own. It cannot reach the other containers, the LAN or the internet, only what CT 122 itself listens on. Everything that reads it uses `192.168.9.162:3101`. The LAN firewall lets only the gateway in there (`122.fw`, `--tags host`).
+- **Its own log is not in Grafana:** `pct exec 122 -- docker logs --tail 50 loki-oracle`.
+- **Same image as `loki`:** change both lines together; a test compares them.
+
+No logs from `oracle-arm`? Look in this order:
+
+1. On `oracle-arm`: `systemctl status alloy`, then the certificate and its renewal timer.
+2. The WireGuard link between `oracle-arm` and home.
+3. `loki-oracle`: its log, and `up{job="loki-oracle"}`.
+4. The gateway's log in Grafana, `{service_name="hermes-homelab-gateway"}`. It logs refused pushes only, and nothing at all when the TLS handshake fails.
+
+Alloy waits and tries again on a 429 or a 5xx. On any other refusal it throws those lines away and goes on. The journal on `oracle-arm` has about a month. Loki refuses lines older than a week.
+
+**Before you revert this,** stop Alloy on `oracle-arm`. Without the push path the gateway answers 403.
+
 ## Upgrades
 
 After a Komodo upgrade, check the stage names in `komodo-exporter/exporter.py` (`STAGES`) against Komodo's log stages.

@@ -34,7 +34,7 @@ class H(BaseHTTPRequestHandler):
     def address_string(self): return "-"
     def log_message(self, *a): pass
 class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
-for port in (9090, 3110, 7777):
+for port in (9090, 3100, 3101, 3110, 7777):
     threading.Thread(target=ThreadingHTTPServer(("", port), H).serve_forever).start()
 if os.path.exists("/wake/diag.sock"): os.unlink("/wake/diag.sock")
 u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever()
@@ -155,7 +155,7 @@ def up9091():
 def logged():
     """The access log, without what differs between any two requests."""
     lines = docker("exec", HOST, "cat", "/log/access.json").stdout.splitlines()
-    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time", "port")} for line in lines]
+    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time", "port", "client", "verify")} for line in lines]
 
 
 def setup():
@@ -280,7 +280,7 @@ def lab():
     leaf("expired", CALLER, life="--not-before -48h --not-after -24h")
     leaf("serveronly", CALLER, usage="serverAuth")
     for name, reason in {"alien": "unable to|self.signed", "expired": "certificate has expired", "serveronly": "unsuitable certificate purpose|unsupported"}.items():
-        say(f"{name} certificate", re.compile("^400 (?s:.*)The SSL certificate error"), mtls(cert=name))
+        say(f"{name} certificate", re.compile("^503 "), mtls(cert=name))
         chain = host(f"openssl verify -purpose sslclient -CAfile /lab/root.crt -untrusted /lab/{name}.crt /lab/{name}.crt 2>&1", check=False)
         say(f"  because", re.compile(reason), chain.stdout + chain.stderr)
     for i, cn in enumerate(["alertmanager.client.home.arpa", "x" + CALLER, CALLER + ".evil", CALLER.upper(), CALLER.replace(".", "-")]):
@@ -288,6 +288,35 @@ def lab():
         say(f"right CA, {cn}", re.compile("^403 "), mtls(cert=f"wrong{i}"))
     ticket = "openssl s_client -connect 127.0.0.1:9443 -tls1_2 -cert /lab/hermes.crt -key /lab/hermes.key -reconnect </dev/null 2>/dev/null"
     say("no session is resumed", ["6", "0"], host(f"{ticket} > /tmp/s; grep -c ^New, /tmp/s; grep -c ^Reused, /tmp/s || true").stdout.split())
+
+    print("-- the log shipper only writes, and nobody else does")
+    push = "/loki/api/v1/push"
+    leaf("logs", "oracle-logs.client.home.arpa")
+    n = len(logged())
+    host("head -c 200000 /dev/zero > /lab/mid")  # over the 16k nginx holds in memory
+    say("push, over the 4k of the other paths", f"200 upstream {push}", mtls(push, "--data-binary", "@/lab/mid", cert="logs"))
+    say("  leaves no line in the access log", n, len(logged()))
+    host("head -c 5000000 /dev/zero > /lab/big")
+    say("push of 5 MB", re.compile("^413 "), mtls(push, "--data-binary", "@/lab/big", cert="logs"))
+    last = json.loads(docker("exec", HOST, "tail", "-1", "/log/access.json").stdout)
+    say("  leaves a line that names the client", ("CN=oracle-logs.client.home.arpa", "SUCCESS", 413, push), tuple(last[k] for k in ("client", "verify", "status", "uri")))
+    for encoding, want in (("snappy", "200"), ("gzip", "415"), ("snappy, gzip", "415"), ("deflate", "415")):
+        say(f"push, Content-Encoding: {encoding}", re.compile(f"^{want} "), mtls(push, "-H", f"Content-Encoding: {encoding}", "-d", "x", cert="logs"))
+    leaf("logsexpired", "oracle-logs.client.home.arpa", life="--not-before -48h --not-after -24h")
+    say("push, expired certificate: Alloy keeps the lines", re.compile("^503 "), mtls(push, "-d", "x", cert="logsexpired"))
+    for what, args in {"read the push path": (push,), "query metrics": ("/api/v1/query",), "read logs": ("/logs/v1/lines",),
+                       "read Loki": ("/loki/api/v1/query_range",), "delete from Loki": ("/loki/api/v1/delete", "-d", "x"),
+                       "below the push path": (push + "/x", "-d", "x"), "escape it": (push + "/%2e%2e/delete", "--path-as-is", "-d", "x"),
+                       "act on coverage": ("/coverage/grab", "-d", "x"), "reach diag": ("/diag/sonarr/x",)}.items():
+        say(f"shipper: {what}", re.compile("^403 "), mtls(*args, cert="logs"))
+    host(f"seq 60 | xargs -P 20 -I N curl -s -o /dev/null -w '%{{http_code}}\n' --cacert /lab/root.crt --cert /lab/logs.crt --key /lab/logs.key "
+         f"--resolve {SERVER}:9443:127.0.0.1 -d x https://{SERVER}:9443{push} | sort | uniq -c > /lab/codes")
+    say("a flood of pushes is slowed", re.compile(r"^\s*\d+ 200\s+\d+ 429\s*$"), host("cat /lab/codes").stdout)
+    say("  leaves lines", 429, logged()[-1]["status"])
+    say("hermes pushes", re.compile("^403 "), mtls(push, "-d", "x"))
+    say("hermes pushes, other case", re.compile("^403 "), mtls(push.upper(), "-d", "x"))
+    say("no certificate pushes", re.compile("^400 "), mtls(push, "-d", "x", cert=None))
+    say("9091 pushes", re.compile("^403 "), plain(push, "-d", "x"))
 
     print("-- whom the client accepts")
     say("server under another name", re.compile("^curl 60 .*gateway.home.arpa"), curl("https://gateway.home.arpa:9443/", cert="hermes"))
@@ -313,7 +342,7 @@ def lab():
     mtls(f"/{CANARY}?k={CANARY}", cert=None)
     mtls(f"/{CANARY}?k={CANARY}", cert="alien")
     mtls(f"/{CANARY}?k={CANARY}", cert="wrong0")
-    say("refused callers' unknown paths are withheld too", [("[withheld]", 400), ("[withheld]", 400), ("[withheld]", 403)],
+    say("refused callers' unknown paths are withheld too", [("[withheld]", 400), ("[withheld]", 503), ("[withheld]", 403)],
         [(x["uri"], x["status"]) for x in logged()[n:]])
     everything = docker("logs", NGINX)
     say("no canary in any log", 0, (everything.stdout + everything.stderr + docker("exec", HOST, "cat", "/log/access.json").stdout).count(CANARY))

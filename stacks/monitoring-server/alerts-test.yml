@@ -1024,3 +1024,92 @@ tests:
         exp_alerts:
           - exp_labels: {job: openbao, severity: warning, tier: warn, parent_host: proxmox, runbook: openbao}
             exp_annotations: {summary: "OpenBao is down or sealed: no new reads or changes"}
+  - name: Oracle's log lines stop while its Loki still answers
+    interval: 1m
+    input_series:
+      - series: 'loki_distributor_lines_received_total{job="loki-oracle",tenant="fake"}'
+        values: '0+50x20 1000x60'
+      - series: 'up{job="loki-oracle",instance="192.168.9.162:3101"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: OracleLogsStopped
+        exp_alerts: []
+      - eval_time: 57m
+        alertname: OracleLogsStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "No log line from oracle-arm in 30 minutes; about 1,500 are normal"}
+      - eval_time: 57m
+        alertname: OracleLokiDown
+        exp_alerts: []
+  - name: Oracle's log lines never came, or the counter went away with a restart
+    interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: OracleLogsStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "No log line from oracle-arm in 30 minutes; about 1,500 are normal"}
+  - name: loki-oracle is down, or keeps restarting
+    interval: 1m
+    input_series:
+      - series: 'up{job="loki-oracle",instance="a"}'
+        values: '1x2 0x10'
+      - series: 'process_start_time_seconds{job="loki-oracle",instance="b"}'
+        values: '1x20 2x3 3x3 4x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: OracleLokiDown
+        exp_alerts:
+          - exp_labels: {job: loki-oracle, instance: a, severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "loki-oracle does not answer. Grafana does not have its log: pct exec 122 -- docker logs --tail 50 loki-oracle"}
+      - eval_time: 26m
+        alertname: OracleLokiDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: OracleLokiDown
+        exp_alerts:
+          - exp_labels: {job: loki-oracle, instance: b, severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "loki-oracle keeps restarting, as it does when a push unpacks to more memory than it has. The lines are still in the journal on oracle-arm"}
+  - name: refused for good alerts at the first line, sent again later does not
+    interval: 1m
+    input_series:
+      - series: 'loki_discarded_samples_total{job="loki-oracle",tenant="fake",reason="line_too_long"}'
+        values: '_x10 1x60'
+      - series: 'loki_discarded_samples_total{job="loki-oracle",tenant="fake",reason="rate_limited"}'
+        values: '0+100x70'
+      - series: 'loki_ingester_memory_streams{job="loki-oracle",tenant="fake"}'
+        values: '50x50 401x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: OracleLogsRefused
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: OracleLogsRefused
+        exp_alerts:
+          - exp_labels: {reason: line_too_long, severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "loki-oracle refuses lines from oracle-arm for good: line_too_long"}
+      - eval_time: 40m
+        alertname: OracleLogsRefused
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: OracleLogsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "loki-oracle is near its limit of 500 streams, and refuses new ones after it. Somebody may be using them up"}
+  - name: two days of backlog in one hour is not a flood, more than that is
+    interval: 1m
+    input_series:
+      - series: 'loki_distributor_bytes_received_total{job="loki-oracle",tenant="fake"}'
+        values: '0+1000000x60 60000000+3000000x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: OracleLogsFlood
+        exp_alerts: []
+      - eval_time: 115m
+        alertname: OracleLogsFlood
+        exp_alerts:
+          - exp_labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
+            exp_annotations: {summary: "oracle-arm sent over 100 MB of logs in an hour"}

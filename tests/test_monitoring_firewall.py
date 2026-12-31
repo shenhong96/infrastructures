@@ -20,10 +20,13 @@ class MonitoringFirewall(unittest.TestCase):
             want.add(re.search(r"ip=([0-9.]+)/", block[0])[1])
         text = (ROOT / "ansible/roles/proxmox_host/files/122.fw").read_text()
         rules = [r for r in text.split("[RULES]")[1].splitlines() if r]
-        allowed = [re.fullmatch(r"IN ACCEPT -source ([0-9.]+) -p tcp -dport 3100,9090 -log nolog", r) for r in rules[:-1]]
+        allowed = [re.fullmatch(r"IN ACCEPT -source ([0-9.]+) -p tcp -dport 3100,9090 -log nolog", r) for r in rules[:-3]]
         self.assertTrue(all(allowed), rules)
         self.assertEqual(sorted(m[1] for m in allowed), sorted(want))
-        self.assertEqual(rules[-1], "IN DROP -p tcp -dport 3100,9090 -log nolog")
+        self.assertEqual(rules[-3:], ["IN DROP -p tcp -dport 3100,9090 -log nolog",
+                                      # loki-oracle: only the gateway may push
+                                      "IN ACCEPT -source 192.168.9.152 -p tcp -dport 3101 -log nolog",
+                                      "IN DROP -p tcp -dport 3101 -log nolog"])
         self.assertRegex(text, r"(?m)^enable: 1$")
         self.assertRegex(text, r"(?m)^policy_in: ACCEPT$")  # Grafana, Scrutiny and SSH stay as they are
 

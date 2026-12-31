@@ -109,6 +109,31 @@ services:
     command: -config.file=/etc/loki/loki-config.yaml
     labels: ["homelab.logs=false"] # Alloy on this CT would ship Loki's own errors back into Loki
 
+  # Security: a broken-in Oracle server can crash this Loki with one small push. Never merge it into `loki`.
+  loki-oracle:
+    image: grafana/loki:3.7.8@sha256:1107dd5274e0ada47e42472b7a7e71f3b2a2fe878878108f3e2f9e51528f0193
+    container_name: loki-oracle
+    user: root
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: -config.file=/etc/loki/loki-config.yaml
+    environment:
+      GOMEMLIMIT: 800MiB
+    volumes:
+      - ./loki-oracle-config.yaml:/etc/loki/loki-config.yaml:ro
+      - /mnt/storage/appdata/monitoring/loki-oracle:/tmp/loki
+    ports:
+      - "192.168.9.162:3101:3100"
+    networks: [loki-oracle]
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 256
+    logging:
+      options: {max-size: 10m, max-file: "3"}
+    labels: ["homelab.logs=false"] # Oracle could flood the homelab's Loki with this one's errors
+
   logdoor:
     image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     container_name: logdoor
@@ -180,3 +205,10 @@ services:
         condition: service_healthy
     # Its log lines carry its notify URL: keep them out of Loki.
     labels: ["homelab.logs=false"]
+
+networks:
+  # Security: without masquerading a container here reaches no other container, no published port and no
+  # machine. It still reaches what the CT itself listens on. Readers use port 3101; none joins this network.
+  loki-oracle:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"

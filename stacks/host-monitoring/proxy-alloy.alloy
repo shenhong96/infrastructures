@@ -8,7 +8,42 @@ local.file_match "proxy" {
 
 loki.source.file "proxy" {
 	targets    = local.file_match.proxy.targets
+	forward_to = [loki.process.proxy.receiver]
+}
+
+// Security: refused requests are logged too, so a caller could flood Loki with them. One limit for each
+// verified certificate: a flood by one must not hide what another does.
+loki.process "proxy" {
 	forward_to = [loki.write.default.receiver]
+
+	stage.regex {
+		expression = `"client":"(?P<caller>CN=[^"]*)","verify":"SUCCESS"`
+	}
+
+	stage.labels {
+		values = {caller = ""}
+	}
+
+	stage.limit {
+		by_label_name = "caller"
+		rate          = 20
+		burst         = 200
+		drop          = true
+	}
+
+	stage.match {
+		selector = `{caller=""}`
+
+		stage.limit {
+			rate  = 20
+			burst = 200
+			drop  = true
+		}
+	}
+
+	stage.label_drop {
+		values = ["caller"]
+	}
 }
 
 loki.write "default" {
