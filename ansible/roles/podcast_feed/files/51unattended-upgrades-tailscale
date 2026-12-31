@@ -1,0 +1,11 @@
+// Auto-patch Tailscale (internet-facing Funnel) alongside Debian security updates.
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Tailscale,codename=trixie";
+};
+// Keep our edited /etc/default/tailscaled (--tun=userspace-networking) instead of skipping upgrades.
+Dpkg::Options {
+    "--force-confdef";
+    "--force-confold";
+};
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "false";

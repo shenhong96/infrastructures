@@ -1,0 +1,9 @@
+[Unit]
+Description=CT 125 podcast feed Funnel health for node-exporter textfile collector
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/podcast_feed_prom.py
+TimeoutStartSec=60
+MemoryMax=256M
+MemorySwapMax=0

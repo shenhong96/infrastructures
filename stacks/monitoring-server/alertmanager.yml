@@ -50,7 +50,7 @@ inhibit_rules:
     equal: [alertname, host]
   # Mute only node-exporter-derived alerts; lxc-cpu and guest telemetry alerts must still fire.
   - source_matchers: ['alertname="HostTelemetryLost"']
-    target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing|BackupOffsiteNotConfigured|SmartCollectorStale|SmartDiskMissing|ZfsCollectorStale|ZfsPoolNotOnline"']
+    target_matchers: ['alertname=~"StorageSpaceLow|StorageMountMissing|BackupOffsiteNotConfigured|SmartCollectorStale|SmartDiskMissing|ZfsCollectorStale|ZfsPoolNotOnline|PodcastFeedDown"']
   # The Lxc* alerts come from lxc-cpu on the host, not the guest's Alloy, so they stay live.
   - source_matchers: ['alertname="GuestTelemetryLost"']
     target_matchers: ['parent_host="proxmox"', 'alertname!~"GuestTelemetryLost|Lxc.+"']

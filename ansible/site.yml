@@ -117,6 +117,14 @@
   roles:
     - openbao
 
+# Laptop only (gate LAPTOP_TAGS): public Tailscale Funnel over a read-only folder (docs/podcast-feed.md).
+- name: Podcast feed
+  hosts: podcast_feed
+  tags: podcast_feed
+  gather_facts: false
+  roles:
+    - podcast_feed
+
 # Core goes before the agents: a rebuilt Core needs their keys before any connects.
 - name: Komodo Core
   hosts: komodo

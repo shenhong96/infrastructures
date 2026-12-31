@@ -1,0 +1,9 @@
+podcast_feed_hostname: media-feed
+podcast_feed_dir: /srv/feed
+podcast_feed_tag: tag:public-feed
+podcast_feed_user: podfeed
+podcast_feed_token_file: /etc/podcast-feed/token
+podcast_feed_packages:
+  - ca-certificates
+  - media-types
+  - unattended-upgrades

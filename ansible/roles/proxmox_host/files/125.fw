@@ -1,0 +1,24 @@
+[OPTIONS]
+
+enable: 1
+policy_in: DROP
+policy_out: DROP
+macfilter: 1
+ipfilter: 1
+# Static IPv4 only: no implicit DHCP, IPv6 neighbour discovery or router advertisements.
+dhcp: 0
+ndp: 0
+radv: 0
+
+[IPSET ipfilter-net0]
+
+192.168.9.247
+
+[RULES]
+
+# Drop all non-public IPv4 (LAN, CGNAT/tailnet, link-local, loopback, multicast) and all IPv6.
+OUT DROP -dest 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/4,240.0.0.0/4 -log nolog
+OUT DROP -dest ::/0 -log nolog
+# Public internet only: Tailscale WireGuard/STUN/DNS (UDP) and control/DERP/apt/DNS (TCP).
+OUT ACCEPT -p udp -log nolog
+OUT ACCEPT -p tcp -dport 53,80,443 -log nolog
