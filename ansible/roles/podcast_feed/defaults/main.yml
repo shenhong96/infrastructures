@@ -7,3 +7,5 @@ podcast_feed_packages:
   - ca-certificates
   - media-types
   - unattended-upgrades
+podcast_feed_web_user: podweb
+podcast_feed_web_socket: /run/podcast-web/nginx.sock

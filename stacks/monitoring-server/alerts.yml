@@ -115,6 +115,13 @@ groups:
         for: 15m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: podcast-feed}
         annotations: {summary: "CT 125 podcast feed is down, unpublished, or its health check is stale"}
+      - alert: PodcastLogStale
+        expr: |
+          homelab_podcast_log_unsent > 0 or absent(homelab_podcast_log_unsent) or
+          time() - node_textfile_mtime_seconds{file=~".*/podcast-log.prom"} > 1800
+        for: 15m
+        labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: podcast-feed}
+        annotations: {summary: "Nobody is watching who uses the podcast feed: its log isn't read, or Telegram messages don't go out"}
       - alert: OpenBaoDown
         expr: |
           up{job="openbao"} == 0 or absent(up{job="openbao"}) or

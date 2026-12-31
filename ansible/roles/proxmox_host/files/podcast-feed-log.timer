@@ -1,0 +1,8 @@
+[Unit]
+Description=Take CT 125's podcast access log every 5 minutes
+
+[Timer]
+OnCalendar=*:2/5
+
+[Install]
+WantedBy=timers.target
