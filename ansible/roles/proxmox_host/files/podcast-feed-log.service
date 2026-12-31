@@ -1,0 +1,9 @@
+[Unit]
+Description=Take CT 125's podcast access log, alert, and send the weekly summary
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/podcast_feed_log.py pull
+TimeoutStartSec=300
+MemoryMax=256M
+MemorySwapMax=0

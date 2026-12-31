@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import errno
+import gzip
 import importlib.machinery
 import importlib.util
 import io
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -49,6 +51,8 @@ def load_module(name: str, script: Path):
 
 SYNC = load_module("podcast_feed_sync", HOST / "files/podcast-feed-sync")
 PROM = load_module("podcast_feed_prom", HOST / "files/podcast_feed_prom.py")
+sys.modules["podcast_feed_prom"] = PROM
+LOG = load_module("podcast_feed_log", HOST / "files/podcast_feed_log.py")
 
 
 class PodcastFeedSyncTests(unittest.TestCase):
@@ -719,7 +723,8 @@ class PodcastFeedHealthPromTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             dest = Path(td) / "podcast-feed.prom"
-            PROM.write_metric(dest, 1)
+            with mock.patch.multiple(PROM, OUT=dest, check_up=lambda: 1):
+                PROM.main()
             body = dest.read_text()
             self.assertIn("homelab_podcast_feed_up 1\n", body)
             self.assertNotIn(TEST_SLUG, body)
@@ -777,6 +782,251 @@ class PodcastFeedHealthPromTests(unittest.TestCase):
         unit = (HOST / "files/podcast-feed-health.service").read_text().splitlines()
         self.assertIn("MemoryMax=256M", unit)
         self.assertIn("MemorySwapMax=0", unit)
+
+
+IPHONE = "AppleCoreMedia/1.0.0.22B83 (iPhone; U; CPU OS 18_1 like Mac OS X; en_us)"
+GEO_ROWS = "1.0.0.0\t1.0.0.255\t64500\tMY\tHOME-NET evil.example Ltd\n2.0.0.0\t2.0.0.255\t64501\tFR\tAWAY\n" \
+           "3.0.0.0\t3.0.0.255\t0\tNone\tNot routed\n2001:db8::\t2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\t64502\tMY\tSIX\n"
+
+
+class PodcastFeedLogTests(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 31, 12, 0).timestamp()  # a Thursday, local time
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.guest = self.dir / "guest"
+        self.guest.mkdir()
+        self.store = self.dir / "store"
+        self.store.mkdir()
+        self.feeds = self.dir / "feeds"
+        self.feeds.mkdir()
+        with gzip.open(self.store / "ip2asn.tsv.gz", "wt") as f:
+            f.write(GEO_ROWS)
+        os.utime(self.store / "ip2asn.tsv.gz", (self.NOW, self.NOW))
+        self.sent = []
+        self.fail_delete = False
+        nginx = subprocess.Popen(["sh", "-c", "trap : USR1; echo ready; while :; do sleep 0.1; done"], stdout=subprocess.PIPE)
+        self.addCleanup(nginx.stdout.close)
+        self.addCleanup(nginx.wait)
+        self.addCleanup(nginx.kill)
+        nginx.stdout.readline()
+        (self.dir / "nginx.pid").write_text(f"{nginx.pid}\n")
+        for patch in (
+            mock.patch.multiple(LOG, STORE=self.store, FEED_DIR=self.feeds, PROM_OUT=self.dir / "podcast-log.prom",
+                                send=self.sent.append, run_pct=self.run_pct),
+            mock.patch.object(LOG.urllib.request, "urlopen", side_effect=OSError("no network in tests")),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def run_pct(self, args, timeout=15, limit=0):
+        """The real shell commands, on a folder that stands in for the guest's."""
+        self.assertEqual(args[:4], ["runuser", "-u", "podweb", "--"])
+        if self.fail_delete and args[4] == "rm":
+            return 1, ""
+        cmd = [a.replace("/var/log/podcast-web", str(self.guest)).replace("sleep 1", "true")
+               .replace("/run/podcast-web/nginx.pid", str(self.dir / "nginx.pid")) for a in args[4:]]
+        run = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        return run.returncode, run.stdout
+
+    def log(self, count=1, now=None, **fields):
+        base = {"t": f"{now or self.NOW:.3f}", "ip": "1.0.0.7", "ua": IPHONE, "m": "GET", "s": "206", "b": "5000", "r": "bytes=0-"}
+        with open(self.guest / "access.log", "a") as f:
+            for i in range(count):
+                f.write(json.dumps({**base, "p": f"/b001-{i:024x}.m4a", **fields}) + "\n")
+
+    def pull(self, now=None):
+        LOG.pull(now or self.NOW)
+
+    def state(self):
+        return json.loads((self.store / "state.json").read_text())
+
+    def arm(self):
+        """Past the two weeks without alerts, with MY as the normal country."""
+        LOG.save_state({**LOG.load_state(self.NOW), "started": self.NOW - 15 * LOG.DAY, "countries": ["MY"]})
+        self.sent.clear()
+
+    def test_lines_are_moved_to_the_host_once(self):
+        self.log(3)
+        self.pull()
+        self.assertEqual(list(self.guest.iterdir()), [])
+        events = list(LOG.stored_events(0))
+        self.assertEqual([e["net"] for e in events], ["AS64500 HOME-NET evil_example Ltd"] * 3)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 3)
+        self.assertIn("homelab_podcast_log_unsent 0\n", (self.dir / "podcast-log.prom").read_text())
+
+    def test_a_batch_that_could_not_be_deleted_is_not_stored_twice(self):
+        self.log(2)
+        self.fail_delete = True
+        with self.assertRaises(SystemExit):
+            self.pull()
+        self.assertFalse((self.dir / "podcast-log.prom").exists())
+        self.fail_delete = False
+        self.log(1)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 2)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 3)
+
+    def test_an_empty_leftover_does_not_stop_the_log(self):
+        (self.guest / "access.log.1").touch()
+        self.log()
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 1)
+
+    def test_the_old_log_is_kept_until_nginx_lets_go_of_it(self):
+        pid = (self.dir / "nginx.pid").read_text()
+        (self.dir / "nginx.pid").write_text("")
+        self.log()
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.pull()
+        self.assertFalse((self.dir / "podcast-log.prom").exists())
+        (self.dir / "nginx.pid").write_text(pid)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 1)
+
+    def test_a_flood_fills_neither_disk_nor_summary(self):
+        self.arm()
+        with mock.patch.multiple(LOG, MAX_DAY_FILE=5000, MAX_NAMES=5, MAX_FILES=7):
+            self.log(100)
+            self.pull()
+            self.assertIn(", 7 audio files", LOG.digest(self.NOW))
+            self.assertLess(LOG.log_file(self.NOW).stat().st_size, 5500)
+            self.assertIn("today's log is full", self.sent[0])
+        counter = LOG.collections.Counter()
+        with mock.patch.object(LOG, "MAX_NAMES", 2):
+            for name in "aabcde":
+                LOG.tally(counter, name)
+        self.assertEqual(counter, {"a": 2, "b": 1, "others": 3})
+
+    def test_alerts_survive_a_failed_delete(self):
+        self.arm()
+        self.log(ip="2.0.0.1")
+        self.fail_delete = True
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.pull()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_broken_network_table_is_not_fatal(self):
+        db = self.store / "ip2asn.tsv.gz"
+        db.write_bytes(db.read_bytes()[:10] + b"\xff" * 50)
+        self.assertEqual(LOG.locate({"1.0.0.0"}, db), {})
+
+    def test_hostile_lines_are_dropped_or_cleaned(self):
+        self.log(ua="x\u202e\x1b[31m" + "y" * 500, ip="100.64.0.9")
+        self.log(ip="not-an-ip")
+        self.log(s="9" * 5000)
+        self.log(t="nan")
+        self.log(b="9" * 400)
+        with open(self.guest / "access.log", "ab") as f:
+            f.write(b"\xff\n[]\nnull\n" + b"[" * 100_000 + b"\n")
+        self.pull()
+        events = list(LOG.stored_events(0))
+        self.assertEqual([e["t"] for e in events], [self.NOW] * 2)
+        self.assertEqual(events[0]["net"], "own tailnet")
+        self.assertTrue(events[0]["ua"].isprintable())
+        self.assertLessEqual(len(events[0]["ua"]), 200)
+
+    def test_networks_come_from_the_offline_table(self):
+        found = LOG.locate({"1.0.0.0", "2.0.0.255", "2001:db8::1", "3.0.0.1", "9.9.9.9"}, self.store / "ip2asn.tsv.gz")
+        self.assertEqual({ip: v[:2] for ip, v in found.items()},
+                         {"1.0.0.0": (64500, "MY"), "2.0.0.255": (64501, "FR"), "2001:db8::1": (64502, "MY")})
+        self.assertEqual(LOG.locate({"1.0.0.0"}, self.store / "missing"), {})
+
+    def test_no_alert_in_the_first_two_weeks(self):
+        self.log(60, ip="2.0.0.1", ua="curl/8.0")
+        self.pull()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.state()["countries"], ["FR"])
+
+    def test_normal_listening_is_quiet(self):
+        self.arm()
+        for ua in (IPHONE, "Podcasts/4025.1 CFNetwork/1568 Darwin/24.1.0", "%E6%92%AD%E5%AE%A2/4025.1 CFNetwork/1568", "atc/1.0 watchOS/11.1"):
+            self.log(30, ua=ua)
+        self.pull()
+        self.assertEqual(self.sent, [])
+
+    def test_each_sign_of_misuse_alerts_once(self):
+        self.arm()
+        self.log(41, ip="2.0.0.1", ua="www.evil.example/1.0")
+        self.log(6, s="404", b="0", p="/x")
+        for i in range(6):
+            self.log(s="404", b="0", p=f"/missing-{i}")
+        self.pull()
+        self.assertEqual(len(self.sent), 1)
+        for part in ("new country: FR", "www_evil_example", "41 different audio files", "7 files that don't exist"):
+            self.assertIn(part, self.sent[0])
+        self.log(41, ip="2.0.0.1", ua="curl/8.0", now=self.NOW + 600)
+        self.pull(self.NOW + 600)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_an_unsent_message_is_kept_and_counted(self):
+        self.arm()
+        self.log(ip="2.0.0.1")
+        with mock.patch.object(LOG, "send", side_effect=OSError("https://api.telegram.org/botSECRET/")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.pull()
+        self.assertNotIn("SECRET", err.getvalue())
+        self.assertIn("homelab_podcast_log_unsent 1\n", (self.dir / "podcast-log.prom").read_text())
+        self.pull()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_summary_goes_out_once_on_sunday_evening(self):
+        feed = self.feeds / f"b001-{'0' * 24}.xml"
+        feed.write_text("<rss><channel><title>Sample Book One</title></channel></rss>")
+        sunday = dt.datetime(2027, 1, 3, 18, 2).timestamp()
+        self.log(3, now=sunday - 3600)
+        self.log(b="2", now=sunday - 3600, p=f"/b001-{99:024x}.m4a")
+        self.pull(sunday - 3600)
+        self.assertEqual(self.sent, [])
+        for later in (0, 300, 5 * 3600):
+            self.pull(sunday + later)
+        self.assertEqual(len(self.sent), 1)
+        for part in ("4 requests", "Sample Book One: 3 files", "AppleCoreMedia (4)", "iPhone 18_1 (4)", "MY (4)", "1 addresses"):
+            self.assertIn(part, self.sent[0])
+        self.pull(sunday + 7 * LOG.DAY)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_missed_sunday_is_made_up_while_the_container_is_down(self):
+        self.pull()
+        monday = dt.datetime(2027, 1, 4, 9, 0).timestamp()
+        with mock.patch.object(LOG, "run_pct", lambda *a, **k: (1, "")):
+            for later in (0, 300):
+                with self.assertRaises(SystemExit):
+                    self.pull(monday + later)
+        self.assertEqual(self.sent, ["Podcast feed, last 7 days: nobody used it."])
+
+    def test_dying_while_storing_loses_and_doubles_nothing(self):
+        self.arm()
+        self.log(ip="1.0.0.7")
+        self.pull()
+        self.log(3, ip="2.0.0.1")
+        with mock.patch.object(LOG, "find_alerts", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 4)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 4)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_unsent_messages_stay_few_on_disk(self):
+        state = LOG.load_state(self.NOW)
+        state["pending"] = [str(i) for i in range(50)]
+        LOG.save_state(state)
+        self.assertEqual(self.state()["pending"], [str(i) for i in range(30, 50)])
+
+    def test_history_is_deleted_after_thirty_days(self):
+        self.log()
+        self.pull()
+        self.pull(self.NOW + 30 * LOG.DAY)
+        self.assertEqual(len(list(self.store.glob("*.jsonl"))), 1)
+        self.pull(self.NOW + 31 * LOG.DAY)
+        self.assertEqual(list(self.store.glob("*.jsonl")), [])
 
 
 @unittest.skipIf(yaml is None, "needs PyYAML and Jinja2")
@@ -842,8 +1092,10 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         self.assertIn("/etc/pve/firewall/125.fw", text)
         self.assertIn("/mnt/storage/podcast-feed/index.html", text)
         self.assertIn("/usr/local/sbin/podcast-feed-sync", text)
-        self.assertIn("/usr/local/bin/podcast_feed_prom.py", text)
+        self.assertIn("- podcast_feed_prom.py", text)
+        self.assertIn("- podcast_feed_log.py", text)
         self.assertIn("podcast-feed-health.timer", text)
+        self.assertIn("podcast-feed-log.timer", text)
         self.assertNotIn("tags:", text)
         alerts = (ROOT / "stacks/monitoring-server/alerts.yml").read_text()
         self.assertIn("alert: PodcastFeedDown", alerts)
@@ -895,7 +1147,7 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         self.assertIn("podcast_feed_index_stat.stat.size == 0", text)
 
         # Evaluate the real Jinja2 changed_when expression from the Funnel check task
-        # against a live Tailscale serve_v2.go directory-mount JSON payload (trailing slash!).
+        # against what Tailscale stores for a proxy mount (no trailing slash).
         funnel_task = next(t for t in tasks if t.get("name") == "Check Funnel serve configuration")
         env = Environment()
         env.filters["from_json"] = json.loads
@@ -912,28 +1164,29 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
                     podcast_feed_handlers=handlers,
                     podcast_feed_allowed=allowed,
                     podcast_feed_token=TEST_SLUG,
-                    podcast_feed_dir=defaults["podcast_feed_dir"],
+                    podcast_feed_web_socket=defaults["podcast_feed_web_socket"],
                 )
             )
 
+        socket = f"unix:{defaults['podcast_feed_web_socket']}"
         good_payload = {
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {"media-feed.example.ts.net:443": {"Handlers": {f"/{TEST_SLUG}": {"Proxy": socket}}}},
+            "AllowFunnel": {"media-feed.example.ts.net:443": True},
+        }
+        self.assertFalse(eval_changed(good_payload))
+        # The old folder mount or an extra root handler must trigger a reset/re-apply.
+        bad_old_mount = {
             "TCP": {"443": {"HTTPS": True}},
             "Web": {"media-feed.example.ts.net:443": {"Handlers": {f"/{TEST_SLUG}/": {"Path": "/srv/feed"}}}},
             "AllowFunnel": {"media-feed.example.ts.net:443": True},
         }
-        self.assertFalse(eval_changed(good_payload))
-        # Missing trailing slash or extra root handler must trigger a reset/re-apply.
-        bad_no_slash = {
-            "TCP": {"443": {"HTTPS": True}},
-            "Web": {"media-feed.example.ts.net:443": {"Handlers": {f"/{TEST_SLUG}": {"Path": "/srv/feed"}}}},
-            "AllowFunnel": {"media-feed.example.ts.net:443": True},
-        }
-        self.assertTrue(eval_changed(bad_no_slash))
+        self.assertTrue(eval_changed(bad_old_mount))
         bad_extra_handler = {
             "TCP": {"443": {"HTTPS": True}},
             "Web": {
                 "media-feed.example.ts.net:443": {
-                    "Handlers": {f"/{TEST_SLUG}/": {"Path": "/srv/feed"}, "/": {"Proxy": "http://127.0.0.1:80"}}
+                    "Handlers": {f"/{TEST_SLUG}": {"Proxy": socket}, "/": {"Proxy": "http://127.0.0.1:80"}}
                 }
             },
             "AllowFunnel": {"media-feed.example.ts.net:443": True},
@@ -949,8 +1202,8 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
             "Extract Tailscale backend state and tags",
             "Verify live Tailscale prefs (no routes, no CorpDNS, no SSH, bland hostname)",
             "Check Funnel serve configuration",
-            "Reset stale Funnel handlers before applying clean static folder mount",
-            "Expose read-only static folder under secret token path via Funnel",
+            "Reset stale Funnel handlers before applying the clean mount",
+            "Expose nginx under secret token path via Funnel",
         }
         seen = set()
         for task in tasks:
@@ -959,6 +1212,26 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
                 seen.add(name)
                 self.assertTrue(task.get("no_log"), f"missing no_log on task: {name}")
         self.assertEqual(seen, secret_tasks)
+
+    def test_nginx_has_only_a_unix_socket_and_starts_hardened(self):
+        conf = (ROLE / "files/nginx.conf").read_text()
+        unit = (ROLE / "files/nginx-hardening.conf").read_text().splitlines()
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        names = [t["name"] for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        self.assertEqual(re.findall(r"^\s*listen .*", conf, re.M), [f"        listen unix:{defaults['podcast_feed_web_socket']};"])
+        log_format = conf[conf.index("log_format"):conf.index("server {")]
+        for private in ("referer", "$host", "$http_host", "$request_uri", '"$request"'):
+            self.assertNotIn(private, log_format)
+        self.assertIn("\nerror_log stderr emerg;\n", conf)
+        self.assertIn("\nthread_pool default threads=4;", conf)
+        self.assertNotRegex(conf, r"(?m)^\s*(return|if) ")
+        for line in ("User=podweb", "Group=podfeed", "RuntimeDirectoryMode=0750", "PrivateNetwork=yes", "CapabilityBoundingSet=",
+                     "RestrictAddressFamilies=AF_UNIX", "ProtectSystem=strict", "NoNewPrivileges=yes"):
+            self.assertIn(line, unit)
+        for early in ("Nginx config", "Nginx systemd hardening drop-in"):
+            self.assertLess(names.index(early), names.index("Nginx package installed"))
+        self.assertLess(names.index("Nginx answers on its socket before Funnel points at it"),
+                        names.index("Expose nginx under secret token path via Funnel"))
 
     def test_no_telemetry_or_backup_expected_from_ct_125(self):
         hosts = self.inventory["containers"]["hosts"]

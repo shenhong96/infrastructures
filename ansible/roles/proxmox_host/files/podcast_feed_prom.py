@@ -22,8 +22,8 @@ VMID = "125"
 MAX_OUTPUT = 256 * 1024  # bytes of one command's output held in memory; the guest writes it
 
 
-def run_pct(args: list[str], timeout: int = 15) -> tuple[int, str]:
-    """Run a command in the guest. Its output is untrusted: past MAX_OUTPUT the read stops and fails.
+def run_pct(args: list[str], timeout: int = 15, limit: int = MAX_OUTPUT) -> tuple[int, str]:
+    """Run a command in the guest. Its output is untrusted: past `limit` bytes the read stops and fails.
 
     Killing pct leaves the command running in the guest, so the inner timeout ends it there.
     """
@@ -41,7 +41,7 @@ def run_pct(args: list[str], timeout: int = 15) -> tuple[int, str]:
     out = bytearray()
     with proc:
         try:
-            while len(out) <= MAX_OUTPUT:
+            while len(out) <= limit:
                 left = deadline - time.monotonic()
                 if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
                     break
@@ -106,8 +106,8 @@ def funnel_serving(raw_json: str) -> bool:
 def check_up() -> int:
     if not feed_published(FEED_DIR):
         return 0
-    rc, out = run_pct(["systemctl", "is-active", "tailscaled"])
-    if rc != 0 or out.strip() != "active":
+    rc, out = run_pct(["systemctl", "is-active", "tailscaled", "nginx"])
+    if rc != 0 or out.split() != ["active", "active"]:
         return 0
     rc, out = run_pct(["tailscale", "status", "--json", "--peers=false"])
     if rc != 0 or not node_online(out):
@@ -116,12 +116,7 @@ def check_up() -> int:
     return int(rc == 0 and funnel_serving(out))
 
 
-def write_metric(dest: Path, value: int) -> None:
-    content = (
-        "# HELP homelab_podcast_feed_up 1 when a book feed is published, CT 125 is online on the tailnet and Funnel is configured.\n"
-        "# TYPE homelab_podcast_feed_up gauge\n"
-        f"homelab_podcast_feed_up {value}\n"
-    )
+def write_prom(dest: Path, content: str) -> None:
     tmp = dest.with_suffix(".prom.tmp")
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
@@ -138,7 +133,11 @@ def write_metric(dest: Path, value: int) -> None:
 
 
 def main() -> int:
-    write_metric(OUT, check_up())
+    write_prom(OUT, (
+        "# HELP homelab_podcast_feed_up 1 when a book feed is published, nginx runs in CT 125, it is online on the tailnet and Funnel is configured.\n"
+        "# TYPE homelab_podcast_feed_up gauge\n"
+        f"homelab_podcast_feed_up {check_up()}\n"
+    ))
     return 0
 
 

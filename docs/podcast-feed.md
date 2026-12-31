@@ -11,13 +11,15 @@ Audiobookshelf on CT 111 remains private on the tailnet.
 
 | Layer | Control |
 |---|---|
-| **No app server** | Tailscale's built-in static file server only (`tailscale funnel --bg --set-path=/<32-hex-token> /srv/feed`). No web app, no runtime, no upload (`POST`) handler. |
+| **Static files only** | Funnel passes requests under the secret path to Debian's nginx, which serves only names like `b001-<24-hex>.m4a`. `GET` and `HEAD` only, no listing, no symlinks, no web app. |
+| **nginx reachable only through Funnel** | It listens on a Unix socket in a `0750` folder that only `tailscaled`'s group can enter, never on a TCP port: in userspace mode `tailscaled` forwards tailnet peers to `127.0.0.1:<same port>`, past the secret path. It runs as `podweb`, without capabilities or a network, and can't see `tailscaled`'s socket or state. |
+| **Tailnet access to the node** | The policy's general rule lets the owner's tailnet devices reach every port on it, `127.0.0.1` listeners included. So nothing in CT 125 may listen on TCP: only Funnel's 443, behind the secret path. |
 | **Read-only subset of storage** | Selected files are hardlinked into `/mnt/storage/podcast-feed/` on the Proxmox host (zero extra disk space, no symlinks, no dotfiles) and bind-mounted `ro=1` at `/srv/feed`. |
 | **Minimal unprivileged LXC** | Debian 13 (`trixie`), `unprivileged: 1`, 256 MB RAM, `openssh-server`/`postfix`/`cron` purged, `container_connection: pct`. |
 | **Unprivileged userspace Tailscale** | `tailscaled` runs as dedicated non-root user `podfeed` with `--tun=userspace-networking`, `ProtectSystem=strict`, `CapabilityBoundingSet=`, `NoNewPrivileges=yes`, and daily `unattended-upgrades` including `origin=Tailscale,codename=trixie` (`--force-confold` keeps `/etc/default/tailscaled`). |
 | **Tailnet ACL isolation** | Node must carry **only** `tag:public-feed` (enforced by Ansible before enabling Funnel), `--accept-routes=false`, `--accept-dns=false`, `--ssh=false`. Tailnet policy denies `tag:public-feed` access to all peers and LAN subnet routes (`192.168.9.0/24`). |
 | **Proxmox LXC firewall (`125.fw`)** | `policy_in: DROP`, `policy_out: DROP`, `macfilter: 1`, `ipfilter: 1` (`192.168.9.247`), `dhcp: 0`, `ndp: 0`, `radv: 0`. Drops all non-public IPv4 and all IPv6 (`::/0`) before permitting outbound public UDP and TCP `53,80,443`. Uses public DNS (`1.1.1.1`, `1.0.0.1`). Ansible refuses to enable Funnel unless `pve-firewall` is `enabled/running` and CT 125's options enforce default-drop + `ipfilter`, `net0` has `firewall=1`, and the live `125.fw` matches the repo. |
-| **Health monitoring** | Host timer `podcast-feed-health.timer` (every 5 min) runs `/usr/local/bin/podcast_feed_prom.py` to check that at least one book feed is published, `tailscaled` is running and online, and Funnel is configured, without exposing the token. It exports `homelab_podcast_feed_up`; `PodcastFeedDown` fires when that is 0 or missing, or not refreshed for 30 minutes. It stays 0 until the first book is published. |
+| **Health monitoring** | Host timer `podcast-feed-health.timer` (every 5 min) runs `/usr/local/bin/podcast_feed_prom.py` to check that at least one book feed is published, `nginx` and `tailscaled` are running, the node is online, and Funnel is configured, without exposing the token. It exports `homelab_podcast_feed_up`; `PodcastFeedDown` fires after 15 minutes of 0 or no metric, or about 45 minutes after the last refresh. It stays 0 until the first book is published. |
 | **No secrets in git** | The 128-bit Funnel path token lives only in `/etc/podcast-feed/token` (`0600`) inside CT 125 and `/etc/podcast-feed/manifest.toml` (`0600`) on Proxmox. Back up the token and `feed.secret` in OpenBao or a password manager so a rebuild keeps the same URLs. |
 
 > **Note on `lan_guard`:** As with CTs 123 and 124, do **not** enroll CT 125 in `lan_guard.py`—it
@@ -27,6 +29,36 @@ Audiobookshelf on CT 111 remains private on the tailnet.
 > its ARP. `tailscaled` runs without capabilities, but an attacker who becomes root inside CT 125
 > could forge ARP on `vmbr0` and disrupt or intercept LAN traffic. Closing this needs `ebtables: 1`,
 > which affects every guest, so it is a separate change.
+
+## Who Is Listening
+
+nginx logs each request that carries the secret path: time, client address, app, file, bytes and range. It skips
+malformed requests and those over the rate limit. Requests without the secret path end in `tailscaled` and leave no trace. The log never holds the secret path, and leaves out `Referer`, which could.
+
+Every 5 minutes `podcast-feed-log.timer` on Proxmox runs `/usr/local/bin/podcast_feed_log.py pull`. It moves the log
+out of CT 125, so a break-in there finds a few minutes of history, and keeps 30 days in `/var/lib/podcast-feed`
+(root only). Country and network come from an offline copy of [iptoasn.com](https://iptoasn.com)'s table, refreshed
+weekly, so no address leaves the house. It sends two kinds of Telegram message:
+
+- **A summary every Sunday from 18:00:** books, apps, devices, countries and networks. Print it any time with
+  `ssh proxmox podcast_feed_log.py digest`.
+- **Alerts, from two weeks after the first run:** a new country, an app other than Apple Podcasts, more than 40
+  different audio files within an hour, or more than 5 different missing files within 10 minutes. Countries seen in
+  the first two weeks count as normal. Apart from a new country, each kind is sent at most once a day.
+
+This shows downloads, not listening, and gives suspicion, not proof. Someone else with Apple Podcasts in the same
+country raises no alert: look for an unknown network or device in the summary. A Watch, HomePod or Mac on the
+listener's Apple account looks like another device too, and mobile data like another network.
+
+Messages need a bot in `/etc/podcast-feed/telegram.json` on Proxmox (`0600`, not in git):
+
+```json
+{"token": "<bot token>", "chat_id": 123456789}
+```
+
+Until it exists, messages wait. `PodcastLogStale` fires when a message can't be sent or the log isn't read.
+
+If it wasn't the listener, change the token ([Rotating a Leaked Token](#rotating-a-leaked-token)).
 
 ## Step 1: Lock Down the Tailscale Policy & Enable HTTPS First
 
@@ -93,7 +125,7 @@ ansible-playbook site.yml --tags lxc --limit podcast_feed
 ansible-playbook site.yml --tags podcast_feed
 ```
 
-The first `--tags podcast_feed` run installs Tailscale and `unattended-upgrades`, creates the `podfeed` user, generates the 128-bit token at `/etc/podcast-feed/token`, and stops at the manual Tailscale join step.
+The first `--tags podcast_feed` run installs Tailscale, nginx and `unattended-upgrades`, creates the `podfeed` and `podweb` users, generates the 128-bit token at `/etc/podcast-feed/token`, and stops at the manual Tailscale join step.
 
 Join CT 125 to the tailnet from the Proxmox host:
 
@@ -187,6 +219,7 @@ curl -s -r 0-99 -o /dev/null -w '%{http_code}\n' "$BASE/$FIRST"   # 206 (Range s
 curl -s "$BASE/" | wc -c                                          # 0 (empty index.html, no listing)
 curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/"         # 404
 curl -s -o /dev/null -w '%{http_code}\n' --path-as-is "$BASE/../etc/passwd" # 404
+curl -s -o /dev/null -H 'X-Forwarded-For: 192.0.2.1' "$BASE/$FEED"  # logged with your own address, not 192.0.2.1
 ```
 
 Run from **inside CT 125** (all must fail / be denied; replace `100.64.0.1` with a real tailnet peer IP):

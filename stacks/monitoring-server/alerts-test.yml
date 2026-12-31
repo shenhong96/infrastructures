@@ -847,6 +847,36 @@ tests:
         exp_alerts:
           - exp_labels: {file: /host/var/lib/node_exporter/textfile/podcast-feed.prom, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: podcast-feed}
             exp_annotations: {summary: "CT 125 podcast feed is down, unpublished, or its health check is stale"}
+  - name: podcast feed messages that can't be sent alert after fifteen minutes
+    interval: 1m
+    input_series:
+      - series: 'homelab_podcast_log_unsent{host="proxmox"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: PodcastLogStale
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: PodcastLogStale
+        exp_alerts:
+          - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: podcast-feed}
+            exp_annotations: {summary: "Nobody is watching who uses the podcast feed: its log isn't read, or Telegram messages don't go out"}
+  - name: a podcast log that nobody reads any more alerts
+    interval: 1m
+    input_series:
+      - series: 'homelab_podcast_log_unsent{host="proxmox"}'
+        values: '0x60'
+      - series: 'node_textfile_mtime_seconds{file="/host/var/lib/node_exporter/textfile/podcast-log.prom",host="proxmox"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: PodcastLogStale
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: PodcastLogStale
+        exp_alerts:
+          - exp_labels: {file: /host/var/lib/node_exporter/textfile/podcast-log.prom, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: podcast-feed}
+            exp_annotations: {summary: "Nobody is watching who uses the podcast feed: its log isn't read, or Telegram messages don't go out"}
   - name: a komodo-exporter that can't be scraped or can't read Core alerts after fifteen minutes
     interval: 1m
     input_series:
