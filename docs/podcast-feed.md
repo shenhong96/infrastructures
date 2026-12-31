@@ -13,7 +13,7 @@ Audiobookshelf on CT 111 remains private on the tailnet.
 |---|---|
 | **Static files only** | Funnel passes requests under the secret path to Debian's nginx, which serves only names like `b001-<24-hex>.m4a`. `GET` and `HEAD` only, no listing, no symlinks, no web app. |
 | **nginx reachable only through Funnel** | It listens on a Unix socket in a `0750` folder that only `tailscaled`'s group can enter, never on a TCP port: in userspace mode `tailscaled` forwards tailnet peers to `127.0.0.1:<same port>`, past the secret path. It runs as `podweb`, without capabilities or a network, and can't see `tailscaled`'s socket or state. |
-| **Tailnet access to the node** | Only TCP 443, and only from devices that need the feed (Step 1). |
+| **Tailnet access to the node** | The policy's general rule lets the owner's tailnet devices reach every port on it, `127.0.0.1` listeners included. So nothing in CT 125 may listen on TCP: only Funnel's 443, behind the secret path. |
 | **Read-only subset of storage** | Selected files are hardlinked into `/mnt/storage/podcast-feed/` on the Proxmox host (zero extra disk space, no symlinks, no dotfiles) and bind-mounted `ro=1` at `/srv/feed`. |
 | **Minimal unprivileged LXC** | Debian 13 (`trixie`), `unprivileged: 1`, 256 MB RAM, `openssh-server`/`postfix`/`cron` purged, `container_connection: pct`. |
 | **Unprivileged userspace Tailscale** | `tailscaled` runs as dedicated non-root user `podfeed` with `--tun=userspace-networking`, `ProtectSystem=strict`, `CapabilityBoundingSet=`, `NoNewPrivileges=yes`, and daily `unattended-upgrades` including `origin=Tailscale,codename=trixie` (`--force-confold` keeps `/etc/default/tailscaled`). |
@@ -79,9 +79,6 @@ Edit the live tailnet policy via `tailscale/tailnet.py` (see [tailscale/README.m
 2. Update `~/policy.hujson`:
    - Add `tag:public-feed` to `tagOwners` (owned by `autogroup:admin`).
    - Replace any `"src": ["*"]` access rule with `"src": ["autogroup:member"]` (plus explicit rules for any other tagged nodes that legitimately need access). Do **not** grant `tag:public-feed` any outbound `acls` or `grants`.
-   - Let tailnet devices reach `tag:public-feed` on `tcp:443` only, from devices that need the feed, and keep it out of
-     every broader rule. Devices on the tailnet open the feed at its tailnet address, so without this rule they can't
-     play it. Funnel doesn't need a rule.
    - Restrict Funnel to `tag:public-feed` only under `nodeAttrs` (or `grants`):
      ```jsonc
      "nodeAttrs": [
