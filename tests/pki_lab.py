@@ -15,7 +15,7 @@ from test_pki import ROLE, render  # noqa: E402
 
 NET, SUBNET, CA, CLIENT = "pki-lab", "10.99.0.0/24", "10.99.0.2", "10.99.0.3"
 IMPOSTOR = "ca2.home.arpa"  # one of the CA's own names, resolving to the client: HTTP-01 passes
-NAMES = ["svc.home.arpa", "svc.lan.ahlooii.com", "hermes.client.home.arpa", "client.home.arpa", "mtls.home.arpa",
+NAMES = ["svc.home.arpa", "svc.lan.ahlooii.com", "hermes.client.home.arpa", "oracle-logs.client.home.arpa", "client.home.arpa", "mtls.home.arpa",
          "gateway.mtls.home.arpa", "a.b.home.arpa", "github.com", IMPOSTOR]
 
 SCRIPT = r"""
@@ -30,7 +30,7 @@ jwk() { rm -f c.crt; key=$1; name=$2; shift 2
 
 for n in svc.home.arpa svc.lan.ahlooii.com; do say "ACME $n" "TLS Web Server Authentication DNS:$n" "$(acme $n)"; done
 say "ACME address" "TLS Web Server Authentication IP Address:$CLIENT" "$(acme $CLIENT)"
-for n in github.com a.b.home.arpa client.home.arpa hermes.client.home.arpa mtls.home.arpa gateway.mtls.home.arpa \
+for n in github.com a.b.home.arpa client.home.arpa hermes.client.home.arpa oracle-logs.client.home.arpa mtls.home.arpa gateway.mtls.home.arpa \
          GATEWAY.mtls.home.arpa gateway.mtls.home.arpa. 'gateway。mtls.home.arpa' 'ｇateway.mtls.home.arpa' $IMPOSTOR '*.home.arpa' '*.mtls.home.arpa'; do say "ACME refused $n" "" "$(acme "$n")"; done
 
 H="TLS Web Client Authentication DNS:hermes.client.home.arpa"
@@ -39,6 +39,9 @@ say "hermes key, own name" "$H" "$(jwk hermes hermes.client.home.arpa)"
 say "hermes key asks for gateway, gets only its own" "$H" "$(jwk hermes gateway.mtls.home.arpa)"
 say "hermes key asks for an extra name" "$H" "$(jwk hermes hermes.client.home.arpa --san hermes.client.home.arpa --san svc.home.arpa)"
 step ca renew -f $R c.crt c.key >/dev/null 2>&1; say "hermes renews" "0 $H" "$? $(got)"
+L="TLS Web Client Authentication DNS:oracle-logs.client.home.arpa"
+say "oracle-logs key, own name" "$L" "$(jwk oracle-logs oracle-logs.client.home.arpa)"
+for n in hermes.client.home.arpa gateway.mtls.home.arpa; do say "oracle-logs key asks for $n, gets only its own" "$L" "$(jwk oracle-logs $n)"; done
 say "gateway key asks for hermes, gets only its own" "$G" "$(jwk gateway hermes.client.home.arpa)"
 step ca renew -f $R c.crt c.key >/dev/null 2>&1; say "gateway renews" "0 $G" "$? $(got)"
 say "no private key published" 0 "$(curl -s --cacert /lab/root.crt https://$CA:9000/provisioners | grep -c encryptedKey)"
@@ -60,14 +63,14 @@ def main():
         (lab / "test.sh").write_text(SCRIPT)
         run = ["run", "--rm", "-u", "0", "-v", f"{lab}:/lab", "-w", "/lab", "--entrypoint", "sh"]
         docker(*run, image, "-ec", """
-            for n in hermes gateway; do step crypto jwk create $n.pub.json $n.key.json --kty EC --crv P-256 --use sig --no-password --insecure; done
+            for n in hermes oracle-logs gateway; do step crypto jwk create $n.pub.json $n.key.json --kty EC --crv P-256 --use sig --no-password --insecure; done
             step certificate create Root root.crt root.key --profile root-ca --no-password --insecure""", capture_output=True)
 
         def identity(name, zone):
             return [{"name": name, "names": [f"{name}.{zone}"], "key": json.loads((lab / f"{name}.pub.json").read_text())}]
 
         v = {**defaults, "pki_ip": CA, "pki_dns_names": [CA, "pki.home.arpa", IMPOSTOR], "pki_permitted_ip_ranges": [SUBNET],
-             "pki_client_provisioners": identity("hermes", defaults["pki_client_domain"]),
+             "pki_client_provisioners": identity("hermes", defaults["pki_client_domain"]) + identity("oracle-logs", defaults["pki_client_domain"]),
              "pki_server_provisioners": identity("gateway", defaults["pki_server_domain"])}
         ca = json.loads(render(ROLE / "templates/ca.json.j2", **v).replace("/etc/step-ca/templates", "/lab"))
         del ca["kms"]
