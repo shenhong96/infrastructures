@@ -44,12 +44,7 @@
     update_cache: true
   when: (podcast_feed_ts_keyring is changed or podcast_feed_ts_source is changed) and not ansible_check_mode
 
-- name: Tailscale package installed
-  ansible.builtin.apt:
-    name: tailscale
-    state: present
-    install_recommends: false
-
+# Before the package: its first start must already be non-root, hardened and in userspace mode.
 - name: Unattended-upgrades includes Tailscale repo
   ansible.builtin.copy:
     src: 51unattended-upgrades-tailscale
@@ -57,24 +52,6 @@
     owner: root
     group: root
     mode: "0644"
-
-- name: Daily unattended upgrades enabled
-  ansible.builtin.copy:
-    src: 20auto-upgrades
-    dest: /etc/apt/apt.conf.d/20auto-upgrades
-    owner: root
-    group: root
-    mode: "0644"
-
-- name: Apt daily upgrade timers enabled
-  ansible.builtin.systemd_service:
-    name: "{{ item }}"
-    enabled: true
-    state: started
-  loop:
-    - apt-daily.timer
-    - apt-daily-upgrade.timer
-  when: not ansible_check_mode
 
 # Unprivileged service user so a compromised tailscaled cannot regain capabilities via systemd-run.
 - name: Dedicated unprivileged user for tailscaled
@@ -110,6 +87,30 @@
     mode: "0644"
   register: podcast_feed_ts_dropin
   notify: Restart tailscaled
+
+- name: Tailscale package installed
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    install_recommends: false
+
+- name: Daily unattended upgrades enabled
+  ansible.builtin.copy:
+    src: 20auto-upgrades
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apt daily upgrade timers enabled
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer
+  when: not ansible_check_mode
 
 - name: Apply tailscaled config changes before querying state
   ansible.builtin.meta: flush_handlers
@@ -309,12 +310,12 @@
   vars:
     podcast_feed_token: "{{ podcast_feed_token_raw.content | b64decode | trim }}"
     podcast_feed_funnel_live: "{{ podcast_feed_funnel_raw.stdout | default('{}', true) | from_json }}"
-    podcast_feed_handlers: "{{ podcast_feed_funnel_live.Web | default({}) | dict2items | map(attribute='value.Handlers') | list }}"
-    podcast_feed_allowed: "{{ podcast_feed_funnel_live.AllowFunnel | default({}) | dict2items | map(attribute='value') | list }}"
+    podcast_feed_handlers: "{{ podcast_feed_funnel_live.Web | default({}, true) | dict2items | map(attribute='value.Handlers') | list }}"
+    podcast_feed_allowed: "{{ podcast_feed_funnel_live.AllowFunnel | default({}, true) | dict2items | map(attribute='value') | list }}"
   register: podcast_feed_funnel_raw
   check_mode: false
   changed_when: >-
-    (podcast_feed_funnel_live.TCP | default({})) != {'443': {'HTTPS': true}}
+    (podcast_feed_funnel_live.TCP | default({}, true)) != {'443': {'HTTPS': true}}
     or podcast_feed_handlers != [{'/' ~ podcast_feed_token ~ '/': {'Path': podcast_feed_dir}}]
     or podcast_feed_allowed != [true]
   when: podcast_feed_token_stat.stat.exists

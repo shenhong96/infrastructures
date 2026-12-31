@@ -21,11 +21,18 @@ MAX_OUTPUT = 256 * 1024  # bytes of one command's output held in memory; the gue
 
 
 def run_pct(args: list[str], timeout: int = 15) -> tuple[int, str]:
-    """Run a command in the guest. Its output is untrusted: past MAX_OUTPUT the read stops and fails."""
+    """Run a command in the guest. Its output is untrusted: past MAX_OUTPUT the read stops and fails.
+
+    Killing pct leaves the command running in the guest, so the inner timeout ends it there.
+    """
     deadline = time.monotonic() + timeout
     try:
         proc = subprocess.Popen(
-            ["pct", "exec", VMID, "--", *args], bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            ["pct", "exec", VMID, "--", "timeout", "-k", "2", "10", *args],
+            bufsize=0,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
     except OSError:
         return 1, ""
@@ -74,13 +81,11 @@ def funnel_serving(raw_json: str) -> bool:
     data = parse_object(raw_json)
     allowed = data.get("AllowFunnel")
     web = data.get("Web")
-    if not isinstance(allowed, dict) or not any(v is True for v in allowed.values()):
-        return False
-    if not isinstance(web, dict):
+    if not isinstance(allowed, dict) or not isinstance(web, dict):
         return False
     return any(
-        isinstance(site, dict) and isinstance(site.get("Handlers"), dict) and len(site["Handlers"]) > 0
-        for site in web.values()
+        allowed.get(host) is True and isinstance(site, dict) and isinstance(site.get("Handlers"), dict) and site["Handlers"]
+        for host, site in web.items()
     )
 
 

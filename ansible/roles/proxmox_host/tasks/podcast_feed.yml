@@ -2,6 +2,7 @@
 # unfiltered and the bind-mount start guard sees a non-empty /mnt/storage/podcast-feed.
 - name: MergerFS pool is mounted before touching /mnt/storage/podcast-feed
   ansible.builtin.command: mountpoint -q /mnt/storage
+  check_mode: false
   changed_when: false
 
 - name: Podcast feed folder on the storage pool

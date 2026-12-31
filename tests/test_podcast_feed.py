@@ -255,6 +255,34 @@ class PodcastFeedSyncTests(unittest.TestCase):
         res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
         self.assertEqual(res["episodes"], 1004)
         self.assertEqual(res["warnings"], [])
+        with mock.patch.object(SYNC, "APPLE_EPISODE_LIMIT", 1003):
+            res = SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual(len(res["warnings"]), 1)
+        self.assertIn("latest 1003", res["warnings"][0])
+
+    def test_failed_feed_write_keeps_the_files_the_live_feed_points_at(self):
+        for name in ("a.mp3", "b.mp3"):
+            self.write_file(self.books / "book" / name, name.encode())
+        self.write_manifest(
+            f"""
+            [feed]
+            title = "Feed"
+            base_url = "{TEST_BASE_URL}"
+            [[books]]
+            id = 1
+            title = "Book"
+            source = "book"
+            published = "2026-12-28"
+            """
+        )
+        SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        before = {p.name for p in self.feed.iterdir()}
+        (self.books / "book/b.mp3").unlink()
+        with mock.patch.object(SYNC, "atomic_write_public", side_effect=OSError(errno.ENOSPC, "full")):
+            with self.assertRaises(OSError):
+                SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)
+        self.assertEqual({p.name for p in self.feed.iterdir()}, before)
+        self.assertEqual(SYNC.sync(self.manifest, self.books, self.feed, now=FIXED_NOW)["pruned"], 1)
 
     def test_unicode_circled_digit_and_xml_control_chars_and_placeholder_url(self):
         # Circled digit ② and fullwidth １ next to ASCII digits must not crash natural_key;
@@ -539,6 +567,7 @@ class PodcastFeedHealthPromTests(unittest.TestCase):
         self.assertFalse(PROM.funnel_serving("{}"))
         self.assertFalse(PROM.funnel_serving(json.dumps({"AllowFunnel": {"x": False}, "Web": {"x": {"Handlers": {"/a/": {}}}}})))
         self.assertFalse(PROM.funnel_serving("not-json"))
+        self.assertFalse(PROM.funnel_serving(json.dumps({"AllowFunnel": {"x": True}, "Web": {"y": {"Handlers": {"/a/": {}}}}})))
 
         with tempfile.TemporaryDirectory() as td:
             dest = Path(td) / "podcast-feed.prom"
@@ -576,7 +605,7 @@ class PodcastFeedHealthPromTests(unittest.TestCase):
     def test_guest_output_is_capped_decoded_and_timed_out(self):
         with tempfile.TemporaryDirectory() as td:
             pct = Path(td) / "pct"
-            pct.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            pct.write_text('#!/bin/sh\n[ "$4 $5 $6 $7" = "timeout -k 2 10" ] || exit 97\nshift 7\nexec "$@"\n')
             pct.chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": f"{td}:{os.environ['PATH']}"}):
                 self.assertEqual(PROM.run_pct(["echo", "active"]), (0, "active\n"))
@@ -668,6 +697,14 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         dropin = (ROLE / "files/tailscaled-hardening.conf").read_text()
         unattended = (ROLE / "files/51unattended-upgrades-tailscale").read_text()
 
+        names = [t.get("name") for t in tasks]
+        for early in (
+            "Unattended-upgrades includes Tailscale repo",
+            "Dedicated unprivileged user for tailscaled",
+            "Tailscaled runs in userspace-networking mode",
+            "Tailscaled systemd hardening drop-in",
+        ):
+            self.assertLess(names.index(early), names.index("Tailscale package installed"))
         self.assertIn("media-types", defaults["podcast_feed_packages"])
         self.assertIn("openssh-server", text)
         self.assertIn("--tun=userspace-networking", (ROLE / "files/tailscaled.default").read_text())

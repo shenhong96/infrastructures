@@ -23,6 +23,11 @@ Audiobookshelf on CT 111 remains private on the tailnet.
 > **Note on `lan_guard`:** As with CTs 123 and 124, do **not** enroll CT 125 in `lan_guard.py`—it
 > would replace the strict `125.fw` rules.
 
+> **Known limit: ARP.** `cluster.fw` has `ebtables: 0`, so Proxmox filters CT 125's IP traffic but not
+> its ARP. `tailscaled` runs without capabilities, but an attacker who becomes root inside CT 125
+> could forge ARP on `vmbr0` and disrupt or intercept LAN traffic. Closing this needs `ebtables: 1`,
+> which affects every guest, so it is a separate change.
+
 ## Step 1: Lock Down the Tailscale Policy & Enable HTTPS First
 
 > **Prerequisites:** Enable **MagicDNS** and **HTTPS Certificates** in your tailnet settings

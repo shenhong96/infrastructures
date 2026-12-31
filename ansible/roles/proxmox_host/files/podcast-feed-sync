@@ -25,6 +25,7 @@ import errno
 import hashlib
 import os
 import re
+import secrets
 import stat
 import sys
 import tomllib
@@ -53,7 +54,7 @@ COVER_TYPES: dict[str, str] = {
 }
 
 BASE_URL_RE = re.compile(r"^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?/[0-9a-f]{32}$")
-MANAGED_LINK_RE = re.compile(r"^b\d{3}-[0-9a-f]{12}\.(mp3|m4a)$")
+MANAGED_LINK_RE = re.compile(r"^b[0-9]{3}-[0-9a-f]{12}\.(mp3|m4a)$")
 TEMP_LINK_RE = re.compile(r"^link-[0-9a-f]{12}\.tmp$")
 ALLOWED_STATIC_NAMES = frozenset({"feed.xml", "index.html", "cover.jpg", "cover.png"})
 STALE_TMP_NAMES = frozenset({"feed.xml.tmp", "index.html.tmp"})
@@ -299,14 +300,8 @@ def ensure_hardlink_at(
     if dry_run:
         return action
 
-    tmp_hash = hashlib.sha256(dst.name.encode("utf-8")).hexdigest()[:12]
-    tmp_dst = dst.with_name(f"link-{tmp_hash}.tmp")
-    if tmp_dst.exists() or tmp_dst.is_symlink():
-        tmp_st = os.lstat(tmp_dst)
-        if not stat.S_ISREG(tmp_st.st_mode):
-            raise SyncError(f"refusing to remove non-regular temp path: {tmp_dst}")
-        tmp_dst.unlink()
-
+    # Random name: this folder is public, and the link is not verified until after it exists.
+    tmp_dst = dst.with_name(f"link-{secrets.token_hex(6)}.tmp")
     with open_parent_dirfd(books_root, rel_parts) as (parent_fd, leaf):
         try:
             os.link(leaf, tmp_dst, src_dir_fd=parent_fd, follow_symlinks=False)
@@ -588,11 +583,13 @@ def sync(
         stats["pruned"] += 1
 
     cover_filename: str | None = None
+    cover_changed = False
     if cover_plan:
         cover_parts, cover_dev_ino, cover_filename = cover_plan
         if fix_perms and not dry_run:
             fix_world_readable_at(books_root, cover_parts, cover_dev_ino)
-        ensure_hardlink_at(books_root, cover_parts, cover_dev_ino, feed_dir / cover_filename, dry_run=dry_run)
+        cover_res = ensure_hardlink_at(books_root, cover_parts, cover_dev_ino, feed_dir / cover_filename, dry_run=dry_run)
+        cover_changed = cover_res != "unchanged"
 
     for ep in planned_episodes:
         if fix_perms and not dry_run:
@@ -605,6 +602,12 @@ def sync(
             f"feed has {len(planned_episodes)} episodes; Apple Podcasts only displays the latest {APPLE_EPISODE_LIMIT}"
         )
 
+    planned_episodes.sort(key=lambda e: (e["pub_date"], e["book_id"], e["episode_num"]), reverse=True)
+    rss_bytes = build_rss(feed_cfg, planned_episodes, cover_filename)
+
+    stats["feed_changed"] = atomic_write_public(feed_dir / "feed.xml", rss_bytes, dry_run=dry_run)
+    stats["index_changed"] = atomic_write_public(feed_dir / "index.html", b"", dry_run=dry_run)
+    # Prune last, so a failed write never leaves the live feed.xml pointing at deleted files.
     for entry in sorted(feed_dir.iterdir()):
         if entry.name in ("feed.xml", "index.html", cover_filename):
             continue
@@ -613,13 +616,7 @@ def sync(
                 if not dry_run:
                     entry.unlink()
                 stats["pruned"] += 1
-
-    planned_episodes.sort(key=lambda e: (e["pub_date"], e["book_id"], e["episode_num"]), reverse=True)
-    rss_bytes = build_rss(feed_cfg, planned_episodes, cover_filename)
-
-    stats["feed_changed"] = atomic_write_public(feed_dir / "feed.xml", rss_bytes, dry_run=dry_run)
-    stats["index_changed"] = atomic_write_public(feed_dir / "index.html", b"", dry_run=dry_run)
-    if not dry_run and (stats["linked"] or stats["relinked"] or stats["pruned"]):
+    if not dry_run and (cover_changed or stats["linked"] or stats["relinked"] or stats["pruned"]):
         fsync_dir(feed_dir)
     stats["episodes"] = len(planned_episodes)
     return stats
