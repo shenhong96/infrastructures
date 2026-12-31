@@ -11,6 +11,7 @@ map $uri $log_uri {
     "~^/homepage/"             $uri;
     "~^/coverage/"             $uri;
     "~^/logs/v1/(units|lines|patterns)$" $uri;
+    "~^/loki/api/v1/push$"     $uri;
     "~^/diag/"                 "/diag/$diag_app/[path withheld]";
 }
 
@@ -27,6 +28,7 @@ map "$request_method:$uri" $method_ok {
     "POST:/coverage/refresh"  1;
     "POST:/coverage/grab"     1;
     "POST:/coverage/manual-import/request" 1;
+    "POST:/loki/api/v1/push"  1; # served on 9443 only
 }
 
 server {

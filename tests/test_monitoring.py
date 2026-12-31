@@ -133,11 +133,14 @@ class ReadOnlyProxy(unittest.TestCase):
     def conf(self):
         return "".join((HOST / "readonly-proxy" / f).read_text() for f in ("default.conf.template", "gateway.conf"))
 
-    def test_both_listeners_serve_the_same_file_and_nothing_else(self):
+    def test_both_listeners_serve_the_same_file_and_9443_the_log_push_too(self):
         servers = {}
         for name in ("default.conf.template", "mtls.conf"):
             text = (HOST / "readonly-proxy" / name).read_text()
             body = re.search(r"^server \{\n(.*?)^\}", text, re.M | re.S).group(1)
+            body, push = re.sub(r"^    location .*?^    \}\n", "", body, flags=re.M | re.S), re.findall(r"^    location .*?^    \}\n", body, re.M | re.S)
+            self.assertEqual([p.split("{")[0].strip() for p in push],
+                             ["location = /loki/api/v1/push"] if name == "mtls.conf" else [])
             servers[name] = [l.strip() for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
         shared = "include /etc/nginx/gateway/gateway.conf;"
         self.assertEqual(servers["default.conf.template"], ["listen 9091;", shared])
@@ -149,9 +152,13 @@ class ReadOnlyProxy(unittest.TestCase):
             self.assertIn(line, extra)
         self.assertTrue(all(l.startswith("ssl_") for l in extra[1:-2]), extra)
 
-    def test_only_hermes_is_let_in_on_9443(self):
-        block = re.search(r"map \$ssl_client_s_dn \$caller_ok \{(.*?)\n\}", (HOST / "readonly-proxy/mtls.conf").read_text(), re.S).group(1)
-        self.assertEqual(block.split(), ["default", "0;", r'"~^CN=hermes\.client\.home\.arpa\z"', "1;"])
+    def test_who_may_do_what_on_9443(self):
+        text = (HOST / "readonly-proxy/mtls.conf").read_text()
+        maps = {n: b.split() for n, b in re.findall(r"^map \S+ \$(\w+) \{(.*?)\n\}", text, re.M | re.S)}
+        self.assertEqual(maps, {
+            "caller": ["default", '"-";', r'"~^CN=hermes\.client\.home\.arpa\z"', "hermes;",
+                       r'"~^CN=oracle-logs\.client\.home\.arpa\z"', "oracle-logs;"],
+            "caller_ok": ["default", "0;", '"~^hermes:[A-Z]+:(?!/loki/)"', "1;", r'"~^oracle-logs:POST:/loki/api/v1/push\z"', "1;"]})
 
     def test_coverage_goes_over_mtls_and_checks_the_server(self):
         proxy = HOST / "readonly-proxy"
@@ -177,7 +184,8 @@ class ReadOnlyProxy(unittest.TestCase):
         allowed = re.findall(r'^\s*"([^"]+)"\s+1;', block, re.M)
         self.assertEqual(sorted(allowed), sorted(["~^GET:", "POST:/coverage/watch",
                                                   "POST:/coverage/unwatch", "POST:/coverage/refresh",
-                                                  "POST:/coverage/grab", "POST:/coverage/manual-import/request"]))
+                                                  "POST:/coverage/grab", "POST:/coverage/manual-import/request",
+                                                  "POST:/loki/api/v1/push"]))
         paths = re.findall(r"^\s*location\s+(?:[=~]\s+)?(\S+)", conf, re.M)
         self.assertEqual(sorted(paths), sorted(["/", "/api/v1/query", "/api/v1/query_range", "/api/v1/series",
                                                 "/api/v1/labels", "/api/v1/metadata",

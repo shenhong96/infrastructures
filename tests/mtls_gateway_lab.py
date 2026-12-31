@@ -34,7 +34,7 @@ class H(BaseHTTPRequestHandler):
     def address_string(self): return "-"
     def log_message(self, *a): pass
 class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
-for port in (9090, 3110, 7777):
+for port in (9090, 3100, 3110, 7777):
     threading.Thread(target=ThreadingHTTPServer(("", port), H).serve_forever).start()
 if os.path.exists("/wake/diag.sock"): os.unlink("/wake/diag.sock")
 u = U("/wake/diag.sock", H); os.chmod("/wake/diag.sock", 0o666); u.serve_forever()
@@ -288,6 +288,24 @@ def lab():
         say(f"right CA, {cn}", re.compile("^403 "), mtls(cert=f"wrong{i}"))
     ticket = "openssl s_client -connect 127.0.0.1:9443 -tls1_2 -cert /lab/hermes.crt -key /lab/hermes.key -reconnect </dev/null 2>/dev/null"
     say("no session is resumed", ["6", "0"], host(f"{ticket} > /tmp/s; grep -c ^New, /tmp/s; grep -c ^Reused, /tmp/s || true").stdout.split())
+
+    print("-- the log shipper only writes, and nobody else does")
+    push = "/loki/api/v1/push"
+    leaf("logs", "oracle-logs.client.home.arpa")
+    n = len(logged())
+    say("push, over the 4k of the other paths", f"200 upstream {push}", mtls(push, "-d", "x" * 5000, cert="logs"))
+    say("  leaves no line in the access log", n, len(logged()))
+    host("head -c 5000000 /dev/zero > /lab/big")
+    say("push of 5 MB", re.compile("^413 "), mtls(push, "--data-binary", "@/lab/big", cert="logs"))
+    for what, args in {"read the push path": (push,), "query metrics": ("/api/v1/query",), "read logs": ("/logs/v1/lines",),
+                       "read Loki": ("/loki/api/v1/query_range",), "delete from Loki": ("/loki/api/v1/delete", "-d", "x"),
+                       "below the push path": (push + "/x", "-d", "x"), "escape it": (push + "/%2e%2e/delete", "--path-as-is", "-d", "x"),
+                       "act on coverage": ("/coverage/grab", "-d", "x"), "reach diag": ("/diag/sonarr/x",)}.items():
+        say(f"shipper: {what}", re.compile("^403 "), mtls(*args, cert="logs"))
+    say("hermes pushes", re.compile("^403 "), mtls(push, "-d", "x"))
+    say("hermes pushes, other case", re.compile("^403 "), mtls(push.upper(), "-d", "x"))
+    say("no certificate pushes", re.compile("^400 "), mtls(push, "-d", "x", cert=None))
+    say("9091 pushes", re.compile("^403 "), plain(push, "-d", "x"))
 
     print("-- whom the client accepts")
     say("server under another name", re.compile("^curl 60 .*gateway.home.arpa"), curl("https://gateway.home.arpa:9443/", cert="hermes"))
