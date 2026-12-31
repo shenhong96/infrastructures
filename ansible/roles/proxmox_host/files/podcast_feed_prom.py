@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export CT 125 podcast feed health (tailscaled active + Funnel serving) for node-exporter.
+"""Export CT 125 podcast feed health (feed published, node online, Funnel configured) for node-exporter.
 
 Never writes the secret Funnel path token or hostname to disk.
 """
@@ -7,35 +7,71 @@ from __future__ import annotations
 
 import json
 import os
+import select
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 OUT = Path("/var/lib/node_exporter/textfile/podcast-feed.prom")
+FEED = Path("/mnt/storage/podcast-feed/feed.xml")
 VMID = "125"
+MAX_OUTPUT = 256 * 1024  # bytes of one command's output held in memory; the guest writes it
 
 
 def run_pct(args: list[str], timeout: int = 15) -> tuple[int, str]:
+    """Run a command in the guest. Its output is untrusted: past MAX_OUTPUT the read stops and fails."""
+    deadline = time.monotonic() + timeout
     try:
-        proc = subprocess.run(
-            ["pct", "exec", VMID, "--", *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+        proc = subprocess.Popen(
+            ["pct", "exec", VMID, "--", *args], bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
-        return proc.returncode, proc.stdout
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return 1, ""
+    out = bytearray()
+    with proc:
+        try:
+            while len(out) <= MAX_OUTPUT:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                    break
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    proc.wait(max(0, deadline - time.monotonic()))
+                    return proc.returncode, out.decode(errors="replace")
+                out += chunk
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            proc.kill()
+    return 1, ""
+
+
+def parse_object(raw_json: str) -> dict:
+    try:
+        data = json.loads(raw_json)
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def node_online(raw_json: str) -> bool:
+    data = parse_object(raw_json)
+    node = data.get("Self")
+    return data.get("BackendState") == "Running" and isinstance(node, dict) and node.get("Online") is True
+
+
+def feed_published(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
 
 def funnel_serving(raw_json: str) -> bool:
-    try:
-        data = json.loads(raw_json or "{}")
-    except json.JSONDecodeError:
-        return False
-    if not isinstance(data, dict):
-        return False
+    data = parse_object(raw_json)
     allowed = data.get("AllowFunnel")
     web = data.get("Web")
     if not isinstance(allowed, dict) or not any(v is True for v in allowed.values()):
@@ -49,18 +85,21 @@ def funnel_serving(raw_json: str) -> bool:
 
 
 def check_up() -> int:
+    if not feed_published(FEED):
+        return 0
     rc, out = run_pct(["systemctl", "is-active", "tailscaled"])
     if rc != 0 or out.strip() != "active":
         return 0
-    rc, out = run_pct(["tailscale", "funnel", "status", "--json"])
-    if rc != 0:
+    rc, out = run_pct(["tailscale", "status", "--json", "--peers=false"])
+    if rc != 0 or not node_online(out):
         return 0
-    return 1 if funnel_serving(out) else 0
+    rc, out = run_pct(["tailscale", "funnel", "status", "--json"])
+    return int(rc == 0 and funnel_serving(out))
 
 
 def write_metric(dest: Path, value: int) -> None:
     content = (
-        "# HELP homelab_podcast_feed_up 1 when CT 125 tailscaled is active and Funnel is serving.\n"
+        "# HELP homelab_podcast_feed_up 1 when feed.xml is published, CT 125 is online on the tailnet and Funnel is configured.\n"
         "# TYPE homelab_podcast_feed_up gauge\n"
         f"homelab_podcast_feed_up {value}\n"
     )

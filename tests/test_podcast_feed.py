@@ -514,6 +514,21 @@ class PodcastFeedSyncTests(unittest.TestCase):
         self.assertGreaterEqual(res["pruned"], 1)
 
 
+class PodcastFeedOrderTests(unittest.TestCase):
+    def test_equal_natural_keys_sort_the_same_in_any_directory_order(self):
+        real = os.listdir
+        orders = []
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "book").mkdir()
+            for name in ("1.mp3", "01.mp3", "2.mp3"):
+                (Path(td) / "book" / name).write_bytes(b"x")
+            for reverse in (False, True):
+                with mock.patch.object(SYNC.os, "listdir", lambda p, r=reverse: sorted(real(p), reverse=r)):
+                    found, _ = SYNC.collect_audio_rel_parts(Path(td).resolve(), ("book",))
+                orders.append([parts[-1] for parts in found])
+        self.assertEqual(orders, [["01.mp3", "1.mp3", "2.mp3"]] * 2)
+
+
 class PodcastFeedHealthPromTests(unittest.TestCase):
     def test_funnel_serving_json_checks_without_exposing_token(self):
         good = json.dumps({
@@ -531,6 +546,49 @@ class PodcastFeedHealthPromTests(unittest.TestCase):
             body = dest.read_text()
             self.assertIn("homelab_podcast_feed_up 1\n", body)
             self.assertNotIn(TEST_SLUG, body)
+
+    def test_hostile_json_reads_as_down(self):
+        for raw in ("", "[]", "null", "[" * 100_000, "9" * 5000, "\ufffd"):
+            self.assertFalse(PROM.funnel_serving(raw))
+            self.assertFalse(PROM.node_online(raw))
+
+    def test_node_must_be_running_and_online(self):
+        self.assertTrue(PROM.node_online('{"BackendState": "Running", "Self": {"Online": true}}'))
+        for raw in (
+            '{"BackendState": "Stopped", "Self": {"Online": true}}',
+            '{"BackendState": "Running", "Self": {"Online": false}}',
+            '{"BackendState": "Running", "Self": null}',
+        ):
+            self.assertFalse(PROM.node_online(raw))
+
+    def test_feed_must_be_a_non_empty_regular_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            feed = Path(td) / "feed.xml"
+            self.assertFalse(PROM.feed_published(feed))
+            feed.touch()
+            self.assertFalse(PROM.feed_published(feed))
+            feed.write_text("<rss/>")
+            self.assertTrue(PROM.feed_published(feed))
+            link = Path(td) / "link.xml"
+            link.symlink_to(feed)
+            self.assertFalse(PROM.feed_published(link))
+
+    def test_guest_output_is_capped_decoded_and_timed_out(self):
+        with tempfile.TemporaryDirectory() as td:
+            pct = Path(td) / "pct"
+            pct.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            pct.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{td}:{os.environ['PATH']}"}):
+                self.assertEqual(PROM.run_pct(["echo", "active"]), (0, "active\n"))
+                self.assertEqual(PROM.run_pct(["printf", "\\377"]), (0, "\ufffd"))
+                self.assertEqual(PROM.run_pct(["false"])[0], 1)
+                self.assertEqual(PROM.run_pct(["yes"]), (1, ""))
+                self.assertEqual(PROM.run_pct(["sleep", "30"], timeout=1), (1, ""))
+
+    def test_health_unit_caps_memory(self):
+        unit = (HOST / "files/podcast-feed-health.service").read_text().splitlines()
+        self.assertIn("MemoryMax=256M", unit)
+        self.assertIn("MemorySwapMax=0", unit)
 
 
 @unittest.skipIf(yaml is None, "needs PyYAML and Jinja2")
@@ -633,6 +691,10 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         self.assertIn("install_recommends: false", text)
         self.assertIn("pve-firewall status", text)
         self.assertIn("firewall/options --output-format json", text)
+        gate_task = next(t for t in tasks if t["name"] == "Require active default-drop Proxmox firewall before exposing Funnel")
+        checks = " ".join(gate_task["ansible.builtin.assert"]["that"])
+        self.assertIn("'firewall=1' in", checks)
+        self.assertIn("proxmox_host/files/125.fw", checks)
         self.assertIn("podcast_feed_ts_tags == [podcast_feed_tag]", text)
         self.assertIn("podcast_feed_index_stat.stat.size == 0", text)
 

@@ -202,7 +202,7 @@ def collect_audio_rel_parts(books_root: Path, source_parts: tuple[str, ...]) -> 
 
         subdirs: list[str] = []
         files: list[str] = []
-        for name in sorted(names, key=natural_key):
+        for name in sorted(names, key=lambda n: (natural_key(n), n)):
             if name.startswith("."):
                 continue
             try:
@@ -238,7 +238,7 @@ def collect_audio_rel_parts(books_root: Path, source_parts: tuple[str, ...]) -> 
         os.close(root_fd)
 
     depth = len(source_parts)
-    collected.sort(key=lambda parts: [natural_key(p) for p in parts[depth:]])
+    collected.sort(key=lambda parts: [(natural_key(p), p) for p in parts[depth:]])
     if not collected:
         raise SyncError(f"no supported audio files ({', '.join(AUDIO_TYPES)}) found in {'/'.join(source_parts)}")
     return collected, False

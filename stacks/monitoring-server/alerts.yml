@@ -109,10 +109,12 @@ groups:
         labels: {severity: critical, tier: warn, host: proxmox, parent_host: proxmox, runbook: proxmox-guest}
         annotations: {summary: "An expected Proxmox guest is missing from the API"}
       - alert: PodcastFeedDown
-        expr: homelab_podcast_feed_up == 0 or absent(homelab_podcast_feed_up)
+        expr: |
+          homelab_podcast_feed_up == 0 or absent(homelab_podcast_feed_up) or
+          time() - node_textfile_mtime_seconds{file=~".*/podcast-feed.prom"} > 1800
         for: 15m
         labels: {severity: warning, tier: warn, host: proxmox, parent_host: proxmox, runbook: podcast-feed}
-        annotations: {summary: "CT 125 podcast feed tailscaled or Funnel is down"}
+        annotations: {summary: "CT 125 podcast feed is down, unpublished, or its health check is stale"}
       - alert: OpenBaoDown
         expr: |
           up{job="openbao"} == 0 or absent(up{job="openbao"}) or

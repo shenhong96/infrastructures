@@ -817,6 +817,36 @@ tests:
         exp_alerts:
           - exp_labels: {file: /host/var/lib/node_exporter/textfile/zfs-pool.prom, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: zfs}
             exp_annotations: {summary: "ZFS pool numbers are stale or missing"}
+  - name: a podcast feed that reads as down alerts after fifteen minutes
+    interval: 1m
+    input_series:
+      - series: 'homelab_podcast_feed_up{host="proxmox"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: PodcastFeedDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PodcastFeedDown
+        exp_alerts:
+          - exp_labels: {host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: podcast-feed}
+            exp_annotations: {summary: "CT 125 podcast feed is down, unpublished, or its health check is stale"}
+  - name: a healthy podcast feed metric that stops refreshing alerts
+    interval: 1m
+    input_series:
+      - series: 'homelab_podcast_feed_up{host="proxmox"}'
+        values: '1x60'
+      - series: 'node_textfile_mtime_seconds{file="/host/var/lib/node_exporter/textfile/podcast-feed.prom",host="proxmox"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: PodcastFeedDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: PodcastFeedDown
+        exp_alerts:
+          - exp_labels: {file: /host/var/lib/node_exporter/textfile/podcast-feed.prom, host: proxmox, severity: warning, tier: warn, parent_host: proxmox, runbook: podcast-feed}
+            exp_annotations: {summary: "CT 125 podcast feed is down, unpublished, or its health check is stale"}
   - name: a komodo-exporter that can't be scraped or can't read Core alerts after fifteen minutes
     interval: 1m
     input_series:
