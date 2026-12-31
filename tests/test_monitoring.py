@@ -141,6 +141,9 @@ class ReadOnlyProxy(unittest.TestCase):
             body, push = re.sub(r"^    location .*?^    \}\n", "", body, flags=re.M | re.S), re.findall(r"^    location .*?^    \}\n", body, re.M | re.S)
             self.assertEqual([p.split("{")[0].strip() for p in push],
                              ["location = /loki/api/v1/push"] if name == "mtls.conf" else [])
+            if push:
+                self.assertIn("proxy_pass http://192.168.9.162:3100/loki/api/v1/push;", push[0])
+                self.assertIn("limit_req zone=push", push[0])
             servers[name] = [l.strip() for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
         shared = "include /etc/nginx/gateway/gateway.conf;"
         self.assertEqual(servers["default.conf.template"], ["listen 9091;", shared])
@@ -158,7 +161,8 @@ class ReadOnlyProxy(unittest.TestCase):
         self.assertEqual(maps, {
             "caller": ["default", '"-";', r'"~^CN=hermes\.client\.home\.arpa\z"', "hermes;",
                        r'"~^CN=oracle-logs\.client\.home\.arpa\z"', "oracle-logs;"],
-            "caller_ok": ["default", "0;", '"~^hermes:[A-Z]+:(?!/loki/)"', "1;", r'"~^oracle-logs:POST:/loki/api/v1/push\z"', "1;"]})
+            "caller_ok": ["default", "0;", '"~^hermes:[A-Z]+:(?!/loki/)"', "1;", r'"~^oracle-logs:POST:/loki/api/v1/push\z"', "1;"],
+            "push_refused": ["default", "1;", "~^2", "0;"]})
 
     def test_coverage_goes_over_mtls_and_checks_the_server(self):
         proxy = HOST / "readonly-proxy"
@@ -202,6 +206,7 @@ class ReadOnlyProxy(unittest.TestCase):
         fmt = re.search(r"log_format json .*?;\n", conf, re.S).group(0)
         self.assertIn('"uri":"$log_uri"', fmt)
         self.assertIn('"port":"$server_port"', fmt)  # shows when nobody uses 9091 any more
+        self.assertIn('"client":"$ssl_client_s_dn"', fmt)  # Hermes and the log shipper share an address
         self.assertIn('"upstream_addr":"$upstream_addr"', fmt)  # and 8795
         self.assertIn('add_header X-Homelab-Log-Policy path-only-v1 always;', conf)
         self.assertNotRegex(fmt, r"\$(request_uri|uri|args|query_string|request)\b")
