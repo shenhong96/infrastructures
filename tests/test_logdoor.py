@@ -410,7 +410,7 @@ class Security(unittest.TestCase):
 
     def test_the_caller_chooses_only_the_window(self):
         self.tables("/logs/v1/security?since=1d&host=x&unit=y&query=z&limit=9")
-        self.assertEqual(len(self.sent), 1 + 2 * len(logdoor.SECURITY))
+        self.assertEqual(len(self.sent), 1 + len(logdoor.SECURITY))
         for q, base, timeout in self.sent:
             self.assertIn('host="oracle-arm"', q)
             self.assertNotRegex(q, r'"(x|y|z)"')
@@ -433,19 +433,17 @@ class Security(unittest.TestCase):
                     self.assertEqual(logdoor.checked(column, value), logdoor.ODD)
         self.assertEqual(logdoor.checked("src_ip", "1.2.3.4.5"), logdoor.ODD)
         for column, value in (("src_ip", "203.0.113.9"), ("src_ip", "-"), ("ts_user", "me@example.com"), ("country", "T1"), ("country", "-"),
-                              ("dst_port", ""), ("fw_action", "LIMIT BLOCK"), ("status", "404"), ("container", "scraper-mcp"), ("proto", "TCP")):
+                              ("dst_port", ""), ("fw_action", "LIMIT BLOCK"), ("status", "404"), ("container", "scraper-mcp"), ("proto", "TCP"), ("proto", "ICMPv6")):
             self.assertEqual(logdoor.checked(column, value), value)
 
     def test_odd_rows_are_added_up(self):
         def answer(q):
             if "Accepted" not in q:
                 return []
-            if q.startswith("count"):
-                return [{"metric": {}, "value": [0, "3"]}]
             return [{"metric": {"src_ip": "1.2.3.4", "user": u}, "value": [0, n]} for u, n in (("a b", "2"), ("c d", "3"), ("ubuntu", "1"))]
         self.answer = answer
         self.assertEqual(self.tables()["ssh_accepted"], {
-            "table": "ssh_accepted", "distinct": 3, "complete": True,
+            "table": "ssh_accepted", "distinct": 2, "complete": True,
             "rows": [{"src_ip": "1.2.3.4", "user": "[odd]", "lines": 5}, {"src_ip": "1.2.3.4", "user": "ubuntu", "lines": 1}]})
 
     def test_a_table_fails_alone(self):
@@ -454,13 +452,15 @@ class Security(unittest.TestCase):
                 raise TimeoutError
             if 'status=~' in q:
                 raise urllib.error.HTTPError("u", 400, "", {}, io.BytesIO(b"maximum number of series (20000) reached for a single query"))
-            return [{"metric": {}, "value": [0, "500"]}]
+            return [{"metric": {"src_ip": f"192.0.2.{i}", "user": f"u{i}", "dst_port": str(i), "status": str(100 + i)}, "value": [0, str(i)]} for i in range(200)]
         self.answer = answer
         tables = self.tables()
         self.assertEqual(tables["ssh_accepted"]["problem"], "no answer in time")
         self.assertIn("a flood", tables["web_refused"]["problem"])
         self.assertEqual({t for t in tables if "problem" in tables[t]}, {"ssh_accepted", "web_refused"})
-        self.assertFalse(any(t["complete"] for t in tables.values()))  # 500 different rows, 20 or 100 shown
+        self.assertFalse(any(t["complete"] for t in tables.values()))
+        attempts = tables["ssh_attempts"]
+        self.assertEqual((attempts["distinct"], len(attempts["rows"]), attempts["rows"][0]), (200, 20, {"src_ip": "192.0.2.199", "lines": 199}))
 
     def test_the_whole_reply_has_a_deadline(self):
         with mock.patch.object(logdoor, "REPLY_SECONDS", 0.3):

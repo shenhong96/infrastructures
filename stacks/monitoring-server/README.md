@@ -80,7 +80,7 @@ If Alertmanager cannot use the certificate files when it starts (missing, damage
 It is separate because Loki unpacks a push before it checks any limit. A push of 0.5 MB with 5 million empty entries killed a Loki with 1 GB. A tenant in the homelab's Loki would not have stopped that.
 
 - **Memory:** 1 GB. With 512 MB it restarted again and again after 80,000 fresh lines.
-- **Network:** its own, and it cannot open connections. Everything that reads it uses `192.168.9.162:3101`. The LAN firewall lets only the gateway in there (`122.fw`, `--tags host`).
+- **Network:** its own. It cannot reach the other containers, the LAN or the internet, only what CT 122 itself listens on. Everything that reads it uses `192.168.9.162:3101`. The LAN firewall lets only the gateway in there (`122.fw`, `--tags host`).
 - **Its own log is not in Grafana:** `pct exec 122 -- docker logs --tail 50 loki-oracle`.
 - **Same image as `loki`:** change both lines together; a test compares them.
 

@@ -207,8 +207,8 @@ services:
     labels: ["homelab.logs=false"]
 
 networks:
-  # Security: without masquerading a container here can answer but not open connections, not even to
-  # the host's own published ports. Readers use port 3101; none of them joins this network.
+  # Security: without masquerading a container here reaches no other container, no published port and no
+  # machine. It still reaches what the CT itself listens on. Readers use port 3101; none joins this network.
   loki-oracle:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"

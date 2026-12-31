@@ -380,7 +380,7 @@ SECURITY = (
     ('sudo_allowed', ('user', 'target_user'), 100, SUDO + '|~ ' + SUDO_OK),
     ('ssh_attempts', ('src_ip',), 20,
      '{%s,unit="ssh.service"} |~ `^(Invalid user|Failed )|(authenticating|invalid) user` | src_ip!=""' % JOURNAL),
-    ('firewall', ('fw_action', 'src_ip', 'proto', 'dst_port'), 20, '{%s} | transport="kernel" | fw_action!=""' % JOURNAL),
+    ('firewall', ('fw_action', 'src_ip', 'proto', 'dst_port'), 20, '{%s,unit=""} | transport="kernel" | fw_action!=""' % JOURNAL),
     ('web', ('container', 'status', 'country'), 20, '{%s} | status!=""' % DOCKER),
     ('web_refused', ('src_ip', 'container', 'status'), 20, '{%s} | status=~"4.."' % DOCKER),
 )
@@ -388,7 +388,7 @@ NAMES = r'[A-Za-z0-9._@-]{1,64}'
 COLUMNS = {
     'user': NAMES, 'target_user': NAMES, 'ts_user': NAMES, 'src_ip': r'[0-9A-Fa-f.:]{2,45}|-',
     'status': r'[0-9]{3}', 'country': r'[A-Z0-9]{2}|-', 'container': r'[a-z0-9-]{1,32}',
-    'fw_action': r'(LIMIT )?BLOCK|ALLOW|AUDIT( INVALID)?', 'proto': r'[A-Z0-9]{1,8}', 'dst_port': r'[0-9]{1,5}',
+    'fw_action': r'(LIMIT )?BLOCK|ALLOW|AUDIT( INVALID)?', 'proto': r'[A-Z0-9]{1,8}|ICMPv6', 'dst_port': r'[0-9]{1,5}',
 }
 ODD = '[odd]'
 QUERY_SECONDS, REPLY_SECONDS = 5, 20  # the gateway gives up after 30
@@ -423,9 +423,8 @@ def security(params):
     for title, by, top, q in SECURITY:
         table = {'table': title, 'rows': [], 'complete': False}
         tables.append(table)
-        groups = f'sum by ({", ".join(by)}) (count_over_time({q} [{window}s]))'
         try:
-            rows, distinct = ask(f'topk({top}, {groups})'), ask(f'count({groups})')
+            rows = ask(f'sum by ({", ".join(by)}) (count_over_time({q} [{window}s]))')
         except urllib.error.HTTPError as e:
             flood = e.code == 400 and b'maximum number of series' in e.read(4096)
             table['problem'] = 'too many different rows: a flood, or somebody hiding' if flood else 'loki refused the query'
@@ -437,9 +436,9 @@ def security(params):
         for r in rows:
             key = tuple(checked(c, r['metric'].get(c, '')) for c in by)
             counts[key] = counts.get(key, 0) + int(float(r['value'][1]))
-        table['rows'] = [{**dict(zip(by, key)), 'lines': n} for key, n in sorted(counts.items(), key=lambda i: -i[1])]
-        table['distinct'] = int(float(distinct[0]['value'][1])) if distinct else 0
-        table['complete'] = table['distinct'] <= top
+        table['rows'] = [{**dict(zip(by, key)), 'lines': n} for key, n in sorted(counts.items(), key=lambda i: -i[1])[:top]]
+        table['distinct'] = len(counts)
+        table['complete'] = len(counts) <= top
     return {'host': 'oracle-arm', 'since_seconds': window,
             'lines_last_30m': int(float(recent[0]['value'][1])) if recent else 0, 'untrusted_data': tables}
 
