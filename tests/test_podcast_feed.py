@@ -1222,7 +1222,7 @@ class PodcastFeedInfraInvariants(unittest.TestCase):
         log_format = conf[conf.index("log_format"):conf.index("server {")]
         for private in ("referer", "$host", "$http_host", "$request_uri", '"$request"'):
             self.assertNotIn(private, log_format)
-        self.assertIn("\nerror_log stderr crit;\n", conf)
+        self.assertIn("\nerror_log stderr emerg;\n", conf)
         self.assertIn("\nthread_pool default threads=4;", conf)
         self.assertNotRegex(conf, r"(?m)^\s*(return|if) ")
         for line in ("User=podweb", "Group=podfeed", "RuntimeDirectoryMode=0750", "PrivateNetwork=yes", "CapabilityBoundingSet=",

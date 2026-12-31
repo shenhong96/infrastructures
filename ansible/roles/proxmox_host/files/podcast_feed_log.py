@@ -145,7 +145,8 @@ def refresh_geo(db: Path, state: dict, now: float) -> None:
     save_state(state)  # first, so a download that hangs costs one run a day
     tmp = db.with_suffix(".tmp")
     try:
-        with urllib.request.urlopen(GEO_URL, timeout=30) as r:
+        req = urllib.request.Request(GEO_URL, headers={"User-Agent": "podcast-feed-log"})  # Python's own name gets a 403
+        with urllib.request.urlopen(req, timeout=30) as r:
             body = r.read(MAX_GEO + 1)
         if len(body) > MAX_GEO:
             raise ValueError("too large")
@@ -190,14 +191,15 @@ def log_file(when: float) -> Path:
 
 def append_events(events: list[dict], now: float) -> bool:
     """False when today's file is full; the rest of the day is then not stored."""
+    full = False
     with open(log_file(now), "a", encoding="utf-8") as f:
         for e in events:
-            if f.tell() >= MAX_DAY_FILE:
-                return False
+            if full := f.tell() >= MAX_DAY_FILE:
+                break
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
-    return True
+    return not full
 
 
 def prune(now: float) -> None:
@@ -254,8 +256,11 @@ def find_alerts(new: list[dict], stored: bool, state: dict, now: float) -> list[
     return alerts
 
 
-def tally(counter: collections.Counter, name: str) -> None:
-    counter[name if name in counter or len(counter) < MAX_NAMES else "others"] += 1
+def tally(counter: collections.Counter, name: str) -> str:
+    """Count the name, or "others" once there are too many. Returns what was counted."""
+    name = name if name in counter or len(counter) < MAX_NAMES else "others"
+    counter[name] += 1
+    return name
 
 
 def book_title(book: str) -> str:
@@ -278,9 +283,9 @@ def digest(now: float) -> str:
         tally(apps if APPLE_RE.match(e["ua"]) else others, app_name(e["ua"]))
         if device := device_name(e["ua"]):
             tally(devices, device)
-        tally(networks, e["net"])
-        if e["net"] in networks and len(addresses[e["net"]]) < MAX_NAMES:
-            addresses[e["net"]].add(e["ip"])
+        network = addresses[tally(networks, e["net"])]
+        if len(network) < MAX_NAMES:
+            network.add(e["ip"])
         if e["cc"]:
             countries[e["cc"]] += 1
         path = audio_file(e)
