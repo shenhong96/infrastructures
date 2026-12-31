@@ -155,7 +155,7 @@ def up9091():
 def logged():
     """The access log, without what differs between any two requests."""
     lines = docker("exec", HOST, "cat", "/log/access.json").stdout.splitlines()
-    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time", "port", "client")} for line in lines]
+    return [{k: v for k, v in json.loads(line).items() if k not in ("time", "request_time", "port", "client", "verify")} for line in lines]
 
 
 def setup():
@@ -293,12 +293,13 @@ def lab():
     push = "/loki/api/v1/push"
     leaf("logs", "oracle-logs.client.home.arpa")
     n = len(logged())
-    say("push, over the 4k of the other paths", f"200 upstream {push}", mtls(push, "-d", "x" * 5000, cert="logs"))
+    host("head -c 200000 /dev/zero > /lab/mid")  # over the 16k nginx holds in memory
+    say("push, over the 4k of the other paths", f"200 upstream {push}", mtls(push, "--data-binary", "@/lab/mid", cert="logs"))
     say("  leaves no line in the access log", n, len(logged()))
     host("head -c 5000000 /dev/zero > /lab/big")
     say("push of 5 MB", re.compile("^413 "), mtls(push, "--data-binary", "@/lab/big", cert="logs"))
     last = json.loads(docker("exec", HOST, "tail", "-1", "/log/access.json").stdout)
-    say("  leaves a line that names the client", ("CN=oracle-logs.client.home.arpa", 413, push), tuple(last[k] for k in ("client", "status", "uri")))
+    say("  leaves a line that names the client", ("CN=oracle-logs.client.home.arpa", "SUCCESS", 413, push), tuple(last[k] for k in ("client", "verify", "status", "uri")))
     for what, args in {"read the push path": (push,), "query metrics": ("/api/v1/query",), "read logs": ("/logs/v1/lines",),
                        "read Loki": ("/loki/api/v1/query_range",), "delete from Loki": ("/loki/api/v1/delete", "-d", "x"),
                        "below the push path": (push + "/x", "-d", "x"), "escape it": (push + "/%2e%2e/delete", "--path-as-is", "-d", "x"),
@@ -306,7 +307,8 @@ def lab():
         say(f"shipper: {what}", re.compile("^403 "), mtls(*args, cert="logs"))
     host(f"seq 60 | xargs -P 20 -I N curl -s -o /dev/null -w '%{{http_code}}\n' --cacert /lab/root.crt --cert /lab/logs.crt --key /lab/logs.key "
          f"--resolve {SERVER}:9443:127.0.0.1 -d x https://{SERVER}:9443{push} | sort | uniq -c > /lab/codes")
-    say("a flood of pushes is slowed", re.compile(r"\d+ 200\s+\d+ 429\s*$"), host("cat /lab/codes").stdout)
+    say("a flood of pushes is slowed", re.compile(r"^\s*\d+ 200\s+\d+ 429\s*$"), host("cat /lab/codes").stdout)
+    say("  leaves lines", 429, logged()[-1]["status"])
     say("hermes pushes", re.compile("^403 "), mtls(push, "-d", "x"))
     say("hermes pushes, other case", re.compile("^403 "), mtls(push.upper(), "-d", "x"))
     say("no certificate pushes", re.compile("^400 "), mtls(push, "-d", "x", cert=None))
