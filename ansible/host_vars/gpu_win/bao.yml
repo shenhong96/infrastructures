@@ -1,0 +1,2 @@
+bao_path: home/ansible/owner/gpu_win
+gpu_private_script: "{{ bao_secrets.setup_script }}"
