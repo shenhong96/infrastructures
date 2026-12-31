@@ -128,7 +128,6 @@ services:
       - "192.168.9.162:3101:3100"
     networks: [loki-oracle]
     mem_limit: 1g
-    memswap_limit: 1g
     cpus: 1
     pids_limit: 256
     logging:

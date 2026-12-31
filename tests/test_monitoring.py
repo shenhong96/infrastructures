@@ -291,7 +291,7 @@ class OracleLoki(unittest.TestCase):
 
     def test_it_is_fenced_in(self):
         s = self.svc["loki-oracle"]
-        self.assertEqual((s["mem_limit"], s["memswap_limit"]), ("1g", "1g"))
+        self.assertEqual(s["mem_limit"], "1g")
         self.assertEqual((s["cap_drop"], s["read_only"]), (["ALL"], True))
         self.assertEqual([n for n, x in self.svc.items() if "networks" in x], ["loki-oracle"])
         self.assertEqual(self.compose["networks"], {"loki-oracle": {"driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}}})

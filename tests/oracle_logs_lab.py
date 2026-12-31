@@ -74,7 +74,7 @@ def start_loki():
     s = yaml.safe_load((SERVER / "compose.yaml").read_text())["services"]["loki-oracle"]
     docker("network", "create", NET)
     docker("run", "-d", "--name", LOKI, "--network", NET, "-u", s["user"], "--read-only", "--cap-drop", *s["cap_drop"],
-           "--security-opt", *s["security_opt"], "-m", s["mem_limit"], "--memory-swap", s["memswap_limit"], "--cpus", str(s["cpus"]),
+           "--security-opt", *s["security_opt"], "-m", s["mem_limit"], "--cpus", str(s["cpus"]),
            "--pids-limit", str(s["pids_limit"]), "-e", f"GOMEMLIMIT={s['environment']['GOMEMLIMIT']}", "-p", "127.0.0.1::3100",
            "-v", f"{DATA}:/tmp/loki", "-v", f"{SERVER / 'loki-oracle-config.yaml'}:/etc/loki/loki-config.yaml:ro", s["image"], s["command"])
     logdoor.LOKI_ORACLE = "http://" + docker("port", LOKI, "3100").splitlines()[0]
