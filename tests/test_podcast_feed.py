@@ -846,8 +846,7 @@ class PodcastFeedLogTests(unittest.TestCase):
 
     def arm(self):
         """Past the two weeks without alerts, with MY as the normal country."""
-        self.pull(self.NOW - 15 * LOG.DAY)
-        (self.store / "state.json").write_text(json.dumps({**self.state(), "countries": ["MY"], "last_digest": self.NOW}))
+        LOG.save_state({**LOG.load_state(self.NOW), "started": self.NOW - 15 * LOG.DAY, "countries": ["MY"]})
         self.sent.clear()
 
     def test_lines_are_moved_to_the_host_once(self):
@@ -893,9 +892,10 @@ class PodcastFeedLogTests(unittest.TestCase):
 
     def test_a_flood_fills_neither_disk_nor_summary(self):
         self.arm()
-        with mock.patch.multiple(LOG, MAX_DAY_FILE=5000, MAX_NAMES=5):
+        with mock.patch.multiple(LOG, MAX_DAY_FILE=5000, MAX_NAMES=5, MAX_FILES=7):
             self.log(100)
             self.pull()
+            self.assertIn(", 7 audio files", LOG.digest(self.NOW))
             self.assertLess(LOG.log_file(self.NOW).stat().st_size, 5500)
             self.assertIn("today's log is full", self.sent[0])
         counter = LOG.collections.Counter()
@@ -992,6 +992,33 @@ class PodcastFeedLogTests(unittest.TestCase):
             self.assertIn(part, self.sent[0])
         self.pull(sunday + 7 * LOG.DAY)
         self.assertEqual(len(self.sent), 2)
+
+    def test_a_missed_sunday_is_made_up_while_the_container_is_down(self):
+        self.pull()
+        monday = dt.datetime(2027, 1, 4, 9, 0).timestamp()
+        with mock.patch.object(LOG, "run_pct", lambda *a, **k: (1, "")):
+            for later in (0, 300):
+                with self.assertRaises(SystemExit):
+                    self.pull(monday + later)
+        self.assertEqual(self.sent, ["Podcast feed, last 7 days: nobody used it."])
+
+    def test_dying_while_storing_loses_and_doubles_nothing(self):
+        self.arm()
+        self.log(ip="1.0.0.7")
+        self.pull()
+        self.log(3, ip="2.0.0.1")
+        with mock.patch.object(LOG, "find_alerts", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 4)
+        self.pull()
+        self.assertEqual(len(list(LOG.stored_events(0))), 4)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_unsent_messages_stay_few_on_disk(self):
+        state = LOG.load_state(self.NOW)
+        state["pending"] = [str(i) for i in range(50)]
+        LOG.save_state(state)
+        self.assertEqual(self.state()["pending"], [str(i) for i in range(30, 50)])
 
     def test_history_is_deleted_after_thirty_days(self):
         self.log()

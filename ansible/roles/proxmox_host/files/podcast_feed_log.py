@@ -14,6 +14,7 @@ import datetime as dt
 import fcntl
 import gzip
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
@@ -46,6 +47,7 @@ MAX_GEO_TEXT = 256 * 1024 * 1024
 MAX_PENDING = 20
 MAX_DAY_FILE = 64 * 1024 * 1024  # a week of these still fits the summary's time and memory
 MAX_NAMES = 500  # different names counted per list; the guest makes them up if it is broken into
+MAX_FILES = 20_000  # the same for audio files
 
 AS_WEB = ["runuser", "-u", "podweb", "--"]
 # Rename, let nginx open a new file, then read the old one. It is deleted only after it is stored here.
@@ -158,13 +160,13 @@ def refresh_geo(db: Path, state: dict, now: float) -> None:
         if rows < 100_000:
             raise ValueError(f"only {rows} rows")
         os.replace(tmp, db)
-    except (OSError, EOFError, ValueError, zlib.error) as e:
+    except (OSError, EOFError, ValueError, zlib.error, http.client.HTTPException) as e:
         print(f"network table not refreshed: {e}", file=sys.stderr)
         tmp.unlink(missing_ok=True)
 
 
 def load_state(now: float) -> dict:
-    state = {"started": now, "last_batch": "", "last_digest": 0, "geo_try": 0, "countries": [], "alerted": {}, "pending": []}
+    state = {"started": now, "last_batch": "", "last_digest": now, "geo_try": 0, "writing": None, "countries": [], "alerted": {}, "pending": []}
     try:
         state.update(json.loads((STORE / "state.json").read_text()))
     except FileNotFoundError:
@@ -173,6 +175,7 @@ def load_state(now: float) -> dict:
 
 
 def save_state(state: dict) -> None:
+    del state["pending"][:-MAX_PENDING]
     tmp = STORE / "state.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f)
@@ -237,8 +240,9 @@ def find_alerts(new: list[dict], stored: bool, state: dict, now: float) -> list[
     if new:
         files, missing = set(), set()
         for e in stored_events(now - 3600):
-            files.add(audio_file(e))
-            if e["s"] == 404 and e["t"] >= now - 600:
+            if len(files) < MAX_NAMES:
+                files.add(audio_file(e))
+            if e["s"] == 404 and e["t"] >= now - 600 and len(missing) < MAX_NAMES:
                 missing.add(e["p"])
         files.discard(None)
         if len(files) > BULK_FILES:
@@ -266,7 +270,7 @@ def book_title(book: str) -> str:
 def digest(now: float) -> str:
     apps, others, devices, networks, countries = (collections.Counter() for _ in range(5))
     books, addresses = collections.defaultdict(set), collections.defaultdict(set)
-    total = size = missing = 0
+    total = size = missing = files_seen = 0
     for e in stored_events(now - 7 * DAY):
         total += 1
         size += e["b"]
@@ -280,8 +284,9 @@ def digest(now: float) -> str:
         if e["cc"]:
             countries[e["cc"]] += 1
         path = audio_file(e)
-        if path and len(books[path[1:5]]) < 10_000:
+        if path and files_seen < MAX_FILES and path not in books[path[1:5]]:
             books[path[1:5]].add(path)
+            files_seen += 1
     if not total:
         return "Podcast feed, last 7 days: nobody used it."
 
@@ -289,7 +294,7 @@ def digest(now: float) -> str:
         more = len(counter) - 8
         return ", ".join(f"{k} ({n})" for k, n in counter.most_common(8)) + (f", and {more} more" if more > 0 else "") or "none"
 
-    lines = ["Podcast feed, last 7 days", f"{total} requests, {size / 1e9:.1f} GB, {sum(map(len, books.values()))} audio files", ""]
+    lines = ["Podcast feed, last 7 days", f"{total} requests, {size / 1e9:.1f} GB, {files_seen} audio files", ""]
     for book, files in sorted(books.items(), key=lambda kv: -len(kv[1]))[:10]:
         lines.append(f"• {book_title(book)[:60]}: {len(files)} files")
     lines += [
@@ -318,7 +323,6 @@ def send(text: str) -> None:
 
 
 def flush_messages(state: dict) -> None:
-    del state["pending"][:-MAX_PENDING]
     while state["pending"]:
         try:
             send(state["pending"][0])
@@ -344,32 +348,54 @@ def parse_batch(text: str, now: float) -> list[dict]:
     return events
 
 
-def pull(now: float) -> None:
-    state = load_state(now)
-    refresh_geo(STORE / "ip2asn.tsv.gz", state, now)
-    rc, text = run_pct([*AS_WEB, "sh", "-c", TAKE], limit=MAX_BATCH + 1024)
-    if rc != 0:
-        sys.exit("could not read the access log in CT 125")
+def store_batch(text: str, state: dict, now: float) -> None:
+    """Store new log lines and queue their alerts. Dying anywhere in here means the next run does it all again."""
+    if state["writing"]:
+        name, size = state["writing"]
+        if (STORE / name).exists():
+            os.truncate(STORE / name, size)
     batch = hashlib.sha256(text.encode()).hexdigest()
     events, stored = [], True
     if text and batch != state["last_batch"]:  # the same batch again means the last run could not delete it
         events = parse_batch(text, now)
+        today = log_file(now)
+        state["writing"] = [today.name, today.stat().st_size if today.exists() else 0]
+        save_state(state)
         stored = append_events(events, now)
         state["last_batch"] = batch
     if alerts := find_alerts(events, stored, state, now):
         state["pending"].append("Podcast feed: " + "\n".join(alerts)
                                 + "\nIf that isn't the listener, change the token (docs/podcast-feed.md).")
-    save_state(state)  # lines and alerts are safe here before the guest's copy goes
-    dropped = not text or run_pct([*AS_WEB, *DROP])[0] == 0
+    state["writing"] = None
+    save_state(state)
+
+
+def summary_time(now: float) -> float:
+    """The last Sunday 18:00 before now."""
     local = dt.datetime.fromtimestamp(now)
-    if local.weekday() == 6 and local.hour >= 18 and now - state["last_digest"] > DAY:
+    sunday = local.replace(hour=18, minute=0, second=0, microsecond=0) - dt.timedelta(days=(local.weekday() + 1) % 7)
+    return (sunday if sunday <= local else sunday - dt.timedelta(days=7)).timestamp()
+
+
+def pull(now: float) -> None:
+    state = load_state(now)
+    refresh_geo(STORE / "ip2asn.tsv.gz", state, now)
+    problem = None
+    rc, text = run_pct([*AS_WEB, "sh", "-c", TAKE], limit=MAX_BATCH + 1024)
+    if rc != 0:
+        problem = "could not read the access log in CT 125"
+    else:
+        store_batch(text, state, now)
+        if text and run_pct([*AS_WEB, *DROP])[0] != 0:
+            problem = "could not delete the stored log in CT 125"
+    if state["last_digest"] < summary_time(now):
         state["pending"].append(digest(now))
         state["last_digest"] = now
         save_state(state)
     flush_messages(state)
     prune(now)
-    if not dropped:
-        sys.exit("could not delete the stored log in CT 125")
+    if problem:
+        sys.exit(problem)  # the metric below goes stale, and PodcastLogStale fires
     write_prom(PROM_OUT, (
         "# HELP homelab_podcast_log_unsent Telegram messages about the podcast feed that could not be sent yet.\n"
         "# TYPE homelab_podcast_log_unsent gauge\n"
