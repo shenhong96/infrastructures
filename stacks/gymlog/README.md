@@ -4,7 +4,9 @@ A personal gym log as an installable web app. After the first load it opens with
 
 - `web/`: the app (Preact 10.29.8 and htm 3.1.1, copied unchanged from their npm packages into `vendor/`), the service worker and icons.
 - `server/server.js`: a dependency-free Node server for `web/` and the sync API, one JSON file per day in the `gymlog-data` volume.
-- `test/selfcheck.js`: checks the merge rule and the server; `tests/test_gymlog.py` runs it in CI.
+- `web/trend.js`: tells, per exercise, whether you're improving, on a plateau or slipping (robust trend with an uncertainty interval; see the comments there).
+- `test/selfcheck.js`: checks the merge rule, the trend calls on fixed cases, and the server; `tests/test_gymlog.py` runs it in CI.
+- `test/trend-sim.js`: how often the trend calls are right on simulated logs. Run it after changing a threshold in `trend.js`.
 
 ## Use it
 

@@ -1,6 +1,6 @@
 // The server sets CACHE to a hash of web/, so any change installs a fresh copy.
 const CACHE = 'gymlog-dev';
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'merge.js', 'vendor/preact.umd.js', 'vendor/hooks.umd.js', 'vendor/htm.umd.js',
+const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'merge.js', 'trend.js', 'vendor/preact.umd.js', 'vendor/hooks.umd.js', 'vendor/htm.umd.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));

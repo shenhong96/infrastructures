@@ -401,7 +401,7 @@ const stagesOf = (it, z) => it.drop ? z.st : [z];
 const doneSets = it => it.sets.filter(z => z.done);
 const complete = it => it.skip || (it.sets.length > 0 && it.sets.every(z => z.done));
 // Estimated one-rep max (Epley), so a heavier set of 6 and a lighter set of 12 compare fairly. Only the trend uses it.
-const e1 = (w, r) => { w = num(w); r = parseInt(r) || 0; return w == null || !r ? null : w * (1 + Math.min(r, 15) / 30); };
+const e1 = (w, r) => { w = num(w); r = parseInt(r) || 0; return w == null || !r ? null : w * (1 + Math.min(r, 12) / 30); };   // Epley overestimates past ~12 reps, so reps beyond that don't count
 function bestSet(it) {   // the set with the highest estimated max (or load, with no reps): { w, r, e, t }
   let b = null;
   for (const z of doneSets(it)) for (const g of stagesOf(it, z)) {
@@ -474,13 +474,13 @@ const P = {
 };
 const Icon = ({ d, size = 22, w = 2 }) => html`<svg viewBox="0 0 24 24" width=${size} height=${size} aria-hidden="true" fill="none" stroke="currentColor" stroke-width=${w} stroke-linecap="round" stroke-linejoin="round"><path d=${d}/></svg>`;
 
-function Spark({ vals, w = 56, h = 28 }) {
+function Spark({ vals, w = 56, h = 28, s }) {
   const v = vals.filter(x => x != null);
   if (v.length < 2) return html`<span class="spark none" aria-hidden="true"></span>`;
   const lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
   const pts = v.map((x, i) => [3 + i / (v.length - 1) * (w - 6), h - 4 - (x - lo) / span * (h - 8)]);
   const end = pts[pts.length - 1];
-  return html`<svg class=${'spark ' + (v[v.length - 1] > v[0] ? 'pos' : v[v.length - 1] < v[0] ? 'neg' : 'flat')} width=${w} height=${h} aria-hidden="true">
+  return html`<svg class=${'spark ' + (s ? 'st s-' + s : v[v.length - 1] > v[0] ? 'pos' : v[v.length - 1] < v[0] ? 'neg' : 'flat')} width=${w} height=${h} aria-hidden="true">
     <polyline points=${pts.map(p => p.join(',')).join(' ')}/><circle cx=${end[0]} cy=${end[1]} r="3"/></svg>`;
 }
 
@@ -530,7 +530,7 @@ function WeekStack({ ws, order }) {
 }
 
 // Line over real dates, so a ten-day gap looks like one. Gold dots are new bests.
-function Trend({ rows, vals, label }) {
+function Trend({ rows, vals, label, fit }) {
   const [ref, w] = useWidth();
   const pts = vals.map((v, i) => ({ v, i, t: fromId(rows[i].id).getTime() })).filter(p => p.v != null);
   if (pts.length < 2) return html`<div ref=${ref}></div>`;
@@ -554,10 +554,12 @@ function Trend({ rows, vals, label }) {
       <text x=${w - R} y=${H - 6} text-anchor="end" class="tl">${short(rows[last.i].id)}</text>
       <path d=${area} class="area"/>
       <polyline fill="none" class="ln" points=${pts.map(p => X(p.t) + ',' + Y(p.v)).join(' ')}/>
+      ${fit && (() => { const f = fit.fit, at = d => Math.exp(f.a + f.b * (d - f.t0)), ms = d => fromId(fit.idAt(d)).getTime();
+        return html`<line x1=${X(ms(fit.from))} y1=${Y(at(fit.from))} x2=${X(ms(fit.to))} y2=${Y(at(fit.to))} class=${'fitl s-' + fit.state}/>`; })()}
       ${pts.map(p => html`<circle cx=${X(p.t)} cy=${Y(p.v)} r=${p === last ? 5.5 : pb.has(p.i) ? 4 : 2.5} class=${'dot' + (pb.has(p.i) ? ' pb' : '') + (p === last ? ' last' : '')}/>`)}
       <text x=${Math.min(X(last.t), w - R - 2)} y=${Y(last.v) - 11} text-anchor="end" class="tv">${round1(last.v)}</text>
     </svg>
-    <p class="key"><i class="k-pb"></i> New best <i class="k-dot"></i> Session</p></figure>`;
+    <p class="key"><i class="k-pb"></i> New best <i class="k-dot"></i> Session${fit ? html` <i class=${'k-fit s-' + fit.state}></i> Trend` : ''}</p></figure>`;
 }
 
 /* ---------- sheets ---------- */
@@ -706,7 +708,7 @@ function targetFor(it, last) {
   if (num(b.w) == null) return [(b.w || 'BW') + ' × ' + (parseInt(b.r) + 1)];   // bodyweight: one more rep
   const st = stepFor(it.n);
   const heavier = round1(num(b.w) + st) + ' × ' + b.r;
-  return parseInt(b.r) >= 15 ? [heavier] : [b.w + ' × ' + (parseInt(b.r) + 1), heavier];   // past 15 reps the estimate stops counting reps
+  return parseInt(b.r) >= 12 ? [heavier] : [b.w + ' × ' + (parseInt(b.r) + 1), heavier];   // past 12 reps the estimate stops counting reps
 }
 
 function Current({ id, ii, it, count }) {
@@ -847,7 +849,6 @@ function compareSets(a, b, drop) {   // a: previous item, b: latest item
     return { k: k + 1, a: t(x), b: t(y), ch, cls };
   });
 }
-const pct = (a, b) => a != null && b ? Math.round((a - b) / b * 100) : null;
 function metricFor(rows) {
   const load = rows.some(r => r.st.top != null), reps = rows.some(r => r.st.reps);
   if (!load && reps) return { f: r => { const b = bestSet(r.it); return b && parseInt(b.r) || null; }, label: 'Most reps in a set', short: 'Reps' };   // bodyweight
@@ -877,6 +878,98 @@ function Balance() {
       <span class=${'bago' + (r.last >= 7 ? ' stale' : '')}>${agoText(r.last)}</span></li>`)}</ul></section>`;
 }
 
+
+/* ---------- improving, plateau or slipping: the maths is in trend.js ---------- */
+const dayN = id => Math.round(fromId(id).getTime() / 864e5);
+let trendCache = null, trendVer = -1;
+function trendOf(k) {
+  if (trendVer !== ver) { trendCache = new Map(); trendVer = ver; }
+  if (!trendCache.has(k)) {
+    const rows = doneHistory(k), m = metricFor(rows), ids = new Map();
+    const pts = rows.map(r => { ids.set(dayN(r.id), r.id); return { t: dayN(r.id), v: m.f(r) }; }).filter(p => p.v != null);
+    const r = GLTrend.classify(pts, dayN(dayId()), { reps: m.short === 'Reps' });
+    // this exercise's own frequency, last 4 weeks against the 4 before: the most common visible cause of a stall
+    r.freq = GLTrend.frequency(pts.map(p => p.t), pts.length ? pts[pts.length - 1].t + 1 : dayN(dayId()));   // the 4 weeks up to the last session
+    trendCache.set(k, Object.assign(r, { m, rows, idAt: t => ids.get(t) }));
+  }
+  return trendCache.get(k);
+}
+const STATES = {
+  slipping: { l: 'Slipping', o: 0 }, plateau: { l: 'Plateau', o: 1 }, returning: { l: 'Returning', o: 2 },
+  holding: { l: 'Steady', o: 3 }, improving: { l: 'Improving', o: 4 }, early: { l: 'Too early', o: 5 }, paused: { l: 'Paused', o: 6 },
+};
+const JUDGED = ['slipping', 'plateau', 'returning', 'holding', 'improving'];
+const pctS = x => (x > 0.05 ? '+' : x < -0.05 ? '−' : '±') + Math.abs(round1(x)) + '%';
+const spanT = d => d < 14 ? d + ' days' : Math.round(d / 7) + ' weeks';
+const perWk = x => (Math.round(x * 10) / 10) + '×';
+const times = n => n === 0 ? 'not at all' : n === 1 ? 'once' : n === 2 ? 'twice' : n + ' times';
+function reasonOf(r) {
+  const at = t => r.idAt(t) ? short(r.idAt(t)) : '';
+  switch (r.state) {
+    case 'improving': return `Up about ${round1(Math.abs(r.rate))}% a week over the last ${spanT(r.to - r.from)}.`;
+    case 'slipping': return r.why === 'level'
+      ? `Your last sessions are ${Math.abs(Math.round(r.off))}% under your best level, reached ${at(r.bestT)}.`
+      : `Down about ${round1(Math.abs(r.rate))}% a week over the last ${spanT(r.to - r.from)}, and your last few sessions are all under your usual.`;
+    case 'plateau': return `No clear new best for ${spanT(r.daysSinceBest)} (${r.sinceBest} sessions): your best sessions have all landed about level.`;
+    case 'holding': return `No clear change yet: the ups and downs are still within normal session-to-session variation.`;
+    case 'returning': return `Back after a ${spanT(r.returned.days)} break. A dip is normal; give it a few sessions.`;
+    case 'paused': return `Not done for ${spanT(r.sinceLast)}.`;
+    default: return r.n < GLTrend.O.minN ? `${GLTrend.O.minN - r.n} more ${GLTrend.O.minN - r.n === 1 ? 'session' : 'sessions'} and it can tell.` : 'Needs sessions spread over 3 weeks or more.';
+  }
+}
+// What else the data shows that could explain a stall or a slide.
+function causeOf(r) {
+  if (!['plateau', 'slipping'].includes(r.state)) return [];
+  const f = r.freq, out = [];
+  if (f.before > 0 && f.now < f.before * 0.75) out.push(`In the 4 weeks to your last session you did it ${times(f.now * 4)}, against ${times(f.before * 4)} in the 4 weeks before.`);
+  if (r.sinceLast >= 10) out.push(`Last done ${spanT(r.sinceLast)} ago.`);
+  if (r.state === 'slipping') out.push('If that was a planned light week, ignore this. Otherwise tiredness, sleep or food are common causes: see if it holds for another week.');
+  return out;
+}
+const Chip = ({ s }) => html`<span class=${'chipst s-' + s}>${STATES[s].l}</span>`;
+
+// The likely weekly change as a band around its estimate, with zero marked: wide band = not sure yet.
+function Range({ r }) {
+  const [ref, w] = useWidth();
+  const m = Math.max(1.5, Math.ceil(Math.max(Math.abs(r.lo), Math.abs(r.hi)))), H = 40, L = 8, R = 8;
+  const X = v => L + (Math.max(-m, Math.min(m, v)) + m) / (2 * m) * (w - L - R);
+  return html`<figure class="range" ref=${ref}><figcaption>Change per week: <b>${pctS(r.rate)}</b> <span class="muted">· could be anywhere from ${pctS(r.lo)} to ${pctS(r.hi)}</span></figcaption>
+    <svg width=${w} height=${H} role="img" aria-label=${`Weekly change ${pctS(r.rate)}, likely between ${pctS(r.lo)} and ${pctS(r.hi)}`}>
+      <line x1=${L} x2=${w - R} y1="14" y2="14" class="axis"/>
+      <rect x=${X(r.lo)} y="8" width=${Math.max(2, X(r.hi) - X(r.lo))} height="12" rx="6" class=${'band s-' + r.state}/>
+      <line x1=${X(0)} x2=${X(0)} y1="4" y2="24" class="zero"/>
+      <circle cx=${X(r.rate)} cy="14" r="5" class=${'est s-' + r.state}/>
+      <text x=${L} y="38" class="tl">${pctS(-m)}</text><text x=${X(0)} y="38" text-anchor="middle" class="tl">0</text><text x=${w - R} y="38" text-anchor="end" class="tl">${pctS(m)}</text>
+    </svg></figure>`;
+}
+
+function Verdict({ r }) {
+  const judged = r.rate != null && JUDGED.includes(r.state), c = causeOf(r);
+  return html`<section class=${'card verdict v-' + r.state}>
+    <div class="vrow"><${Chip} s=${r.state}/>${judged && html`<span class="muted small">last ${spanT(r.to - r.from)} · ${r.window} sessions</span>`}</div>
+    <p class="vwhy">${reasonOf(r)}</p>
+    ${c.length > 0 && html`<div class="vcause">${c.map(x => html`<p>${x}</p>`)}</div>`}
+    ${judged && r.state !== 'returning' && html`<${Range} r=${r}/>`}
+  </section>`;
+}
+
+function Trends({ list }) {
+  const rs = list.map(x => trendOf(x.k)), c = {};
+  for (const r of rs) c[r.state] = (c[r.state] || 0) + 1;
+  const shown = JUDGED.filter(s => c[s]), total = shown.reduce((a, s) => a + c[s], 0);
+  if (!total) return html`<section class="card"><h2 class="h2">How your lifts are trending</h2><p class="muted small">Each exercise needs about 5 sessions over 3 weeks before it can tell. ${c.early || 0} ${c.early === 1 ? 'is' : 'are'} on the way.</p></section>`;
+  const f = GLTrend.frequency(trained().map(s => dayN(s.id)), dayN(dayId()));
+  const bad = (c.plateau || 0) + (c.slipping || 0);
+  const head = shown
+    .map(s => `${c[s]} ${({ improving: 'improving', slipping: 'slipping', plateau: 'on a plateau', returning: 'returning', holding: 'steady' })[s]}`).join(', ');
+  return html`<section class="card"><h2 class="h2">How your lifts are trending</h2>
+    <p class="thead">${head}</p>
+    <div class="tbarx" role="img" aria-label=${head}>${shown.map(s => html`<i class=${'s-' + s} style=${{ flexGrow: c[s] }}></i>`)}</div>
+    <div class="glegend">${shown.map(s => html`<span><i class=${'sw s-' + s}></i>${STATES[s].l} ${c[s]}</span>`)}${c.early ? html`<span class="faint">${c.early} too early</span>` : ''}${c.paused ? html`<span class="faint">${c.paused} paused</span>` : ''}</div>
+    ${bad > 0 && f.before > 0 && f.now < f.before * 0.75 && html`<p class="vcause">You've trained ${perWk(f.now)} a week for the last 4 weeks, down from ${perWk(f.before)}. That alone often stalls progress.</p>`}
+  </section>`;
+}
+
 function Overview() {
   const list = exerciseList();
   const ws = weeks(12), all = trained();
@@ -886,6 +979,7 @@ function Overview() {
   const st = streak();
   return html`<div class="wrap page">
     <${Head} title="Progress"/>
+    <${Trends} list=${list}/>
     <section class="card">
       <div class="stats">
         <div><b>${month}</b><span>sessions in the last 30 days</span></div>
@@ -899,16 +993,14 @@ function Overview() {
       <div class="glegend">${order.map(g => html`<span><${Dot} k=${g}/>${g === 'other' ? 'Other' : GROUPS.find(x => x[0] === g)[1]}</span>`)}</div>
     </section>
     <${Balance}/>
-    <div class="sechead"><h2>Exercises</h2><span class="muted small">trend over last 6</span></div>
-    <ul class="list">${list.map(x => {
+    <div class="sechead"><h2>Exercises</h2><span class="muted small">needs attention first</span></div>
+    <ul class="list">${list.slice().sort((a, b) => STATES[trendOf(a.k).state].o - STATES[trendOf(b.k).state].o).map(x => {
       const rows = doneHistory(x.k); if (!rows.length) return null;
-      const m = metricFor(rows), tail = rows.slice(-6).map(m.f).filter(v => v != null);
-      const ch = tail.length > 1 ? pct(tail[tail.length - 1], tail[0]) : null;
+      const m = metricFor(rows), tail = rows.slice(-8).map(m.f).filter(v => v != null), tr = trendOf(x.k);
       const best = rows.reduce((b, r) => (m.f(r) ?? -1) > (m.f(b) ?? -1) ? r : b, rows[0]);
       return html`<li><button class="item" onClick=${() => { S.prog = x.k; changed(); scrollTo(0, 0); }}>
-        <${Dot} n=${x.n}/><span class="grow"><span class="iname">${x.n}</span><span class="isub">Best ${topSet(best.it).replace(/ × /g, '×')} · ${(n => n === 0 ? 'today' : n + 'd ago')(daysAgo(rows[rows.length - 1].id))}</span></span>
-        <${Spark} vals=${tail}/>
-        <span class=${'pct ' + (ch > 0 ? 'pos' : ch < 0 ? 'neg' : '')}>${ch == null ? '' : ch === 0 ? '0%' : (ch > 0 ? '+' : '−') + Math.abs(ch) + '%'}</span><${Icon} d=${P.right} size=${18}/></button></li>`;
+        <${Dot} n=${x.n}/><span class="grow"><span class="iname">${x.n}</span><span class="isub"><${Chip} s=${tr.state}/> ${topSet(best.it).replace(/ × /g, '×')} · ${(n => n === 0 ? 'today' : n + 'd ago')(daysAgo(rows[rows.length - 1].id))}</span></span>
+        <${Spark} vals=${tail} s=${tr.state}/><${Icon} d=${P.right} size=${18}/></button></li>`;
     })}</ul>
   </div>`;
 }
@@ -925,7 +1017,7 @@ function Detail({ k }) {
   const isPB = lv != null && earlier.length > 0 && lv > Math.max(...earlier);
   const d = lv != null && pv != null ? lv - pv : null;
   const tg = targetFor({ n: ex.n }, { it: latest.it });
-  const bs = bestSet(latest.it);
+  const bs = bestSet(latest.it), tr = trendOf(k);
   return html`<div class="wrap page">
     <header class="ph"><button class="link back" onClick=${() => { S.prog = null; changed(); scrollTo(0, 0); }}><${Icon} d=${P.left} size=${20}/> Progress</button></header>
     <div class="dethead"><h1 class="h1s">${ex.n}</h1><span class="gtag"><${Dot} n=${ex.n}/>${groupOf(ex.n).l} · ${rows.length} ${rows.length === 1 ? 'session' : 'sessions'} since ${short(rows[0].id)}</span></div>
@@ -941,7 +1033,8 @@ function Detail({ k }) {
         <div class="tgt"><span>Next target</span><b>${tg ? tg[0] : '–'}</b><small>${tg && tg[1] ? 'or ' + tg[1] : ''}</small></div>
       </div>
     </section>
-    ${vals.filter(v => v != null).length > 1 && html`<section class="card"><${Trend} key=${k + 'e'} rows=${rows} vals=${vals} label=${m.label + ', each session'}/></section>`}
+    <${Verdict} r=${tr}/>
+    ${vals.filter(v => v != null).length > 1 && html`<section class="card"><${Trend} key=${k + 'e'} rows=${rows} vals=${vals} fit=${tr.fit && JUDGED.includes(tr.state) ? tr : null} label=${m.label + ', each session'}/></section>`}
     ${prev && html`<section class="card"><h2 class="h2">Sets vs last time</h2>
       <table class="cmp"><thead><tr><th>${latest.it.drop ? 'Drop' : 'Set'}</th><th>${short(prev.id)}</th><th>${short(latest.id)}</th><th>Change</th></tr></thead>
       <tbody>${compareSets(prev.it, latest.it, latest.it.drop).map(r => html`<tr><td>${r.k}</td><td class="muted">${r.a}</td><td><b>${r.b}</b></td><td class=${r.cls}>${r.ch}</td></tr>`)}</tbody></table></section>`}
