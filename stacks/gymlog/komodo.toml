@@ -20,11 +20,13 @@ pre_deploy.command = "/usr/local/sbin/komodo-fetch-env secrets.bao"
 config_files = [
   { path = "secrets.bao", requires = "Redeploy" },
   { path = "server/server.js", services = ["gymlog"], requires = "Restart" },
+  { path = "server/heart.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/index.html", services = ["gymlog"], requires = "Restart" },
   { path = "web/app.css", services = ["gymlog"], requires = "Restart" },
   { path = "web/app.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/merge.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/trend.js", services = ["gymlog"], requires = "Restart" },
+  { path = "web/heart.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/sw.js", services = ["gymlog"], requires = "Restart" },
   { path = "web/manifest.webmanifest", services = ["gymlog"], requires = "Restart" },
   { path = "web/vendor/preact.umd.js", services = ["gymlog"], requires = "Restart" },
