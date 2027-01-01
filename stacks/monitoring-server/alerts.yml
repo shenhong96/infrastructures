@@ -269,9 +269,9 @@ groups:
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
         annotations: {summary: "loki-oracle is near its limit of 500 streams, and refuses new ones after it. Somebody may be using them up"}
       - alert: OracleLogsFlood
-        expr: sum(increase(loki_distributor_bytes_received_total{job="loki-oracle"}[1h])) > 100e6
+        expr: sum(increase(loki_distributor_bytes_received_total{job="loki-oracle"}[1h])) > 10e6
         labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
-        annotations: {summary: "oracle-arm sent over 100 MB of logs in an hour"}
+        annotations: {summary: "oracle-arm sent over 10 MB of logs in an hour"}
       - alert: CertificateExpiry
         expr: probe_ssl_earliest_cert_expiry{job="caddy-https"} - time() < 7 * 86400
         labels: {severity: critical, tier: warn, parent_host: proxmox, runbook: certificate}
