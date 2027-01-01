@@ -106,7 +106,7 @@ function parseLog(text, fallbackId) {
 /* ---------- local store ---------- */
 const LS = {
   get(k, f) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : f; } catch (e) { return f; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
 };
 const S = {
   sessions: LS.get('gl.sessions', {}),
@@ -121,7 +121,9 @@ const live = () => {
   if (liveVer !== ver) { liveCache = Object.values(S.sessions).filter(s => !s.del).sort((a, b) => a.id < b.id ? 1 : -1); liveVer = ver; }
   return liveCache;
 };
-const saveLocal = () => LS.set('gl.sessions', S.sessions);
+// The log and its sync queue come first: if storage is full, drop the heart rate copy (the server has it) and try again.
+const keep = (k, v) => { if (!LS.set(k, v)) { try { localStorage.removeItem('gl.heart'); } catch (e) {} LS.set(k, v); } };
+const saveLocal = () => keep('gl.sessions', S.sessions);
 const saveSettings = () => LS.set('gl.settings', S.settings);
 
 function lastFor(name, beforeId) {
@@ -240,7 +242,7 @@ function stopTimer() { S.timer = null; LS.set('gl.timer', null); schedBeep(); ch
 const RESTS = [60, 90, 120, 150, 180];
 
 /* ---------- sync with the server ---------- */
-function queuePush(id) { HOME.dirty.add(id); LS.set('gl.dirty', [...HOME.dirty]); clearTimeout(HOME.t); HOME.t = setTimeout(homeSync, 1500); }
+function queuePush(id) { HOME.dirty.add(id); keep('gl.dirty', [...HOME.dirty]); clearTimeout(HOME.t); HOME.t = setTimeout(homeSync, 1500); }
 const HOME = { dirty: new Set(LS.get('gl.dirty', [])), since: LS.get('gl.since', 0), last: LS.get('gl.last', 0),
   token: LS.get('gl.token', ''), state: 'idle', busy: false, again: false, t: 0 };
 async function api(method, path, body) {
@@ -277,8 +279,19 @@ async function homeSync() {
     }
     LS.set('gl.dirty', [...HOME.dirty]);
     HOME.state = 'ok'; HOME.last = Date.now(); LS.set('gl.last', HOME.last);
+    await heartSync();
   } catch (e) { HOME.state = e && e.auth ? 'auth' : 'away'; }
   finally { HOME.busy = false; changed(); if (HOME.again) { HOME.again = false; setTimeout(homeSync, 300); } }
+}
+// Workouts from the Watch, newest 120 days. Its own try: trouble here must not look like a failed sync of the log.
+const HR = Object.assign({ v: '', key: '', w: [] }, LS.get('gl.heart', {}));
+async function heartSync() {
+  try {
+    const r = await api('GET', 'api/heart?v=' + HR.v);
+    HR.key = r.key || '';
+    if (r.workouts) { HR.v = r.v; HR.w = r.workouts; }
+    LS.set('gl.heart', HR);
+  } catch (e) {}
 }
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
 function syncLabel() {
@@ -298,6 +311,13 @@ function placeholders(id, it) {
   const last = lastFor(it.n, id);
   return { last, get(si) { if (!last) return null; const ls = last.it.sets.filter(z => z.done); return ls[si] || ls[ls.length - 1] || null; } };
 }
+// When a set was logged, to match it with heart rate. Ticking an older set again is a correction, so it keeps its time.
+// A day filled in later gets no times; a session that runs past midnight still does.
+function stampSet(s, z) {
+  const now = Date.now(), ats = s.items.flatMap(it => it.sets).filter(x => x !== z && x.done && x.at).map(x => x.at);
+  if (s.id !== dayId() && !ats.some(t => now - t < 36e5)) return;
+  if (!z.at || (now - z.at < 6e5 && !ats.some(t => t > z.at))) z.at = now;
+}
 function toggle(id, ii, si) {
   const it = sessionView(id).s.items[ii];
   const set = it.sets[si];
@@ -309,7 +329,7 @@ function toggle(id, ii, si) {
     return it.drop ? z.st.some(g => g.w || g.r) : !!(z.w || z.r);
   };
   if (!fill(clone(set))) { toast('Type the weight or reps first'); return; }
-  commit(id, s => { const z = s.items[ii].sets[si]; fill(z); z.done = true; s.items[ii].skip = false; });
+  commit(id, s => { const z = s.items[ii].sets[si]; fill(z); z.done = true; stampSet(s, z); s.items[ii].skip = false; });
   startTimer(S.settings.rest);
 }
 function addSet(id, ii) {
@@ -562,6 +582,89 @@ function Trend({ rows, vals, label, fit }) {
     <p class="key"><i class="k-pb"></i> New best <i class="k-dot"></i> Session${fit ? html` <i class=${'k-fit s-' + fit.state}></i> Trend` : ''}</p></figure>`;
 }
 
+/* ---------- heart rate: the Watch's workout matched to the day's sets; the maths is in heart.js ---------- */
+let heartCache = null, heartVer = -1;
+function heartOf(s) {   // null when no workout belongs to that day
+  if (heartVer !== ver) { heartCache = new Map(); heartVer = ver; }
+  if (!heartCache.has(s.id)) {
+    const sets = s.items.flatMap((it, ii) => it.skip ? [] : it.sets.map((z, si) => ({ at: z.at, ii, si, done: z.done })).filter(z => z.done && z.at));
+    const d = GLHeart.analyse(GLHeart.match(HR.w, sets, t => dayId(new Date(t)) === s.id), sets);
+    heartCache.set(s.id, d && (d.pts.length || d.avg) ? d : null);
+  }
+  return heartCache.get(s.id);
+}
+const clock = t => { const d = new Date(t); return d.getHours() + ':' + pad(d.getMinutes()); };
+const dropT = d => d == null ? '–' : d > 0 ? '−' + d : d < 0 ? '+' + -d : '0';
+
+// The whole workout: the heart rate line, a dot at each set's peak, and a lane below showing which exercise was when.
+function HeartLine({ d, items, sel }) {
+  const [ref, w] = useWidth();
+  const H = 196, L = 30, R = 10, T = 14, B = 44, vs = d.pts.map(p => p.v);
+  const lo = Math.floor((Math.min(...vs) - 4) / 10) * 10, hi = Math.ceil((Math.max(...vs) + 4) / 10) * 10, mid = Math.round((lo + hi) / 20) * 10;
+  const t1 = Math.max(d.to, d.pts[d.pts.length - 1].t);
+  const X = t => L + Math.min(1, (t - d.from) / (t1 - d.from)) * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const col = ii => 'g-' + groupOf(items[ii].n).k, off = z => sel != null && z.ii !== sel;
+  const spans = [], dots = d.sets.filter(z => z.peak != null);
+  for (const z of dots) { const q = spans[spans.length - 1]; if (q && q.ii === z.ii) q.b = z.at; else spans.push({ ii: z.ii, a: z.at - 4e4, b: z.at }); }
+  return html`<div ref=${ref}><svg class="hr" width=${w} height=${H} role="img" aria-label=${`Heart rate from ${clock(d.from)} to ${clock(d.to)}, average ${d.avg}, highest ${d.max}`}>
+    ${[hi, mid, lo].map(v => html`<line x1=${L} x2=${w - R} y1=${Y(v)} y2=${Y(v)} class=${v === lo ? 'axis' : 'grid'}/><text x=${L - 6} y=${Y(v) + 4} text-anchor="end" class="tl">${v}</text>`)}
+    ${spans.filter(q => q.ii === sel).map(q => html`<rect x=${X(Math.max(d.from, q.a))} y=${T} width=${Math.max(4, X(q.b) - X(Math.max(d.from, q.a)))} height=${H - T - B} class=${'hspan ' + col(q.ii)}/>`)}
+    ${GLHeart.lines(d.pts).map(l => html`<polyline class="hrl" points=${l.map(p => X(p.t) + ',' + Y(p.v)).join(' ')}/>`)}
+    ${dots.map(z => html`<circle cx=${X(z.peakT)} cy=${Y(z.peak)} r=${sel === z.ii ? 5.5 : 4} class=${'hdot ' + col(z.ii) + (off(z) ? ' off' : '')}/>`)}
+    ${dots.filter(z => z.ii === sel).sort((a, b) => b.peak - a.peak).slice(0, 1).map(z => html`<text x=${X(z.peakT)} y=${Y(z.peak) - 9} text-anchor="middle" class="tv">${z.peak}</text>`)}
+    ${spans.map(q => html`<rect x=${X(Math.max(d.from, q.a))} y=${H - B + 10} width=${Math.max(4, X(q.b) - X(Math.max(d.from, q.a)) - 2)} height="8" rx="3" class=${'hlane ' + col(q.ii) + (off(q) ? ' off' : '')}/>`)}
+    <text x=${L} y=${H - 6} class="tl">${clock(d.from)}</text><text x=${w - R} y=${H - 6} text-anchor="end" class="tl">${clock(d.to)}</text>
+  </svg></div>`;
+}
+
+// On Log just the picture; in History (`full`) each exercise with its sets, tap one to find it on the line.
+function HeartDay({ d, s, full }) {
+  const [sel, setSel] = useState(null);
+  const marked = d.sets.some(x => x.peak != null);
+  const rows = !full ? [] : s.items.map((it, ii) => { const z = d.sets.filter(x => x.ii === ii); return { it, ii, z: z.filter(x => x.peak != null), once: z.length > 0 && z.every(x => x.together) }; })
+    .filter(r => r.it.skip || doneSets(r.it).length);
+  const fact = [d.guess ? 'about ' + d.mins + ' min, from your sets' : d.mins + ' min', d.kcal && d.kcal + ' kcal', d.pace && 'about ' + mmss(Math.round(d.pace / 1000)) + ' from set to set'].filter(Boolean).join(' · ');
+  return html`<section class="heart"><h2 class="h2">Heart rate</h2><p class="muted small cap">${fact}</p>
+    <div class="stats">
+      <div><b>${d.avg ?? '–'}</b><span>average bpm</span></div><div><b>${d.max ?? '–'}</b><span>highest bpm</span></div>
+      ${d.drop != null && html`<div><b>${dropT(d.drop)}</b><span>1 min after a set, typically</span></div>`}</div>
+    ${d.pts.length > 1 && html`<${HeartLine} d=${d} items=${s.items} sel=${sel}/>`}
+    ${!marked && html`<p class="muted small">Tap Log as you finish each set and it will be marked on this line.</p>`}
+    ${!full && marked && html`<button class="link hmore" onClick=${() => { S.tab = 'hist'; S.q = ''; S.histOpen = new Set([s.id]); changed(); scrollTo(0, 0); }}>See each exercise</button>`}
+    ${full && html`<ul class="hrows">${marked && html`<li class="hh" aria-hidden="true"><span class="grow">Hardest set</span><span class="hp a">Peak</span><span class="hp">1 min later</span><span class="hc2"></span></li>`}
+      ${rows.map(({ it, ii, z, once }) => {
+        const top = GLHeart.hardest(z), on = sel === ii;
+        const name = html`<${Dot} n=${it.n}/><span class="grow"><span class="hn">${it.n}</span><span class="hl">${lineOf(it).replace(/ × /g, '×').split('  ·  ').map((t, i) => html`${i > 0 && ' · '}<span class=${/^[^ ]+$/.test(t) ? 'nb' : ''}>${t}</span>`)}</span>${once && html`<span class="hl faint2">Sets ticked together, so no heart rate for each</span>`}</span>`;
+        return html`<li class=${on ? 'on' : ''}>${!top ? html`<div class="hrow">${name}</div>` : html`<button class="hrow" aria-expanded=${on} onClick=${() => setSel(on ? null : ii)}>${name}
+          <span class="hp a"><b>${top.peak}</b></span><span class="hp">${dropT(top.drop)}</span><span class="hc2"><${Icon} d=${on ? P.up : P.down} size=${16}/></span></button>`}
+        ${on && html`<table class="hsets"><tbody>${z.map(x => html`<tr><td>${setText(it, it.sets[x.si])}</td><td><b>${x.peak}</b></td><td>${dropT(x.drop)}</td></tr>`)}</tbody></table>`}</li>`; })}</ul>`}
+  </section>`;
+}
+
+// One exercise across sessions: each bar runs from the hardest set's peak down to where it was a minute later.
+// Per exercise, because legs push it higher than arms and a whole workout would only show which day it was.
+function HeartSets({ k, n }) {
+  const all = trained().map(s => {
+    const d = heartOf(s), top = d && GLHeart.hardest(d.sets.filter(x => key(s.items[x.ii].n) === k));
+    return top && { id: s.id, peak: top.peak, drop: top.drop, t: setText(s.items[top.ii], s.items[top.ii].sets[top.si]) };
+  }).filter(Boolean).slice(0, 12).reverse();
+  return all.length > 1 ? html`<${HeartBars} all=${all} n=${n}/>` : null;
+}
+function HeartBars({ all, n }) {
+  const [ref, w] = useWidth();
+  const low = x => x.peak - Math.max(0, x.drop || 0), last = all[all.length - 1];
+  const H = 150, L = 30, T = 20, B = 22, c = all.length, lo = Math.floor((Math.min(...all.map(low)) - 5) / 10) * 10, hi = Math.ceil((Math.max(...all.map(x => x.peak)) + 2) / 10) * 10;
+  const X = i => L + (i + 0.5) * (w - L) / c, Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  return html`<section class="card"><h2 class="h2">Heart rate on your hardest set</h2>
+    <p class="muted small cap">${short(last.id)}, ${last.t}: peak <b class="ink">${last.peak}</b>${last.drop != null ? html`, <b class="ink">${last.peak - last.drop}</b> a minute later` : ''}. Heavier sets push it higher.</p>
+    <div ref=${ref}><svg width=${w} height=${H} role="img" aria-label=${`Peak heart rate on ${n}, last ${c} sessions, from ${all[0].peak} to ${last.peak}`}>
+      ${[hi, lo].map(v => html`<line x1=${L} x2=${w} y1=${Y(v)} y2=${Y(v)} class=${v === lo ? 'axis' : 'grid'}/><text x=${L - 6} y=${Y(v) + 4} text-anchor="end" class="tl">${v}</text>`)}
+      ${all.map((x, i) => html`${x.drop > 0 && html`<rect x=${X(i) - 4} y=${Y(x.peak)} width="8" height=${Y(low(x)) - Y(x.peak)} rx="4" class="hbar"/>`}<circle cx=${X(i)} cy=${Y(x.peak)} r="4.5" class="havg"/>`)}
+      ${[0, c - 1].map(i => html`<text x=${X(i)} y=${Y(all[i].peak) - 9} text-anchor="middle" class="tv">${all[i].peak}</text>`)}
+      <text x=${L} y=${H - 5} class="tl">${short(all[0].id)}</text><text x=${w} y=${H - 5} text-anchor="end" class="tl">${short(last.id)}</text>
+    </svg></div><p class="key"><i class="k-avg"></i> Peak <i class="k-max"></i> Fall in the next minute</p></section>`;
+}
+
 /* ---------- sheets ---------- */
 function Sheet({ title, children }) {
   return html`<div class="sheet" role="dialog" aria-modal="true" aria-label=${title}>
@@ -579,6 +682,10 @@ function Settings() {
     <form class="arow" onSubmit=${e => { e.preventDefault(); HOME.token = e.currentTarget.querySelector('input').value.trim(); LS.set('gl.token', HOME.token); HOME.state = 'idle'; homeSync(); toast('Sync key saved'); }}>
       <label class="nl">Sync key, only if the server asks for one<input id="synckey" type="password" autocomplete="off" value=${HOME.token} onInput=${e => { HOME.token = e.currentTarget.value; }}/></label>
       <button type="submit">Save</button></form>
+    <h3>Heart rate from Apple Health</h3>
+    <p class="muted">${HR.w.length ? 'Latest workout: ' + short(dayId(new Date(HR.w[HR.w.length - 1].s))) + ', ' + clock(HR.w[HR.w.length - 1].s) + '.' : 'Nothing received yet.'} A browser app can't read Apple Health, so an app or Shortcut on your iPhone sends it here. Give it these:</p>
+    ${HR.v ? html`<dl class="give">${[['Address', location.origin + '/api/heart'], HR.key && ['Header', 'Authorization'], HR.key && ['Header value', 'Bearer ' + HR.key]].filter(Boolean).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd><button onClick=${() => copyText(v)} aria-label=${'Copy ' + k.toLowerCase()}>Copy</button></div>`)}</dl>
+      ${HR.key && html`<p class="muted small">This key can only add heart rate and workouts. It can't read or change your log.</p>`}` : html`<p class="muted small">They show up here after the first sync with home.</p>`}
   </${Sheet}>`;
 }
 
@@ -827,6 +934,7 @@ function Log() {
         <${Dot} n=${it.n}/><span class="grow"><span class="iname">${it.n}</span><span class="isub">${sub}</span></span>
         ${fin ? html`<span class="okmark"><${Icon} d=${P.check} size=${16} w=${3}/></span>` : html`<${Pips} it=${it}/>`}<${Icon} d=${P.right} size=${18}/></button></li>`;
     })}</ul>
+    ${!virtual && heartOf(s) && html`<div class="card below"><${HeartDay} d=${heartOf(s)} s=${s}/></div>`}
     <p class="foot muted">${syncLabel()}</p>
   </div>`;
 }
@@ -1035,6 +1143,7 @@ function Detail({ k }) {
     </section>
     <${Verdict} r=${tr}/>
     ${vals.filter(v => v != null).length > 1 && html`<section class="card"><${Trend} key=${k + 'e'} rows=${rows} vals=${vals} fit=${tr.fit && JUDGED.includes(tr.state) ? tr : null} label=${m.label + ', each session'}/></section>`}
+    <${HeartSets} k=${k} n=${ex.n}/>
     ${prev && html`<section class="card"><h2 class="h2">Sets vs last time</h2>
       <table class="cmp"><thead><tr><th>${latest.it.drop ? 'Drop' : 'Set'}</th><th>${short(prev.id)}</th><th>${short(latest.id)}</th><th>Change</th></tr></thead>
       <tbody>${compareSets(prev.it, latest.it, latest.it.drop).map(r => html`<tr><td>${r.k}</td><td class="muted">${r.a}</td><td><b>${r.b}</b></td><td class=${r.cls}>${r.ch}</td></tr>`)}</tbody></table></section>`}
@@ -1081,7 +1190,7 @@ function History() {
             <span class="dstat"><b>${n}</b><span>${n === 1 ? 'set' : 'sets'}</span></span>
             ${!q && html`<span class="chev"><${Icon} d=${o ? P.up : P.down} size=${20}/></span>`}</button>
           ${o && html`<div class="dbody">
-            ${items.map(it => html`<div class="hitem"><${Dot} n=${it.n}/><div class="grow"><b>${it.n}</b><p class="muted">${lineOf(it)}</p></div></div>`)}
+            ${!q && heartOf(s) ? html`<${HeartDay} d=${heartOf(s)} s=${s} full=${true}/>` : items.map(it => html`<div class="hitem"><${Dot} n=${it.n}/><div class="grow"><b>${it.n}</b><p class="muted">${lineOf(it)}</p></div></div>`)}
             <div class="dfoot"><span></span><button class="link" onClick=${() => { S.view = s.id; S.tab = 'log'; S.curFor = null; changed(); scrollTo(0, 0); }}>Edit this day</button></div></div>`}
         </section>`;
       })}`)}</div>
@@ -1109,7 +1218,7 @@ function Timer() {
 
 function App() {
   const [, setV] = useState(0);
-  useEffect(() => { bump = () => setV(v => v + 1); }, []);
+  useEffect(() => { bump = () => setV(v => v + 1); bump(); }, []);   // once now: a quick first sync can finish before this runs
   const tabs = [['log', 'Log', P.log], ['prog', 'Progress', P.prog], ['hist', 'History', P.hist]];
   return html`<div class="app">
     <main>${S.tab === 'log' ? html`<${Log}/>` : S.tab === 'prog' ? html`<${Progress}/>` : html`<${History}/>`}</main>
