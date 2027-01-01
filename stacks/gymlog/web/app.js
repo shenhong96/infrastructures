@@ -32,7 +32,7 @@ function parseLine(line) {
   if ((m = t.match(/^not doing\s+(.+)$/i))) return { n: canon(m[1]), skip: true, drop: false, note: '', sets: [] };
   if ((m = t.match(/^(.*?)\s+not (?:done|doing)\b\s*(.*)$/i))) return { n: canon(m[1]), skip: true, drop: false, note: m[2].trim(), sets: [] };
   const tok = t.split(/\s+/);
-  let i = tok.findIndex((x, k) => k > 0 && /^\d/.test(x));
+  let i = tok.findIndex((x, k) => k > 0 && (/^\d/.test(x) || /^bw$/i.test(x)));   // BW = bodyweight, no load
   if (i < 0) return { n: canon(t), skip: false, drop: false, note: '', sets: [], plain: true };
   const n = canon(tok.slice(0, i).join(' '));
   let wt = [], wtext = null, drop = false;
@@ -55,7 +55,7 @@ function parseLine(line) {
   else {
     const count = Math.max(wt.length, reps ? reps.length : 0, 1);
     sets = Array.from({ length: count }, (_, k) => ({
-      w: wtext !== null ? wtext : (wt[k] ?? wt[wt.length - 1] ?? ''),
+      w: wtext !== null ? (/^bw$/i.test(wtext) ? '' : wtext) : (wt[k] ?? wt[wt.length - 1] ?? ''),
       r: (reps && reps[k]) || '', done: true,
     }));
   }
@@ -72,7 +72,7 @@ function fmt(it) {
       ? s.st.map(g => g.w || '?').join('>') + ' x ' + s.st.map(g => g.r || '?').join('/')
       : s.st.map(g => g.w || '?').join('/')).join(' + ');
   } else {
-    const ws = ds.map(s => s.w || '?'), rs = ds.map(s => s.r || '?');
+    const ws = ds.map(s => s.w || (s.r ? 'BW' : '?')), rs = ds.map(s => s.r || '?');
     if (rs.every(r => r === '?')) body = ws.join('/');
     else if (ws.every(w => w === ws[0]) && !/^[\d.]+$/.test(ws[0])) body = ws[0] + ' x ' + rs.join('/');
     else body = ws.join('/') + ' ' + rs.join('/');
@@ -81,7 +81,8 @@ function fmt(it) {
 }
 
 /* "25 Oct: a; b" lines, or a date line followed by one exercise per line */
-const DATE_RE = /^(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?(?:\s+(\d{4}))?\s*[:\-]?\s*(.*)$/;
+// An optional weekday first ("Mon 28 Dec 2026", as Export writes it), so an export imports back.
+const DATE_RE = /^(?:(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*,?\s+)?(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?(?:\s+(\d{4}))?\s*[:\-]?\s*(.*)$/i;
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})\s*[:\-]?\s*(.*)$/;
 function parseLog(text, fallbackId) {
   const out = {}, now = new Date();
