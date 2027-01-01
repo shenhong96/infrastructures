@@ -10,8 +10,9 @@ const MON_LONG = ['January','February','March','April','May','June','July','Augu
 const pad = n => String(n).padStart(2, '0');
 const dayId = (d = new Date()) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 const fromId = id => { const [y, m, d] = id.split('-').map(Number); return new Date(y, m - 1, d); };
-const short = id => { const d = fromId(id); return d.getDate() + ' ' + MON[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); };
-const long = id => DOW[fromId(id).getDay()] + ' ' + short(id);
+// The year only when it's more than ~10 months back: on 1 Jan, "28 Dec" is clear enough.
+const short = id => { const d = fromId(id); return d.getDate() + ' ' + MON[d.getMonth()] + (Math.abs(Date.now() - d) > 300 * 864e5 ? ' ' + d.getFullYear() : ''); };
+const long = id => { const d = fromId(id); return DOW[d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear(); };   // exports keep the year
 const mmss = s => Math.floor(s / 60) + ':' + pad(s % 60);
 
 /* ---------- parsing their one-line format ---------- */
@@ -132,8 +133,29 @@ function lastFor(name, beforeId) {
   }
   return null;
 }
+const trainedBefore = id => live().filter(s => s.id < id && s.items.some(x => x.sets.some(z => z.done)));   // newest first
+const namesOf = s => new Set(s.items.filter(x => !x.skip && x.sets.some(z => z.done)).map(x => key(x.n)));
+function overlap(a, b) { const A = namesOf(a), B = namesOf(b); let n = 0; for (const x of A) if (B.has(x)) n++; return n / Math.max(1, new Set([...A, ...B]).size); }
+const SAME = 0.6;   // share of exercises two sessions need in common to count as the same workout
+// If you rotate workouts, today's is whatever followed the last time you did the previous one.
+function nextRoutine(id) {
+  const past = trainedBefore(id), prev = past[0];
+  if (!prev) return null;
+  for (let i = 1; i < Math.min(past.length, 30); i++) {
+    if (overlap(past[i], prev) >= SAME) { const after = past[i - 1]; return after !== prev && overlap(after, prev) < SAME ? after : prev; }
+  }
+  return prev;
+}
+const within = (a, b) => { const B = namesOf(b); return [...namesOf(a)].every(x => B.has(x)); };
+const sameWorkout = (a, b) => overlap(a, b) >= SAME || within(a, b) || within(b, a);   // a cut-short day is still that workout
+function routines(id) {   // the different workouts among recent sessions, newest first
+  const out = [];
+  for (const s of trainedBefore(id).slice(0, 20)) if (!out.some(r => sameWorkout(r, s))) out.push(s);
+  return out.slice(0, 4);
+}
 function templateFor(id) {
-  const prev = live().find(s => s.id < id && s.items.some(x => x.sets.some(z => z.done)));
+  const chosen = S.tpl && S.tpl[id] && S.sessions[S.tpl[id]];
+  const prev = chosen || nextRoutine(id);
   if (!prev) return { items: [], from: null };
   const items = prev.items.map(x => {
     const last = lastFor(x.n, id);
@@ -191,7 +213,7 @@ function toast(text, action) {
 let actx = null; const tones = [];
 function schedBeep() {
   tones.forEach(o => { try { o.stop(); } catch (e) {} }); tones.length = 0;
-  if (!S.settings.sound || !S.timer) return;
+  if (!S.settings.sound || !S.timer || S.timer.end <= Date.now()) return;   // rest already over: don't beep again on every unlock
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     actx.resume();
@@ -321,7 +343,8 @@ function addFromInput(id, text) {
   if (lines.some(x => !x.plain && x.sets.length)) startTimer(S.settings.rest);
   return true;
 }
-function moveItem(id, ii, d) { commit(id, s => { const j = ii + d; if (j < 0 || j >= s.items.length) return; [s.items[ii], s.items[j]] = [s.items[j], s.items[ii]]; }); S.open = id + ':' + (ii + d); }
+// Point the card at the moved exercise before the commit re-renders, or it jumps to the wrong one.
+function moveItem(id, ii, d) { const j = ii + d; S.curFor = S.view; S.cur = j; S.open = id + ':' + j; commit(id, s => { if (j < 0 || j >= s.items.length) return; [s.items[ii], s.items[j]] = [s.items[j], s.items[ii]]; }); }
 function removeItem(id, ii) { S.open = null; commit(id, s => { s.items.splice(ii, 1); }, 'Exercise removed'); }
 function deleteSession(id) {
   undoStep = [{ id, prev: clone(S.sessions[id]) }];
@@ -360,7 +383,79 @@ function exerciseList() {
   return [...seen.values()];
 }
 
-/* ---------- components ---------- */
+/* ---------- numbers behind the pictures ---------- */
+// Muscle group from the exercise name; order matters ("Lateral raise" is shoulders, not lats).
+const GROUPS = [
+  ['shoulders', 'Shoulders', /shoulder|overhead|lateral|raise|delt|military|face pull|arnold|upright/i],
+  ['legs', 'Legs', /squat|\bleg|lunge|calf|hamstring|quad|glute|\bhip|deadlift|\brdl|step.?up/i],
+  ['back', 'Back', /pull|row|\blat|chin|back|shrug/i],
+  ['chest', 'Chest', /bench|chest|fly|pec|push.?up|\bdip/i],
+  ['arms', 'Arms', /curl|tricep|pushdown|extension|skull|hammer|bicep/i],
+  ['core', 'Core', /\bab|crunch|plank|core|oblique/i],
+];
+const groupOf = n => { for (const [k, l, re] of GROUPS) if (re.test(n)) return { k, l }; return { k: 'other', l: 'Other' }; };
+const Dot = ({ n, k }) => html`<span class=${'gdot g-' + (k || groupOf(n).k)} aria-hidden="true"></span>`;
+
+const round1 = x => Math.round(x * 10) / 10;
+const stagesOf = (it, z) => it.drop ? z.st : [z];
+const doneSets = it => it.sets.filter(z => z.done);
+const complete = it => it.skip || (it.sets.length > 0 && it.sets.every(z => z.done));
+// Estimated one-rep max (Epley), so a heavier set of 6 and a lighter set of 12 compare fairly. Only the trend uses it.
+const e1 = (w, r) => { w = num(w); r = parseInt(r) || 0; return w == null || !r ? null : w * (1 + Math.min(r, 15) / 30); };
+function bestSet(it) {   // the set with the highest estimated max (or load, with no reps): { w, r, e, t }
+  let b = null;
+  for (const z of doneSets(it)) for (const g of stagesOf(it, z)) {
+    const r = parseInt(g.r) || 0, e = e1(g.w, g.r) ?? num(g.w) ?? (r ? r / 1000 : null);   // no load (bodyweight): most reps wins
+    if (e != null && (!b || e > b.e)) b = { w: g.w, r: g.r, e, t: (g.w || 'BW') + (g.r ? ' × ' + g.r : '') };
+  }
+  return b;
+}
+const bestE1 = it => { const b = bestSet(it); return b ? e1(b.w, b.r) : null; };
+const topSet = it => { const b = bestSet(it); return b ? b.t : ''; };
+const setsDay = (s, only) => s.items.reduce((a, it) => a + (it.skip || (only && !only(it)) ? 0 : doneSets(it).length), 0);
+const trained = () => live().filter(s => s.items.some(it => doneSets(it).length));
+const mondayOf = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return x; };
+const daysAgo = id => Math.round((new Date().setHours(0, 0, 0, 0) - fromId(id)) / 864e5);
+const agoText = n => n === 0 ? 'today' : n === 1 ? 'yesterday' : n + ' days ago';
+// Sessions of one exercise, oldest first. Today's counts only once that exercise is finished, so a half-done day can't drag a trend down.
+const doneHistory = k => historyOf(k).filter(r => r.id !== dayId() || complete(r.it));
+function weeks(n) {   // sets per week and per muscle group, oldest week first
+  const w0 = mondayOf(new Date()), out = [], at = {};
+  for (let k = n - 1; k >= 0; k--) { const s = new Date(w0); s.setDate(w0.getDate() - 7 * k); const o = { id: dayId(s), s, sets: 0, n: 0, g: {} }; out.push(o); at[o.id] = o; }
+  for (const s of trained()) {
+    const o = at[dayId(mondayOf(fromId(s.id)))]; if (!o) continue;
+    o.n++;
+    for (const it of s.items) if (!it.skip) { const c = doneSets(it).length, g = groupOf(it.n).k; o.sets += c; o.g[g] = (o.g[g] || 0) + c; }
+  }
+  return out;
+}
+function streak() {   // weeks in a row with a session; this week counts once you train, and doesn't break it before then
+  const ws = weeks(104); let i = ws.length - 1, c = 0;
+  if (!ws[i].n) i--;
+  while (i >= 0 && ws[i].n) { c++; i--; }
+  return c;
+}
+function stepFor(n) {   // the smallest load jump you've made on this exercise
+  const k = key(n), ws = new Set();
+  for (const s of live()) for (const it of s.items) if (key(it.n) === k) for (const z of doneSets(it)) for (const g of stagesOf(it, z)) { const w = num(g.w); if (w != null) ws.add(w); }
+  const v = [...ws].sort((a, b) => a - b), count = {};
+  for (let i = 1; i < v.length; i++) { const d = round1(v[i] - v[i - 1]); count[d] = (count[d] || 0) + 1; }
+  // the most common jump, so one typo (55 vs 55.5) can't set the step for good
+  const st = Object.keys(count).map(Number).sort((a, b) => count[b] - count[a] || a - b)[0];
+  return st || (v.length && v[v.length - 1] >= 20 ? 2.5 : 1);
+}
+function allTimeBest(n, beforeId) {
+  let b = null;
+  for (const r of historyOf(key(n))) if (r.id < beforeId) { const v = bestE1(r.it); if (v != null && (b == null || v > b)) b = v; }
+  return b;
+}
+function useWidth(def = 340) {
+  const ref = useRef(null); const [w, setW] = useState(def);
+  useEffect(() => { const el = ref.current; if (!el) return; const ro = new ResizeObserver(() => setW(el.clientWidth || def)); ro.observe(el); return () => ro.disconnect(); }, []);
+  return [ref, w];
+}
+
+/* ---------- small pictures ---------- */
 const P = {
   check: 'M5 12.5l4.5 4.5L19 7.5',
   log: 'M6.5 8v8M17.5 8v8M3.5 10v4M20.5 10v4M6.5 12h11',
@@ -368,44 +463,104 @@ const P = {
   hist: 'M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4M12 7.5V12l3 2',
   gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3.6 15H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9.7 4V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.7H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1.3z',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
-  plus: 'M12 5v14M5 12h14',
-  right: 'M9 6l6 6-6 6', down: 'M6 9l6 6 6-6', up: 'M6 15l6-6 6 6',
+  plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
+  right: 'M9 6l6 6-6 6', left: 'M15 6l-6 6 6 6', down: 'M6 9l6 6 6-6', up: 'M6 15l6-6 6 6',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
   timer: 'M12 8v5l3 2M9 2h6M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16z',
   trophy: 'M8 4h8v5a4 4 0 0 1-8 0V4zM8 6H4.5a3.5 3.5 0 0 0 4 4M16 6h3.5a3.5 3.5 0 0 1-4 4M12 13v4M8.5 20h7M10 17h4',
+  target: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 12h.01',
+  note: 'M5 4h10l4 4v12H5zM14 4v5h5M8 13h8M8 17h5',
   arrowUp: 'M12 19V5M6 11l6-6 6 6',
 };
 const Icon = ({ d, size = 22, w = 2 }) => html`<svg viewBox="0 0 24 24" width=${size} height=${size} aria-hidden="true" fill="none" stroke="currentColor" stroke-width=${w} stroke-linecap="round" stroke-linejoin="round"><path d=${d}/></svg>`;
-// Two simple drawings: a cable machine for station exercises, a dumbbell for the rest.
-const MACHINE = /pulldown|pushdown|cable|machine|press|fly|leg|row|extension|curl machine/i;
-const Equip = ({ n, big }) => html`<span class=${'equip' + (big ? ' big' : '')} aria-hidden="true">${MACHINE.test(n)
-  ? html`<svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 35V6h16v4M9 6h-2M25 10v12M21 22h8M9 26h14v4H9M6 35h20"/><path class="acc" d="M13 26h9" stroke-width="4"/></svg>`
-  : html`<svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h16"/><rect class="accf" x="6" y="13" width="6" height="14" rx="2"/><rect class="accf" x="28" y="13" width="6" height="14" rx="2"/><path d="M3.5 17v6M36.5 17v6"/></svg>`}</span>`;
 
-function beats(it, set, ph) {
-  if (!ph) return false;
-  const a = it.drop ? set.st[0] : set, b = it.drop ? ph.st && ph.st[0] : ph;
-  if (!a || !b) return false;
-  const w = num(a.w), pw = num(b.w), r = parseInt(a.r) || 0, pr = parseInt(b.r) || 0;
-  return w != null && pw != null && (w > pw || (w === pw && r > pr));
+function Spark({ vals, w = 56, h = 28 }) {
+  const v = vals.filter(x => x != null);
+  if (v.length < 2) return html`<span class="spark none" aria-hidden="true"></span>`;
+  const lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
+  const pts = v.map((x, i) => [3 + i / (v.length - 1) * (w - 6), h - 4 - (x - lo) / span * (h - 8)]);
+  const end = pts[pts.length - 1];
+  return html`<svg class=${'spark ' + (v[v.length - 1] > v[0] ? 'pos' : v[v.length - 1] < v[0] ? 'neg' : 'flat')} width=${w} height=${h} aria-hidden="true">
+    <polyline points=${pts.map(p => p.join(',')).join(' ')}/><circle cx=${end[0]} cy=${end[1]} r="3"/></svg>`;
 }
-const setText = (it, z) => it.drop
-  ? z.st.map(g => (g.w || '–') + (g.r ? ' × ' + g.r : '')).join(' → ')
-  : (z.w || '–') + (z.r ? ' × ' + z.r : '');
-const doneSets = it => it.sets.filter(z => z.done);
-const lineOf = it => it.skip ? 'Not doing' + (it.note ? ' · ' + it.note : '')
-  : (it.drop ? 'Drop set  ' : '') + doneSets(it).map(z => setText(it, z)).join('  ·  ') + (it.note ? '  ·  ' + it.note : '');
-const longD = id => DOW[fromId(id).getDay()] + ', ' + short(id);
-const firstPending = it => it.sets.findIndex(z => !z.done);
-const complete = it => it.skip || (it.sets.length > 0 && it.sets.every(z => z.done));
 
-function pickCurrent(items) {
-  if (S.curFor === S.view && items[S.cur]) return S.cur;
-  const i = items.findIndex(it => !complete(it));
-  return i < 0 ? 0 : i;
+// Training calendar: one square per day, darker for more sets.
+function Heat({ n = 18 }) {
+  const [ref, w] = useWidth();
+  const byDay = new Map(trained().map(s => [s.id, setsDay(s) || 1]));
+  const max = Math.max(1, ...byDay.values());
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const start = mondayOf(today); start.setDate(start.getDate() - 7 * (n - 1));
+  const L = 22, T = 16, gap = 3;
+  const cell = Math.max(8, Math.min(24, Math.floor((w - L - gap * (n - 1)) / n)));
+  const H = T + 7 * cell + 6 * gap;
+  const cells = [], months = [];
+  for (let c = 0; c < n; c++) for (let r = 0; r < 7; r++) {
+    const d = new Date(start); d.setDate(start.getDate() + c * 7 + r);
+    if (d > today) continue;
+    const x = L + c * (cell + gap), y = T + r * (cell + gap);
+    if (d.getDate() <= 7 && r === 0 && (!months.length || x - months[months.length - 1].x > 3 * cell)) months.push({ x, t: MON[d.getMonth()] });
+    const v = byDay.get(dayId(d)) || 0, lvl = v ? 1 + Math.min(3, Math.floor(v / max * 4)) : 0;
+    cells.push(html`<rect x=${x} y=${y} width=${cell} height=${cell} rx="3" class=${'hc l' + lvl + (d.getTime() === today.getTime() ? ' now' : '')}><title>${short(dayId(d))}${v ? ' · ' + v + ' sets' : ''}</title></rect>`);
+  }
+  return html`<div class="heat" ref=${ref}>
+    <svg width=${w} height=${H} role="img" aria-label=${`Training days, last ${n} weeks`}>
+      ${months.map(m => html`<text x=${m.x} y="10" class="tl">${m.t}</text>`)}
+      ${['M', 'W', 'F'].map((t, i) => html`<text x="0" y=${T + (i * 2) * (cell + gap) + cell - 2} class="tl">${t}</text>`)}
+      ${cells}
+    </svg>
+    <div class="legend" aria-hidden="true"><span>Fewer sets</span>${[0, 1, 2, 3, 4].map(l => html`<i class=${'hc l' + l}></i>`)}<span>More</span></div>
+  </div>`;
 }
-function choose(ii, si) { S.curFor = S.view; S.cur = ii; S.act = si == null ? null : { ii, si }; S.open = null; changed(); }
 
+// Sets per week, stacked by muscle group.
+function WeekStack({ ws, order }) {
+  const [ref, w] = useWidth();
+  const H = 130, T = 6, B = 20, n = ws.length, gap = 5, bw = Math.max(4, (w - gap * (n - 1)) / n);
+  const hi = Math.max(1, ...ws.map(x => x.sets)), sc = (H - T - B) / hi;
+  return html`<div ref=${ref}><svg width=${w} height=${H} role="img" aria-label="Sets each week by muscle group">
+    ${ws.map((x, i) => {
+      let y = H - B; const parts = [];
+      for (const g of order) { const c = x.g[g] || 0; if (!c) continue; const h = c * sc; y -= h; parts.push(html`<rect x=${i * (bw + gap)} y=${y + 0.5} width=${bw} height=${Math.max(0, h - 1)} class=${'sk g-' + g + (i === n - 1 ? '' : ' past')}/>`); }
+      return parts.length ? parts : html`<rect x=${i * (bw + gap)} y=${H - B - 2} width=${bw} height="2" rx="1" class="bar zero"/>`;
+    })}
+    <line x1="0" x2=${w} y1=${H - B} y2=${H - B} class="axis"/>
+    ${ws.map((x, i) => (n - 1 - i) % 4 === 0 && html`<text x=${i === n - 1 ? w : i * (bw + gap) + bw / 2} y=${H - 5} text-anchor=${i === n - 1 ? 'end' : 'middle'} class="tl">${i === n - 1 ? 'This week' : x.s.getDate() + ' ' + MON[x.s.getMonth()]}</text>`)}
+  </svg></div>`;
+}
+
+// Line over real dates, so a ten-day gap looks like one. Gold dots are new bests.
+function Trend({ rows, vals, label }) {
+  const [ref, w] = useWidth();
+  const pts = vals.map((v, i) => ({ v, i, t: fromId(rows[i].id).getTime() })).filter(p => p.v != null);
+  if (pts.length < 2) return html`<div ref=${ref}></div>`;
+  const H = 180, L = 36, R = 16, T = 22, B = 26, iw = Math.max(1, w - L - R);
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1;
+  const mn = Math.min(...pts.map(p => p.v)), mx = Math.max(...pts.map(p => p.v)), pad = (mx - mn) || mx * 0.1 || 1;
+  const lo = Math.max(0, Math.floor(mn - pad * 0.4)), hi = Math.ceil(mx + pad * 0.2);
+  const X = t => L + (t1 === t0 ? iw / 2 : (t - t0) / (t1 - t0) * iw), Y = v => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
+  let run = -Infinity; const pb = new Set();
+  for (const p of pts) if (p.v > run) { run = p.v; pb.add(p.i); }
+  const last = pts[pts.length - 1];
+  const area = `M${X(pts[0].t)},${Y(lo)} ` + pts.map(p => `L${X(p.t)},${Y(p.v)}`).join(' ') + ` L${X(last.t)},${Y(lo)} Z`;
+  return html`<figure class="chart" ref=${ref}><figcaption>${label}</figcaption>
+    <svg width=${w} height=${H} role="img" aria-label=${label}>
+      <line x1=${L} x2=${w - R} y1=${Y(hi)} y2=${Y(hi)} class="grid"/>
+      <line x1=${L} x2=${w - R} y1=${Y((hi + lo) / 2)} y2=${Y((hi + lo) / 2)} class="grid"/>
+      <line x1=${L} x2=${w - R} y1=${Y(lo)} y2=${Y(lo)} class="axis"/>
+      <text x=${L - 6} y=${Y(hi) + 4} text-anchor="end" class="tl">${hi}</text>
+      <text x=${L - 6} y=${Y(lo) + 4} text-anchor="end" class="tl">${lo}</text>
+      <text x=${L} y=${H - 6} class="tl">${short(rows[pts[0].i].id)}</text>
+      <text x=${w - R} y=${H - 6} text-anchor="end" class="tl">${short(rows[last.i].id)}</text>
+      <path d=${area} class="area"/>
+      <polyline fill="none" class="ln" points=${pts.map(p => X(p.t) + ',' + Y(p.v)).join(' ')}/>
+      ${pts.map(p => html`<circle cx=${X(p.t)} cy=${Y(p.v)} r=${p === last ? 5.5 : pb.has(p.i) ? 4 : 2.5} class=${'dot' + (pb.has(p.i) ? ' pb' : '') + (p === last ? ' last' : '')}/>`)}
+      <text x=${Math.min(X(last.t), w - R - 2)} y=${Y(last.v) - 11} text-anchor="end" class="tv">${round1(last.v)}</text>
+    </svg>
+    <p class="key"><i class="k-pb"></i> New best <i class="k-dot"></i> Session</p></figure>`;
+}
+
+/* ---------- sheets ---------- */
 function Sheet({ title, children }) {
   return html`<div class="sheet" role="dialog" aria-modal="true" aria-label=${title}>
     <div class="sheethead"><h2>${title}</h2><button class="link" onClick=${() => { S.sheet = null; changed(); }}>Done</button></div>
@@ -419,9 +574,9 @@ function Settings() {
     <label class="tog"><input id="sound" type="checkbox" checked=${S.settings.sound} onChange=${e => { S.settings.sound = e.currentTarget.checked; saveSettings(); changed(); }}/> Beep when rest is over</label>
     <h3>Sync</h3>
     <p class="muted">${syncLabel()}</p>
-    ${html`<form class="arow" onSubmit=${e => { e.preventDefault(); HOME.token = e.currentTarget.querySelector('input').value.trim(); LS.set('gl.token', HOME.token); HOME.state = 'idle'; homeSync(); toast('Sync key saved'); }}>
+    <form class="arow" onSubmit=${e => { e.preventDefault(); HOME.token = e.currentTarget.querySelector('input').value.trim(); LS.set('gl.token', HOME.token); HOME.state = 'idle'; homeSync(); toast('Sync key saved'); }}>
       <label class="nl">Sync key, only if the server asks for one<input id="synckey" type="password" autocomplete="off" value=${HOME.token} onInput=${e => { HOME.token = e.currentTarget.value; }}/></label>
-      <button type="submit">Save</button></form>`}
+      <button type="submit">Save</button></form>
   </${Sheet}>`;
 }
 
@@ -451,47 +606,107 @@ function DaySheet() {
     </form></${Sheet}>`;
 }
 
-function SetRow({ id, ii, si, it, set, ph, active }) {
+function Head({ title, sub, menu, children }) {
+  return html`<header class="ph"><div class="grow"><h1>${title}</h1>${sub && html`<p class="sub">${sub}</p>`}</div>
+    ${children}
+    ${menu && html`<button class="iconbtn" aria-label="More options" aria-expanded=${!!S.hmenu} onClick=${() => { S.hmenu = !S.hmenu; S.confirmDel = false; changed(); }}><${Icon} d=${P.more} w=${3}/></button>`}
+    <button class="iconbtn" aria-label="Settings" onClick=${() => { S.sheet = 'settings'; S.hmenu = false; changed(); }}><${Icon} d=${P.gear}/></button></header>
+    ${menu && S.hmenu && html`<div class="popmenu" role="menu">${menu}</div>`}`;
+}
+
+/* ---------- Log ---------- */
+const loadText = g => g.w || (g.r ? 'BW' : '–');   // reps with no load read as bodyweight
+const setText = (it, z) => it.drop
+  ? z.st.map(g => loadText(g) + (g.r ? ' × ' + g.r : '')).join(' → ')
+  : loadText(z) + (z.r ? ' × ' + z.r : '');
+const lineOf = it => it.skip ? 'Not doing' + (it.note ? ' · ' + it.note : '')
+  : (it.drop ? 'Drop set  ' : '') + doneSets(it).map(z => setText(it, z)).join('  ·  ') + (it.note ? '  ·  ' + it.note : '');
+const longD = id => DOW[fromId(id).getDay()] + ', ' + short(id);
+const firstPending = it => it.sets.findIndex(z => !z.done);
+
+function pickCurrent(items) {
+  if (S.curFor === S.view && items[S.cur]) return S.cur;
+  const i = items.findIndex(it => !complete(it));
+  return i < 0 ? 0 : i;
+}
+function choose(ii, si) { S.curFor = S.view; S.cur = ii; S.act = si == null ? null : { ii, si }; S.open = null; changed(); }
+
+// Change against the same set last time, shown under the number that moved.
+function moved(it, set, ph, f) {
+  if (!ph || !set.done) return null;
+  const a = it.drop ? set.st[0] : set, b = it.drop ? ph.st && ph.st[0] : ph;
+  if (!a || !b) return null;
+  const x = f === 'w' ? num(a.w) : parseInt(a.r), y = f === 'w' ? num(b.w) : parseInt(b.r);
+  if (x == null || y == null || isNaN(x) || isNaN(y) || x === y) return null;
+  return html`<span class=${'dl ' + (x > y ? 'pos' : 'neg')}>${(x > y ? '+' : '−') + round1(Math.abs(x - y))}</span>`;
+}
+
+function nudge(id, ii, si, f, d, ph) {
+  const it = sessionView(id).s.items[ii], z = it.sets[si];
+  const base = num(z[f]) ?? num(ph && ph[f]) ?? 0;
+  setField(id, ii, si, f, String(Math.max(0, round1(base + d))));
+}
+
+function SetRow({ id, ii, si, it, set, ph, active, pb }) {
   const done = set.done;
   const prev = ph ? setText(it, ph) : '–';
-  const up = beats(it, set, ph);
-  const status = html`<button class=${'st' + (done ? ' done' : '')} aria-pressed=${done} aria-label=${done ? `Set ${si + 1} logged, tap to undo` : `Log set ${si + 1}`} onClick=${e => { e.stopPropagation(); logOne(id, ii, si); }}>
-    ${done ? html`<${Icon} d=${P.check} size=${16} w=${3}/>` : ''}</button>`;
+  const undo = html`<button class="st done" aria-pressed="true" aria-label=${`Set ${si + 1} logged, tap to undo`} onClick=${e => { e.stopPropagation(); logOne(id, ii, si); }}><${Icon} d=${P.check} size=${16} w=${3}/></button>`;
+  const dash = html`<span class="faint">—</span>`;
   if (!active) {
     return html`<div class=${'row' + (done ? ' isdone' : '')} role="button" tabindex="0" aria-label=${`Edit set ${si + 1}`}
       onClick=${() => choose(ii, si)} onKeyDown=${e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); choose(ii, si); } }}>
       <span class="c-set">${si + 1}</span><span class="c-prev">${prev}</span>
       ${it.drop
-        ? html`<span class="c-drop">${done ? setText(it, set) : html`<span class="ghost">${prev}</span>`}</span>`
-        : html`<span class="c-load">${set.w || html`<span class="ghost">${ph ? ph.w : '–'}</span>`}</span><span class="c-reps">${set.r || html`<span class="ghost">${ph && ph.r ? ph.r : '–'}</span>`}${up ? html`<span class="up" aria-label="More than last time">▲</span>` : ''}</span>`}
-      ${status}</div>`;
+        ? html`<span class="c-drop">${done ? setText(it, set) : dash}</span>`
+        : html`<span class="c-load"><span class="v">${done ? set.w || '–' : set.w || dash}</span>${moved(it, set, ph, 'w')}</span>
+               <span class="c-reps"><span class="v">${done ? set.r || '–' : set.r || dash}</span>${moved(it, set, ph, 'r')}</span>`}
+      ${done ? html`${pb && html`<span class="pbmark" title="New best"><${Icon} d=${P.trophy} size=${15}/></span>`}${undo}` : html`<span class="st blank2" aria-hidden="true"></span>`}</div>`;
   }
   const inp = (f, j, label, mode) => {
     const g = j == null ? set : set.st[j], p = j == null ? ph : ph && ph.st && ph.st[j];
     return html`<input id=${`${f}-${id}-${ii}-${si}${j == null ? '' : '-' + j}`} aria-label=${label} inputmode=${mode} autocomplete="off"
       value=${g[f]} placeholder=${(p && p[f]) || (f === 'r' && j != null ? 'reps' : '–')} onInput=${e => setField(id, ii, si, f, e.currentTarget.value, j)}/>`;
   };
+  const step = stepFor(it.n);
   return html`<div class="row active">
     <span class="c-set">${si + 1}</span><span class="c-prev">${prev}</span>
     ${it.drop
       ? html`<span class="c-drop stages">${set.st.map((g, j) => html`${j > 0 && html`<span class="arr" aria-hidden="true">→</span>`}<span class="stage">${inp('w', j, `Drop ${j + 1} load`, 'decimal')}${inp('r', j, `Drop ${j + 1} reps`, 'numeric')}</span>`)}</span>`
-      : html`<span class="c-load">${inp('w', null, `Set ${si + 1} load`, 'decimal')}</span><span class="c-reps">${inp('r', null, `Set ${si + 1} reps`, 'numeric')}${up ? html`<span class="up" aria-label="More than last time">▲</span>` : ''}</span>`}
-    ${status}</div>`;
+      : html`<span class="c-load">${inp('w', null, `Set ${si + 1} load`, 'decimal')}</span><span class="c-reps">${inp('r', null, `Set ${si + 1} reps`, 'numeric')}</span>`}
+    ${done ? undo : html`<span class="st blank2" aria-hidden="true"></span>`}</div>
+    ${!it.drop && !done && html`<div class="steppers">
+      <span class="stp"><button aria-label=${`Load minus ${step}`} onClick=${() => nudge(id, ii, si, 'w', -step, ph)}><${Icon} d=${P.minus}/></button><span>Load ±${step}</span><button aria-label=${`Load plus ${step}`} onClick=${() => nudge(id, ii, si, 'w', step, ph)}><${Icon} d=${P.plus}/></button></span>
+      <span class="stp"><button aria-label="One rep fewer" onClick=${() => nudge(id, ii, si, 'r', -1, ph)}><${Icon} d=${P.minus}/></button><span>Reps</span><button aria-label="One rep more" onClick=${() => nudge(id, ii, si, 'r', 1, ph)}><${Icon} d=${P.plus}/></button></span>
+    </div>`}`;
 }
 
 function logOne(id, ii, si) {
   const it = sessionView(id).s.items[ii];
   const was = it.sets[si].done;
+  const today = doneSets(it).map(z => bestSet({ drop: it.drop, sets: [z] })).filter(b => b && b.r).map(b => b.e);
+  const best = Math.max(allTimeBest(it.n, id) ?? Infinity, ...today);   // must beat earlier days and today's other sets
   toggle(id, ii, si);
   const after = sessionView(id).s.items[ii];
   if (was || !after.sets[si].done) return;
   S.act = null;
+  const b = bestSet({ drop: after.drop, sets: [after.sets[si]] });
+  if (isFinite(best) && b && b.r && b.e > best) toast('New best on ' + after.n + ': ' + b.t);
   if (complete(after)) {           // move on to the next unfinished exercise
     const items = sessionView(id).s.items;
     const next = items.findIndex((x, k) => k !== ii && !complete(x));
     if (next >= 0) { S.curFor = S.view; S.cur = next; }
   }
   changed();
+}
+
+// The smallest step that beats last time's best set: one more rep, or the next load up for the same reps.
+function targetFor(it, last) {
+  const b = last && bestSet(last.it);
+  if (!b || !parseInt(b.r)) return null;
+  if (num(b.w) == null) return [(b.w || 'BW') + ' × ' + (parseInt(b.r) + 1)];   // bodyweight: one more rep
+  const st = stepFor(it.n);
+  const heavier = round1(num(b.w) + st) + ' × ' + b.r;
+  return parseInt(b.r) >= 15 ? [heavier] : [b.w + ' × ' + (parseInt(b.r) + 1), heavier];   // past 15 reps the estimate stops counting reps
 }
 
 function Current({ id, ii, it, count }) {
@@ -501,29 +716,45 @@ function Current({ id, ii, it, count }) {
   const actSi = S.act && S.act.ii === ii && it.sets[S.act.si] ? S.act.si : pend;
   const target = actSi >= 0 && it.sets[actSi] && !it.sets[actSi].done ? actSi : pend;
   const toggleMenu = () => { S.open = editing ? null : id + ':' + ii; changed(); };
-  return html`<section class="cur">
-    <div class="curhead"><${Equip} n=${it.n} big=${true}/>
-      <div class="grow"><h2>${it.n}</h2><p class="muted">${it.skip ? 'Not doing today' : Pl.last ? 'Last time · ' + short(Pl.last.id) : 'First time logging this'}${it.drop ? ' · drop set' : ''}</p></div>
+  const g = groupOf(it.n), tg = !it.drop && targetFor(it, Pl.last), note = it.note || (Pl.last && Pl.last.it.note);
+  const prior = allTimeBest(it.n, id);
+  let topSi = -1, topE = -Infinity;   // today's single best set gets the trophy, if it beats every earlier day
+  it.sets.forEach((z, si) => { if (!z.done) return; const b = bestSet({ drop: it.drop, sets: [z] }); if (b && b.r && b.e > topE) { topE = b.e; topSi = si; } });
+  const pbSi = prior != null && topE > prior ? topSi : -1;
+  let preview = '';
+  if (target >= 0 && !it.drop) {
+    const z = it.sets[target], p = Pl.get(target) || {};
+    const w = z.w || p.w, r = z.r || p.r;
+    if (w || r) preview = (w || '–') + ' × ' + (r || '–');
+  }
+  return html`<section class="card cur">
+    <div class="curhead"><${Dot} n=${it.n}/>
+      <div class="grow"><p class="eyebrow">Exercise ${ii + 1} of ${count} · ${g.l}</p><h2>${it.n}</h2></div>
       <button class="iconbtn" aria-expanded=${editing} aria-label=${'Options for ' + it.n} onClick=${toggleMenu}><${Icon} d=${P.more} w=${3}/></button></div>
+    <div class="facts">
+      ${it.skip ? html`<p class="muted small">Not doing today</p>` : !Pl.last ? html`<p class="muted small">First time logging this</p>` : !tg ? html`<p class="muted small">Last time ${short(Pl.last.id)} · best <b class="ink">${topSet(Pl.last.it)}</b></p>` : ''}
+      ${tg && !it.skip && html`<p class="target"><${Icon} d=${P.target} size=${16}/> Beat ${short(Pl.last.id)}: <b>${tg[0]}</b>${tg[1] && html` or <b>${tg[1]}</b>`}</p>`}
+      ${note && html`<p class="note"><${Icon} d=${P.note} size=${16}/> ${note}${!it.note ? html` <span class="faint">· ${short(Pl.last.id)}</span>` : ''}</p>`}
+    </div>
     ${editing && html`<div class="menu">
-      <label class="nl">Note<input value=${it.note} placeholder="Anything to remember" onInput=${e => commit(id, s => { s.items[ii].note = e.currentTarget.value; }, false)}/></label>
+      <label class="nl">Note<input value=${it.note} placeholder="Seat height, pin, cue…" onInput=${e => commit(id, s => { s.items[ii].note = e.currentTarget.value; }, false)}/></label>
       <div class="mrow">
         <button onClick=${() => setDrop(id, ii, !it.drop)}>${it.drop ? 'Make normal sets' : 'Make it a drop set'}</button>
         ${it.drop && html`<button onClick=${() => addStage(id, ii)}>Add a drop</button>`}
         <button onClick=${() => { commit(id, s => { s.items[ii].skip = !s.items[ii].skip; }); S.open = null; changed(); }}>${it.skip ? 'Do it after all' : 'Not doing today'}</button>
+        <button onClick=${() => { addSet(id, ii); S.open = null; changed(); }}>Add a set</button>
         ${it.sets.length > 0 && html`<button onClick=${() => removeSet(id, ii, it.sets.length - 1)}>Remove last set</button>`}
-        <button disabled=${ii === 0} onClick=${() => { moveItem(id, ii, -1); S.cur = ii - 1; }}>Move up</button>
-        <button disabled=${ii === count - 1} onClick=${() => { moveItem(id, ii, 1); S.cur = ii + 1; }}>Move down</button>
+        <button disabled=${ii === 0} onClick=${() => moveItem(id, ii, -1)}>Move up</button>
+        <button disabled=${ii === count - 1} onClick=${() => moveItem(id, ii, 1)}>Move down</button>
         <button class="danger" onClick=${() => { removeItem(id, ii); S.cur = 0; S.curFor = null; }}>Remove exercise</button>
       </div></div>`}
     ${!it.skip && html`
-      <div class="row head" aria-hidden="true"><span class="c-set">Set</span><span class="c-prev">Previous</span>
+      <div class="row head" aria-hidden="true"><span class="c-set">Set</span><span class="c-prev">Last</span>
         ${it.drop ? html`<span class="c-drop">Each drop: load, reps</span>` : html`<span class="c-load">Load</span><span class="c-reps">Reps</span>`}<span class="st blank"></span></div>
-      ${it.sets.map((set, si) => html`<${SetRow} id=${id} ii=${ii} si=${si} it=${it} set=${set} ph=${Pl.get(si)} active=${si === actSi}/>`)}
+      ${it.sets.map((set, si) => html`<${SetRow} id=${id} ii=${ii} si=${si} it=${it} set=${set} ph=${Pl.get(si)} active=${si === actSi} pb=${si === pbSi}/>`)}
       ${target >= 0
-        ? html`<button class="primary big" onClick=${() => logOne(id, ii, target)}><${Icon} d=${P.check} w=${3}/> Log set ${target + 1}</button>`
-        : html`<p class="alldone"><${Icon} d=${P.check} w=${3}/> All ${it.sets.length} sets logged</p>`}
-      <button class="link" onClick=${() => addSet(id, ii)}>Add a set</button>`}
+        ? html`<button class="primary big" onClick=${() => logOne(id, ii, target)}><${Icon} d=${P.check} w=${3}/> Log set ${target + 1}${preview && html`<span class="pv">${preview}</span>`}</button>`
+        : html`<div class="alldone"><${Icon} d=${P.check} w=${3}/> All ${it.sets.length} sets logged<button class="link" onClick=${() => addSet(id, ii)}>Add a set</button></div>`}`}
   </section>`;
 }
 
@@ -540,70 +771,66 @@ function AddBox({ id, items }) {
       <button class="primary" type="submit">Add</button></div>
       <datalist id="exnames">${exerciseList().map(x => html`<option value=${x.n}/>`)}</datalist>
     </form>
-    ${others.length > 0 && html`<div class="chips">${others.map(x => html`<button class="chip" onClick=${() => pick(x.n)}>${x.n}</button>`)}</div>`}
+    ${others.length > 0 && html`<div class="chips">${others.map(x => html`<button class="chip" onClick=${() => pick(x.n)}><${Dot} n=${x.n}/>${x.n}</button>`)}</div>`}
   </section>`;
+}
+
+const groupsIn = s => [...new Map(s.items.filter(it => !it.skip).map(it => { const x = groupOf(it.n); return [x.k, x]; })).values()];
+
+// One segment per exercise, sized by its sets and filled as you log them.
+function Strip({ items, cur, done, total }) {
+  return html`<section class="strip" aria-label=${`${done} of ${total} sets logged`}>
+    <p class="stripn"><b>${done}</b> of ${total} sets<span class="muted"> · ${items.filter(x => !x.skip).length} exercises</span></p>
+    <div class="segs">${items.map((it, i) => it.skip ? null : html`<span class=${'segx' + (i === cur ? ' here' : '')} style=${{ flexGrow: Math.max(1, it.sets.length) }}>
+      <i class=${'g-' + groupOf(it.n).k} style=${{ width: (it.sets.length ? doneSets(it).length / it.sets.length * 100 : 0) + '%' }}></i></span>`)}</div>
+  </section>`;
+}
+
+function Pips({ it }) {
+  if (it.skip || !it.sets.length) return null;
+  return html`<span class="pips" aria-hidden="true">${it.sets.slice(0, 6).map(z => html`<i class=${z.done ? 'on' : ''}></i>`)}</span>`;
 }
 
 function Log() {
   const id = S.view, today = dayId();
-  const { s, virtual } = sessionView(id);
+  const { s, virtual, from } = sessionView(id);
   const items = s.items, cur = pickCurrent(items);
   const live_ = items.filter(x => !x.skip);
   const total = live_.reduce((a, it) => a + it.sets.length, 0);
   const done = live_.reduce((a, it) => a + doneSets(it).length, 0);
+  const adding = S.adding || items.length === 0;
+  const isFrom = r => !!from && (r.id === from || (S.sessions[from] && sameWorkout(r, S.sessions[from])));
+  const rts = virtual ? routines(id).sort((a, b) => isFrom(b) - isFrom(a)) : [];
+  const menu = html`
+    <button role="menuitem" onClick=${() => { S.hmenu = false; S.sheet = 'day'; changed(); }}>Log an earlier day</button>
+    ${!virtual && (S.confirmDel
+      ? html`<button role="menuitem" class="danger strong" onClick=${() => { S.hmenu = false; S.confirmDel = false; deleteSession(id); }}>Tap again to delete ${id === today ? 'today' : short(id)}</button>`
+      : html`<button role="menuitem" class="danger" onClick=${() => { S.confirmDel = true; changed(); }}>Delete this day…</button>`)}`;
   return html`<div class="wrap page">
-    <header class="ph"><div class="grow"><h1>${id === today ? 'Today' : 'Earlier day'}</h1>
-      <p class="sub">${longD(id)}${id !== today ? html` · <button class="link inline" onClick=${() => { S.view = today; changed(); }}>Back to today</button>` : ''}</p></div>
-      <button class="iconbtn" aria-label="Settings" onClick=${() => { S.sheet = 'settings'; changed(); }}><${Icon} d=${P.gear}/></button></header>
-    <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax=${total} aria-valuenow=${done} aria-label="Sets logged"><span style=${{ width: (total ? done / total * 100 : 0) + '%' }}></span></div>
-    <div class="meterlab"><span>${done} ${done === 1 ? 'set' : 'sets'} logged</span><span>${live_.length} ${live_.length === 1 ? 'exercise' : 'exercises'}</span></div>
+    <${Head} title=${id === today ? 'Today' : 'Earlier day'} menu=${menu} sub=${html`${longD(id)}${id !== today ? html` · <button class="link inline" onClick=${() => { S.view = today; changed(); }}>Back to today</button>` : ''}`}/>
+    ${rts.length > 1 && html`<section class="routines"><p class="eyebrow">Next in your rotation</p>
+      <div class=${'rchips' + (rts.length === 2 ? ' two' : '')}>${rts.map(r => html`<button class=${'rchip' + (isFrom(r) ? ' on' : '')} aria-pressed=${isFrom(r)} onClick=${() => { S.tpl = Object.assign({}, S.tpl, { [id]: r.id }); S.curFor = null; S.act = null; S.open = null; changed(); }}>
+        <span class="rdots">${groupsIn(r).map(x => html`<${Dot} k=${x.k}/>`)}</span><span>${groupsIn(r).map(x => x.l).slice(0, 3).join(' · ')}</span><small>${short(r.id)}</small></button>`)}</div></section>`}
+    ${items.length > 0 && html`<${Strip} items=${items} cur=${cur} done=${done} total=${total}/>`}
     ${items.length === 0 && html`<p class="muted empty">Add your first exercise below. A written log can go in from History, under the ⋯ menu.</p>`}
     ${items[cur] && html`<${Current} key=${id + cur} id=${id} ii=${cur} it=${items[cur]} count=${items.length}/>`}
     <div class="sechead"><h2>${items.length > 1 ? 'Up next' : 'Exercises'}</h2>
-      <button class="iconbtn pri" aria-label="Add an exercise" aria-expanded=${!!S.adding} onClick=${() => { S.adding = !S.adding; changed(); }}><${Icon} d=${P.plus} w=${2.5}/></button></div>
-    ${S.adding && html`<${AddBox} id=${id} items=${items}/>`}
-    <ul class="list">${items.map((it, ii) => ii === cur ? null : html`<li><button class="item" onClick=${() => { choose(ii); scrollTo(0, 0); }}>
-      <${Equip} n=${it.n}/><span class="grow">${it.n}</span>
-      <span class=${'tail' + (complete(it) && !it.skip ? ' ok' : '')}>${it.skip ? 'Not doing' : complete(it) ? 'Done' : doneSets(it).length ? doneSets(it).length + ' of ' + it.sets.length : ''}</span>
-      <${Icon} d=${P.right}/></button></li>`)}</ul>
-    <p class="foot muted">${syncLabel()}${!virtual ? html` · <button class="link inline danger" onClick=${() => deleteSession(id)}>Delete this day</button>` : ''}</p>
+      <button class="iconbtn pri" aria-label="Add an exercise" aria-expanded=${adding} onClick=${() => { S.adding = !S.adding; changed(); }}><${Icon} d=${P.plus} w=${2.5}/></button></div>
+    ${adding && html`<${AddBox} id=${id} items=${items}/>`}
+    <ul class="list">${items.map((it, ii) => ({ it, ii })).sort((a, b) => complete(a.it) - complete(b.it)).map(({ it, ii }) => {
+      if (ii === cur) return null;
+      const last = lastFor(it.n, id), fin = complete(it) && !it.skip;
+      const sub = it.skip ? 'Not doing today' : fin ? lineOf(it) : (it.sets.length + ' sets') + (last ? ' · last best ' + topSet(last.it) : '');
+      return html`<li><button class=${'item' + (fin ? ' fin' : '')} onClick=${() => { choose(ii); scrollTo(0, 0); }}>
+        <${Dot} n=${it.n}/><span class="grow"><span class="iname">${it.n}</span><span class="isub">${sub}</span></span>
+        ${fin ? html`<span class="okmark"><${Icon} d=${P.check} size=${16} w=${3}/></span>` : html`<${Pips} it=${it}/>`}<${Icon} d=${P.right} size=${18}/></button></li>`;
+    })}</ul>
+    <p class="foot muted">${syncLabel()}</p>
   </div>`;
 }
 
-function Chart({ rows, pick, label, bars }) {
-  const ref = useRef(null);
-  const [w, setW] = useState(320);
-  useEffect(() => {
-    const el = ref.current; if (!el) return;
-    const ro = new ResizeObserver(() => setW(el.clientWidth || 320)); ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  const pts = rows.map(r => pick(r)).map((v, i) => ({ v, i })).filter(p => p.v != null);
-  const H = 150, L = 34, R = 12, T = 14, B = 24;
-  if (!pts.length) return html`<div ref=${ref}></div>`;
-  const lo = 0, hi = Math.max(...pts.map(p => p.v)) || 1;   // axis from zero so small changes aren't exaggerated
-  const n = rows.length, iw = Math.max(1, w - L - R);
-  const X = i => L + (n === 1 ? iw / 2 : (i / (n - 1)) * iw);
-  const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const bw = Math.max(3, Math.min(18, iw / n * 0.6));
-  const last = pts[pts.length - 1];
-  return html`<figure class="chart" ref=${ref}>
-    <figcaption>${label}</figcaption>
-    <svg width=${w} height=${H} role="img" aria-label=${label}>
-      <line x1=${L} x2=${w - R} y1=${Y(lo)} y2=${Y(lo)} class="axis"/>
-      <text x=${L - 6} y=${Y(hi) + 4} text-anchor="end" class="tl">${hi}</text>
-      <text x=${L - 6} y=${Y(lo) + 4} text-anchor="end" class="tl">0</text>
-      <text x=${L} y=${H - 6} class="tl">${short(rows[0].id)}</text>
-      ${n > 1 && html`<text x=${w - R} y=${H - 6} text-anchor="end" class="tl">${short(rows[n - 1].id)}</text>`}
-      ${bars
-        ? pts.map(p => html`<rect x=${X(p.i) - bw / 2} y=${Y(p.v)} width=${bw} height=${Y(lo) - Y(p.v)} rx="2" class=${p === last ? 'bar hot' : 'bar'}/>`)
-        : html`<polyline fill="none" class="ln" points=${pts.map(p => X(p.i) + ',' + Y(p.v)).join(' ')}/>
-               ${pts.map(p => html`<circle cx=${X(p.i)} cy=${Y(p.v)} r=${p === last ? 5 : 3} class=${p === last ? 'dot hot' : 'dot'}/>`)}`}
-      <text x=${Math.min(X(last.i), w - R - 4)} y=${Y(last.v) - 9} text-anchor="end" class="tv">${last.v}</text>
-    </svg></figure>`;
-}
-
-const sign = d => d > 0 ? '+' + (+d.toFixed(2)) : d < 0 ? '−' + (+(-d).toFixed(2)) : '—';
+/* ---------- Progress ---------- */
+const sign = d => d > 0 ? '+' + (+d.toFixed(2)) : d < 0 ? '−' + (+(-d).toFixed(2)) : '';
 function compareSets(a, b, drop) {   // a: previous item, b: latest item
   const A = drop ? (doneSets(a)[0] || { st: [] }).st : doneSets(a), Bz = drop ? (doneSets(b)[0] || { st: [] }).st : doneSets(b);
   return Array.from({ length: Math.max(A.length, Bz.length) }, (_, k) => {
@@ -611,102 +838,179 @@ function compareSets(a, b, drop) {   // a: previous item, b: latest item
     let ch = '', cls = '';
     if (x && y) {
       const dw = (num(y.w) || 0) - (num(x.w) || 0), dr = (parseInt(y.r) || 0) - (parseInt(x.r) || 0);
-      ch = dw ? sign(dw) + ' load' : sign(dr);
-      cls = (dw || dr) > 0 ? 'pos' : (dw || dr) < 0 ? 'neg' : '';
+      ch = [dw && sign(dw) + ' load', dr && sign(dr) + (Math.abs(dr) === 1 ? ' rep' : ' reps')].filter(Boolean).join(', ') || 'Same';
+      const ex = bestE1({ drop: false, sets: [Object.assign({}, x, { done: true })] }), ey = bestE1({ drop: false, sets: [Object.assign({}, y, { done: true })] });
+      const s = ex != null && ey != null ? ey - ex : dw || dr;   // mixed change (+load, −reps): judge it by the estimated max
+      cls = s > 0.05 ? 'pos' : s < -0.05 ? 'neg' : '';
     }
-    const t = z => z ? (z.w || '–') + (z.r ? ' × ' + z.r : '') : '–';
+    const t = z => z ? loadText(z) + (z.r ? ' × ' + z.r : '') : '–';
     return { k: k + 1, a: t(x), b: t(y), ch, cls };
   });
+}
+const pct = (a, b) => a != null && b ? Math.round((a - b) / b * 100) : null;
+function metricFor(rows) {
+  const load = rows.some(r => r.st.top != null), reps = rows.some(r => r.st.reps);
+  if (!load && reps) return { f: r => { const b = bestSet(r.it); return b && parseInt(b.r) || null; }, label: 'Most reps in a set', short: 'Reps' };   // bodyweight
+  return reps ? { f: r => bestE1(r.it), label: 'Estimated 1-rep max', short: 'Est. max' } : { f: r => r.st.top, label: 'Top load', short: 'Top' };
+}
+
+// For each muscle group: sets in the last 7 days against the 4 weeks before, and how long since you trained it.
+function Balance() {
+  const now = new Date().setHours(0, 0, 0, 0), G = {};
+  for (const s of trained()) {
+    const age = Math.round((now - fromId(s.id)) / 864e5);
+    for (const it of s.items) {
+      if (it.skip || !doneSets(it).length) continue;
+      const g = groupOf(it.n), o = G[g.k] = G[g.k] || { g, wk: 0, prior: 0, last: null };
+      if (age < 7) o.wk += doneSets(it).length; else if (age < 35) o.prior += doneSets(it).length;
+      if (o.last == null || age < o.last) o.last = age;
+    }
+  }
+  const rows = Object.values(G).sort((a, b) => a.last - b.last);
+  if (!rows.length) return null;
+  const hi = Math.max(1, ...rows.map(r => Math.max(r.wk, r.prior / 4)));
+  return html`<section class="card"><h2 class="h2">Muscle groups</h2><p class="muted small cap">Sets in the last 7 days. The tick is your weekly average over the 4 weeks before.</p>
+    <ul class="bal">${rows.map(r => html`<li>
+      <span class="bname"><${Dot} k=${r.g.k}/>${r.g.l}</span>
+      <span class="btrack"><i class=${'g-' + r.g.k} style=${{ width: r.wk / hi * 100 + '%' }}></i>${r.prior > 0 && html`<b class="tick" style=${{ left: r.prior / 4 / hi * 100 + '%' }}></b>`}</span>
+      <span class="bnum">${r.wk}</span>
+      <span class=${'bago' + (r.last >= 7 ? ' stale' : '')}>${agoText(r.last)}</span></li>`)}</ul></section>`;
+}
+
+function Overview() {
+  const list = exerciseList();
+  const ws = weeks(12), all = trained();
+  const month = all.filter(s => daysAgo(s.id) < 30).length;
+  const full = ws.slice(-9, -1), avg = round1(full.reduce((a, w) => a + w.n, 0) / full.length);   // the 8 finished weeks
+  const order = GROUPS.map(g => g[0]).concat('other').filter(g => ws.some(w => w.g[g]));
+  const st = streak();
+  return html`<div class="wrap page">
+    <${Head} title="Progress"/>
+    <section class="card">
+      <div class="stats">
+        <div><b>${month}</b><span>sessions in the last 30 days</span></div>
+        <div><b>${st}</b><span>${st === 1 ? 'week' : 'weeks'} in a row</span></div>
+        <div><b>${avg}</b><span>a week, last 8 weeks</span></div>
+      </div>
+      <${Heat}/>
+    </section>
+    <section class="card"><div class="caph"><h2 class="h2">Sets each week</h2><span class="muted small">This week <b class="ink">${ws[ws.length - 1].sets}</b></span></div>
+      <${WeekStack} ws=${ws} order=${order}/>
+      <div class="glegend">${order.map(g => html`<span><${Dot} k=${g}/>${g === 'other' ? 'Other' : GROUPS.find(x => x[0] === g)[1]}</span>`)}</div>
+    </section>
+    <${Balance}/>
+    <div class="sechead"><h2>Exercises</h2><span class="muted small">trend over last 6</span></div>
+    <ul class="list">${list.map(x => {
+      const rows = doneHistory(x.k); if (!rows.length) return null;
+      const m = metricFor(rows), tail = rows.slice(-6).map(m.f).filter(v => v != null);
+      const ch = tail.length > 1 ? pct(tail[tail.length - 1], tail[0]) : null;
+      const best = rows.reduce((b, r) => (m.f(r) ?? -1) > (m.f(b) ?? -1) ? r : b, rows[0]);
+      return html`<li><button class="item" onClick=${() => { S.prog = x.k; changed(); scrollTo(0, 0); }}>
+        <${Dot} n=${x.n}/><span class="grow"><span class="iname">${x.n}</span><span class="isub">Best ${topSet(best.it).replace(/ × /g, '×')} · ${(n => n === 0 ? 'today' : n + 'd ago')(daysAgo(rows[rows.length - 1].id))}</span></span>
+        <${Spark} vals=${tail}/>
+        <span class=${'pct ' + (ch > 0 ? 'pos' : ch < 0 ? 'neg' : '')}>${ch == null ? '' : ch === 0 ? '0%' : (ch > 0 ? '+' : '−') + Math.abs(ch) + '%'}</span><${Icon} d=${P.right} size=${18}/></button></li>`;
+    })}</ul>
+  </div>`;
+}
+
+function Detail({ k }) {
+  const ex = exerciseList().find(x => x.k === k);
+  const rows = doneHistory(k), inprog = historyOf(k).find(r => r.id === dayId() && !complete(r.it));
+  if (!rows.length) return html`<div class="wrap page"><header class="ph"><button class="link back" onClick=${() => { S.prog = null; changed(); }}><${Icon} d=${P.left} size=${20}/> Progress</button></header><p class="muted">Finish today's sets of ${ex.n} to see its progress.</p></div>`;
+  const m = metricFor(rows), vals = rows.map(m.f);
+  const latest = rows[rows.length - 1], prev = rows[rows.length - 2];
+  const lv = vals[vals.length - 1], pv = prev ? vals[vals.length - 2] : null;
+  const earlier = vals.slice(0, -1).filter(v => v != null);
+  const valid = vals.filter(v => v != null), bestV = valid.length ? Math.max(...valid) : null, bestI = bestV == null ? rows.length - 1 : vals.indexOf(bestV);   // no loads (bodyweight): fall back to the latest
+  const isPB = lv != null && earlier.length > 0 && lv > Math.max(...earlier);
+  const d = lv != null && pv != null ? lv - pv : null;
+  const tg = targetFor({ n: ex.n }, { it: latest.it });
+  const bs = bestSet(latest.it);
+  return html`<div class="wrap page">
+    <header class="ph"><button class="link back" onClick=${() => { S.prog = null; changed(); scrollTo(0, 0); }}><${Icon} d=${P.left} size=${20}/> Progress</button></header>
+    <div class="dethead"><h1 class="h1s">${ex.n}</h1><span class="gtag"><${Dot} n=${ex.n}/>${groupOf(ex.n).l} · ${rows.length} ${rows.length === 1 ? 'session' : 'sessions'} since ${short(rows[0].id)}</span></div>
+    <section class="card hero">
+      <p class="eyebrow">Top set · ${short(latest.id)}</p>
+      <p class="huge">${bs ? bs.t : '–'}${isPB && html`<span class="badge pb"><${Icon} d=${P.trophy} size=${15}/> New best</span>`}</p>
+      <p class="heromet">${m.short} <b>${lv == null ? '–' : round1(lv)}</b>
+        ${d != null && d !== 0 ? html`<span class=${'delta ' + (d > 0 ? 'pos' : 'neg')}><${Icon} d=${P.arrowUp} size=${16} w=${2.6}/>${round1(Math.abs(d))}</span><span class="muted"> vs ${short(prev.id)}</span>`
+          : prev ? html`<span class="muted"> · same as ${short(prev.id)}</span>` : html`<span class="muted"> · first time</span>`}</p>
+      ${inprog && html`<p class="muted small">Today's sets count here once you've logged all of them.</p>`}
+      <div class="tiles">
+        <div><span>Best ever</span><b>${topSet(rows[bestI].it)}</b><small>${short(rows[bestI].id)}</small></div>
+        <div class="tgt"><span>Next target</span><b>${tg ? tg[0] : '–'}</b><small>${tg && tg[1] ? 'or ' + tg[1] : ''}</small></div>
+      </div>
+    </section>
+    ${vals.filter(v => v != null).length > 1 && html`<section class="card"><${Trend} key=${k + 'e'} rows=${rows} vals=${vals} label=${m.label + ', each session'}/></section>`}
+    ${prev && html`<section class="card"><h2 class="h2">Sets vs last time</h2>
+      <table class="cmp"><thead><tr><th>${latest.it.drop ? 'Drop' : 'Set'}</th><th>${short(prev.id)}</th><th>${short(latest.id)}</th><th>Change</th></tr></thead>
+      <tbody>${compareSets(prev.it, latest.it, latest.it.drop).map(r => html`<tr><td>${r.k}</td><td class="muted">${r.a}</td><td><b>${r.b}</b></td><td class=${r.cls}>${r.ch}</td></tr>`)}</tbody></table></section>`}
+    <section class="card"><h2 class="h2">Every session</h2>
+      <ul class="hist"><li class="hh"><span class="d">Date</span><span class="grow">Sets</span><span class="e">${m.short}</span></li>
+      ${rows.slice().reverse().map((r, i) => { const v = vals[rows.length - 1 - i]; return html`<li><span class="d">${short(r.id)}</span><span class="grow sets">${lineOf(r.it).replace(/ × /g, '×').replace(/  ·  /g, '  ')}</span><span class=${'e' + (rows.length - 1 - i === bestI ? ' best' : '')}>${v == null ? '' : round1(v)}</span></li>`; })}</ul></section>
+  </div>`;
 }
 
 function Progress() {
   const list = exerciseList();
-  if (!list.length) return html`<div class="wrap page"><header class="ph"><h1>Progress</h1></header><p class="muted">Log a few sessions and each exercise gets its own progress here.</p></div>`;
-  const k = list.some(x => x.k === S.prog) ? S.prog : list[0].k;
-  const ex = list.find(x => x.k === k);
-  const rows = historyOf(k);
-  const latest = rows[rows.length - 1], prev = rows[rows.length - 2];
-  const best = rows.reduce((b, r) => (r.st.top != null && (!b || r.st.top > b.st.top || (r.st.top === b.st.top && (r.st.topR || 0) > (b.st.topR || 0)))) ? r : b, null);
-  const dReps = prev ? latest.st.reps - prev.st.reps : null;
-  const dLoad = prev && latest.st.top != null && prev.st.top != null ? latest.st.top - prev.st.top : null;
-  const hasReps = rows.some(r => r.st.reps);
-  const q = (S.pq || '').toLowerCase();
-  return html`<div class="wrap page">
-    <header class="ph"><h1>Progress</h1></header>
-    <button class="picker" aria-expanded=${!!S.pick} onClick=${() => { S.pick = !S.pick; S.pq = ''; changed(); }}>
-      <${Equip} n=${ex.n} big=${true}/><span class="grow">${ex.n}</span><${Icon} d=${S.pick ? P.up : P.down}/></button>
-    ${S.pick && html`<div class="pickbox">
-      <label class="searchbar"><${Icon} d=${P.search} size=${18}/><input id="exsearch" placeholder="Search exercises" value=${S.pq || ''} onInput=${e => { S.pq = e.currentTarget.value; changed(); }} aria-label="Search exercises"/></label>
-      <ul class="list">${list.filter(x => !q || x.n.toLowerCase().includes(q)).map(x => html`<li><button class="item" onClick=${() => { S.prog = x.k; S.pick = false; S.detail = false; changed(); }}>
-        <${Equip} n=${x.n}/><span class="grow">${x.n}</span><span class="tail">${short(x.last)}</span></button></li>`)}</ul></div>`}
-    <section class="hero">
-      <p class="muted">Latest session · ${short(latest.id)}</p>
-      ${hasReps
-        ? html`<p class="huge">${latest.st.reps} reps${dReps ? html` <span class=${dReps > 0 ? 'delta pos' : 'delta neg'}><${Icon} d=${P.arrowUp} size=${18} w=${2.6}/>${Math.abs(dReps)} ${Math.abs(dReps) === 1 ? 'rep' : 'reps'}</span>` : ''}</p>`
-        : html`<p class="huge">${setText(latest.it, doneSets(latest.it)[0])}</p>`}
-      <p class="muted">${!prev ? 'First time you logged this' : dLoad == null ? 'Compared with ' + short(prev.id)
-        : dLoad === 0 ? 'Same load as ' + short(prev.id) : (dLoad > 0 ? 'Top load up ' : 'Top load down ') + Math.abs(+dLoad.toFixed(2)) + ' from ' + short(prev.id)}</p>
-    </section>
-    ${prev && html`<h2 class="h2">Set comparison</h2>
-      <table class="cmp"><thead><tr><th>${latest.it.drop ? 'Drop' : 'Set'}</th><th>${short(prev.id)}</th><th>${short(latest.id)}</th><th>Change</th></tr></thead>
-      <tbody>${compareSets(prev.it, latest.it, latest.it.drop).map(r => html`<tr><td>${r.k}</td><td class="muted">${r.a}</td><td><b>${r.b}</b></td><td class=${r.cls}>${r.ch}</td></tr>`)}</tbody></table>`}
-    ${best && html`<section class="pb"><p class="pbh"><${Icon} d=${P.trophy}/> Personal best</p>
-      <div class="pbrow"><b class="huge">${best.st.top}${best.st.topR ? ' × ' + best.st.topR : ''}</b><span class="muted">${short(best.id)}</span></div></section>`}
-    <button class="more" aria-expanded=${!!S.detail} onClick=${() => { S.detail = !S.detail; changed(); }}>
-      <span class="grow">${S.detail ? 'Hide the history' : `View all ${rows.length} ${rows.length === 1 ? 'session' : 'sessions'}`}</span><${Icon} d=${S.detail ? P.up : P.right}/></button>
-    ${S.detail && html`<div>
-      <${Chart} key=${k + 'w'} rows=${rows} pick=${r => r.st.top} label="Heaviest load each session"/>
-      ${hasReps && html`<${Chart} key=${k + 'r'} rows=${rows} pick=${r => r.st.reps || null} label="Total reps each session" bars=${true}/>`}
-      <ul class="hist">${rows.slice().reverse().map(r => html`<li><span class="d">${short(r.id)}</span><span>${lineOf(r.it)}</span></li>`)}</ul></div>`}
-  </div>`;
+  if (!list.length) return html`<div class="wrap page"><${Head} title="Progress"/><p class="muted">Log a few sessions and each exercise gets its own progress here.</p></div>`;
+  return S.prog && list.some(x => x.k === S.prog) ? html`<${Detail} k=${S.prog}/>` : html`<${Overview}/>`;
 }
 
+/* ---------- History ---------- */
 function History() {
   const q = (S.q || '').trim().toLowerCase();
+  const match = it => !q || it.n.toLowerCase().includes(q);
   const L = live().filter(s => s.items.some(it => it.skip || it.sets.some(z => z.done)));
-  const shown = L.map(s => ({ s, items: s.items.filter(it => (it.skip || doneSets(it).length) && (!q || it.n.toLowerCase().includes(q))) })).filter(x => x.items.length);
+  const shown = L.map(s => ({ s, items: s.items.filter(it => (it.skip || doneSets(it).length) && match(it)) })).filter(x => x.items.length);
   const all = L.map(sessionText).join('\n\n');
   if (!S.histOpen) S.histOpen = new Set(L[0] ? [L[0].id] : []);
-  const open = id => q || S.histOpen.has(id);
+  const open = id => !!q || S.histOpen.has(id);
   const flip = id => { S.histOpen.has(id) ? S.histOpen.delete(id) : S.histOpen.add(id); changed(); };
   const months = [];
-  for (const x of shown) { const d = fromId(x.s.id), m = MON_LONG[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); if (!months.length || months[months.length - 1].m !== m) months.push({ m, list: [] }); months[months.length - 1].list.push(x); }
+  for (const x of shown) { const d = fromId(x.s.id), m = MON_LONG[d.getMonth()] + ' ' + d.getFullYear(); if (!months.length || months[months.length - 1].m !== m) months.push({ m, list: [] }); months[months.length - 1].list.push(x); }
+  const menu = html`
+    <button role="menuitem" disabled=${!L.length} onClick=${() => { S.hmenu = false; copyText(all); }}>Export, copy all as text</button>
+    <button role="menuitem" onClick=${() => { S.hmenu = false; S.sheet = 'import'; changed(); }}>Import a written log</button>
+    <button role="menuitem" onClick=${() => { S.hmenu = false; S.sheet = 'day'; changed(); }}>Log an earlier day</button>`;
   return html`<div class="wrap page">
-    <header class="ph"><div class="grow"><h1>History</h1><p class="sub">${L.length} ${L.length === 1 ? 'session' : 'sessions'}${L.length ? ' since ' + short(L[L.length - 1].id) : ''}</p></div>
-      <button class="iconbtn round" aria-label="More options" aria-expanded=${!!S.hmenu} onClick=${() => { S.hmenu = !S.hmenu; changed(); }}><${Icon} d=${P.more} w=${3}/></button></header>
-    ${S.hmenu && html`<div class="popmenu" role="menu">
-      <button role="menuitem" disabled=${!L.length} onClick=${() => { S.hmenu = false; copyText(all); }}>Export, copy all as text</button>
-      <button role="menuitem" onClick=${() => { S.hmenu = false; S.sheet = 'import'; changed(); }}>Import a written log</button>
-      <button role="menuitem" onClick=${() => { S.hmenu = false; S.sheet = 'day'; changed(); }}>Log an earlier day</button>
-      <button role="menuitem" onClick=${() => { S.hmenu = false; S.sheet = 'settings'; changed(); }}>Settings</button></div>`}
+    <${Head} title="History" menu=${menu} sub=${`${L.length} ${L.length === 1 ? 'session' : 'sessions'}${L.length ? ' since ' + short(L[L.length - 1].id) : ''}`}/>
     ${S.copyBox && html`<div class="copybox"><p class="muted">Copying was blocked here, so select this text and copy it.</p><textarea readonly rows="6" value=${S.copyBox}></textarea><button class="link" onClick=${() => { S.copyBox = null; changed(); }}>Close</button></div>`}
     <label class="searchbar"><${Icon} d=${P.search} size=${18}/><input id="histsearch" placeholder="Search exercises" value=${S.q || ''} onInput=${e => { S.q = e.currentTarget.value; changed(); }} aria-label="Search exercises"/></label>
     ${q && !shown.length && html`<p class="muted">No sessions with “${S.q}”.</p>`}
-    <div id="hist">${months.map(g => html`<h2 class="month">${g.m}</h2>
-      ${g.list.map(({ s, items }) => html`<section class="day">
-        <div class="dayh"><button class="dayt" aria-expanded=${open(s.id)} onClick=${() => flip(s.id)}><b>${longD(s.id)}</b>
-          ${!open(s.id) && html`<span class="muted">${items.length} ${items.length === 1 ? 'exercise' : 'exercises'}</span>`}</button>
-          ${open(s.id) && html`<button class="link" onClick=${() => { S.view = s.id; S.tab = 'log'; S.curFor = null; changed(); scrollTo(0, 0); }}>Edit</button>`}
-          <button class="iconbtn chev" aria-label=${open(s.id) ? 'Collapse' : 'Expand'} onClick=${() => flip(s.id)}><${Icon} d=${open(s.id) ? P.up : P.down}/></button></div>
-        ${open(s.id) && items.map(it => html`<div class="hitem"><b>${it.n}</b><p class="muted">${lineOf(it)}</p></div>`)}
-      </section>`)}`)}</div>
+    <div id="hist">${months.map(g => html`<div class="monthh"><h2 class="month">${g.m}</h2><span class="muted small">${g.list.length} ${g.list.length === 1 ? 'session' : 'sessions'}</span></div>
+      ${g.list.map(({ s, items }) => {
+        const n = setsDay(s, match), o = open(s.id);
+        return html`<section class=${'card day' + (o ? ' open' : '')}>
+          <button class="dayt" aria-expanded=${o} onClick=${() => { if (!q) flip(s.id); }}>
+            <span class="grow"><b>${longD(s.id)}</b>
+              ${!o && html`<span class="exline">${items.map(it => html`<span class="ex"><${Dot} n=${it.n}/>${it.n}</span>`)}</span>`}</span>
+            <span class="dstat"><b>${n}</b><span>${n === 1 ? 'set' : 'sets'}</span></span>
+            ${!q && html`<span class="chev"><${Icon} d=${o ? P.up : P.down} size=${20}/></span>`}</button>
+          ${o && html`<div class="dbody">
+            ${items.map(it => html`<div class="hitem"><${Dot} n=${it.n}/><div class="grow"><b>${it.n}</b><p class="muted">${lineOf(it)}</p></div></div>`)}
+            <div class="dfoot"><span></span><button class="link" onClick=${() => { S.view = s.id; S.tab = 'log'; S.curFor = null; changed(); scrollTo(0, 0); }}>Edit this day</button></div></div>`}
+        </section>`;
+      })}`)}</div>
   </div>`;
 }
 
+/* ---------- shell ---------- */
 function Timer() {
   const [, tick] = useState(0);
   const on = !!S.timer;
   useEffect(() => { if (!on) return; const iv = setInterval(() => tick(x => x + 1), 250); return () => clearInterval(iv); }, [on]);
   const tm = S.timer; if (!tm) return null;
   const left = Math.ceil((tm.end - Date.now()) / 1000);
-  if (left <= -10) { setTimeout(stopTimer, 0); return null; }
+  if (left <= -300) { setTimeout(stopTimer, 0); return null; }   // you've clearly moved on
   if (left <= 0 && !tm.buzzed) { tm.buzzed = true; try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {} }
-  const pct = Math.max(0, Math.min(100, (1 - (tm.end - Date.now()) / (tm.dur * 1000)) * 100));
+  const pc = Math.max(0, Math.min(100, (1 - (tm.end - Date.now()) / (tm.dur * 1000)) * 100));
   return html`<div class=${'timer' + (left <= 0 ? ' over' : '')} role="timer" aria-live="off">
-    <div class="tbar" style=${{ width: pct + '%' }}></div>
-    <${Icon} d=${P.timer}/><span class="tl2">${left > 0 ? 'Rest' : 'Rest over'}</span><span class="tt">${left > 0 ? mmss(left) : ''}</span>
-    <button class="link" onClick=${() => adjustTimer(15)} aria-label="15 seconds more">+15s</button>
-    <button class="link" onClick=${stopTimer}>${left > 0 ? 'Skip' : 'Close'}</button>
+    <div class="tbar" style=${{ width: pc + '%' }}></div>
+    <${Icon} d=${left > 0 ? P.timer : P.check} size=${22}/>
+    <span class="tcol"><span class="tl2">${left > 0 ? 'Rest' : 'Rest over, since'}</span><span class="tt">${left > 0 ? mmss(left) : '+' + mmss(-left)}</span></span>
+    ${left > 0 && html`<button class="tbtn" onClick=${() => adjustTimer(15)} aria-label="15 seconds more">+15s</button>`}
+    <button class="tbtn" onClick=${stopTimer}>${left > 0 ? 'Skip' : 'Close'}</button>
   </div>`;
 }
 
@@ -719,12 +1023,12 @@ function App() {
     ${S.sheet === 'settings' && html`<${Settings}/>`}${S.sheet === 'import' && html`<${ImportSheet}/>`}${S.sheet === 'day' && html`<${DaySheet}/>`}
     ${S.toast && html`<div class="toast" role="status"><span>${S.toast.text}</span>${S.toast.action && html`<button onClick=${() => { const a = S.toast.action; S.toast = null; a.run(); changed(); }}>${S.toast.action.label}</button>`}</div>`}
     <${Timer}/>
-    <nav class="tabs">${tabs.map(([k, l, d]) => html`<button class=${S.tab === k ? 'on' : ''} aria-current=${S.tab === k ? 'page' : null} onClick=${() => { S.tab = k; S.open = null; S.hmenu = false; S.sheet = null; changed(); scrollTo(0, 0); }}><${Icon} d=${d}/><span>${l}</span></button>`)}</nav>
+    <nav class="tabs">${tabs.map(([k, l, d]) => html`<button class=${S.tab === k ? 'on' : ''} aria-current=${S.tab === k ? 'page' : null} onClick=${() => { if (k === 'prog' && S.tab === 'prog') S.prog = null; S.tab = k; S.open = null; S.hmenu = false; S.confirmDel = false; S.sheet = null; changed(); scrollTo(0, 0); }}><span class="tico"><${Icon} d=${d}/></span><span>${l}</span></button>`)}</nav>
   </div>`;
 }
 
 function start() {
-  if (S.timer && S.timer.end < Date.now() - 10000) S.timer = null;
+  if (S.timer && S.timer.end < Date.now() - 300000) S.timer = null;   // same window the count-up shows
   const root = document.getElementById('root');
   root.textContent = '';
   render(html`<${App}/>`, root);
