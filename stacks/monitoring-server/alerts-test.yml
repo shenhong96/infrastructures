@@ -1099,11 +1099,11 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
             exp_annotations: {summary: "loki-oracle is near its limit of 500 streams, and refuses new ones after it. Somebody may be using them up"}
-  - name: two days of backlog in one hour is not a flood, more than that is
+  - name: a busy hour is not a flood, several times that is
     interval: 1m
     input_series:
       - series: 'loki_distributor_bytes_received_total{job="loki-oracle",tenant="fake"}'
-        values: '0+1000000x60 60000000+3000000x60'
+        values: '0+50000x60 3000000+300000x60'
     alert_rule_test:
       - eval_time: 60m
         alertname: OracleLogsFlood
@@ -1112,4 +1112,4 @@ tests:
         alertname: OracleLogsFlood
         exp_alerts:
           - exp_labels: {severity: warning, tier: warn, parent_host: proxmox, runbook: oracle-logs}
-            exp_annotations: {summary: "oracle-arm sent over 100 MB of logs in an hour"}
+            exp_annotations: {summary: "oracle-arm sent over 10 MB of logs in an hour"}
